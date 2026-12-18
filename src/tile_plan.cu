@@ -12,23 +12,46 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 #include "loupmd.h"
 #include "tiled.hpp"
+
+namespace {
+int plan_threads(int64_t n) {
+    if (n < 200000) return 1;
+    if (const char* e = std::getenv("LOUP_PLAN_THREADS")) {
+        const int v = std::atoi(e);
+        if (v >= 1 && v <= 128) return v;
+    }
+    int hw = (int)std::thread::hardware_concurrency();
+    if (hw < 1) hw = 1;
+    return std::min(hw, 32);
+}
+
+[[noreturn]] void throw_bad_pos(int64_t a, double x) {
+    throw std::runtime_error("plan_tiles: the position of atom " + std::to_string(a) +
+                             (std::isfinite(x) ? " is more than 1e9 cells away" : " is not finite"));
+}
+}  // namespace
 
 namespace loup {
 namespace {
 
 struct Geometry {
+    double c[9];         // the cell matrix (rows are lattice vectors, Angstrom)
     double inv[9];       // the inverse of the cell: frac_i = sum_j pos_j inv[3 j + i]
     double spacing[3];   // the plane spacing of each axis, Angstrom
     double volume;
+    bool ortho;          // true when inv is diagonal (orthorhombic cell)
 };
 
 Geometry geometry_of(const double* c) {
     Geometry g;
+    std::memcpy(g.c, c, sizeof(g.c));
     const double det = c[0] * (c[4] * c[8] - c[5] * c[7]) - c[1] * (c[3] * c[8] - c[5] * c[6]) +
                        c[2] * (c[3] * c[7] - c[4] * c[6]);
     if (!(std::fabs(det) > 1e-12) || !std::isfinite(det)) throw std::runtime_error("plan_tiles: the cell has no volume");
@@ -42,6 +65,8 @@ Geometry geometry_of(const double* c) {
     g.inv[6] = (c[3] * c[7] - c[4] * c[6]) / det;
     g.inv[7] = (c[1] * c[6] - c[0] * c[7]) / det;
     g.inv[8] = (c[0] * c[4] - c[1] * c[3]) / det;
+    g.ortho = (g.inv[1] == 0.0 && g.inv[2] == 0.0 && g.inv[3] == 0.0 &&
+               g.inv[5] == 0.0 && g.inv[6] == 0.0 && g.inv[7] == 0.0);
     for (int i = 0; i < 3; i++)  // column i of the inverse is the reciprocal vector of axis i
         g.spacing[i] = 1.0 / std::sqrt(g.inv[i] * g.inv[i] + g.inv[3 + i] * g.inv[3 + i] + g.inv[6 + i] * g.inv[6 + i]);
     return g;
@@ -50,11 +75,27 @@ Geometry geometry_of(const double* c) {
 // The fractional coordinates of atom `a` wrapped into [0, 1), and the whole cells taken off.
 inline void wrapped(const Geometry& g, const double* positions, int64_t a, double f[3], int32_t whole[3]) {
     const double* p = positions + 3 * a;
+    if (g.ortho) {
+        const double x0 = p[0] * g.inv[0], x1 = p[1] * g.inv[4], x2 = p[2] * g.inv[8];
+        if (!(std::fabs(x0) < 1e9)) throw_bad_pos(a, x0);
+        if (!(std::fabs(x1) < 1e9)) throw_bad_pos(a, x1);
+        if (!(std::fabs(x2) < 1e9)) throw_bad_pos(a, x2);
+        const double xs[3] = {x0, x1, x2};
+        for (int i = 0; i < 3; i++) {
+            double cells = std::floor(xs[i]);
+            double rest = xs[i] - cells;
+            if (rest >= 1.0) {
+                rest = 0.0;
+                cells += 1.0;
+            }
+            f[i] = rest;
+            whole[i] = static_cast<int32_t>(cells);
+        }
+        return;
+    }
     for (int i = 0; i < 3; i++) {
         const double x = p[0] * g.inv[i] + p[1] * g.inv[3 + i] + p[2] * g.inv[6 + i];
-        if (!(std::fabs(x) < 1e9))  // also NaN and infinity
-            throw std::runtime_error("plan_tiles: the position of atom " + std::to_string(a) +
-                                     (std::isfinite(x) ? " is more than 1e9 cells away" : " is not finite"));
+        if (!(std::fabs(x) < 1e9)) throw_bad_pos(a, x);  // also NaN and infinity
         double cells = std::floor(x);
         double rest = x - cells;
         if (rest >= 1.0) {  // x a hair below a whole number
@@ -80,47 +121,162 @@ int64_t count_of(const int k[3], const char* what) {
     return static_cast<int64_t>(k[0]) * k[1] * k[2];
 }
 
-// FastMACE's _grid_shape: blocks per axis so that a block is about cubic and holds about `receivers` atoms.
-// tiled-modes item 7 (FastMACE idea 4): thin > 1 makes the blocks that many times thinner along axis 0 (side / thin)
-// and sqrt(thin) times wider across, the same volume: thin times the layers; thin = 1 is the cubic block.
-void rule_grid(const Geometry& g, int64_t n, int receivers, double scale, int k[3], double thin = 1.0) {
-    const double side = std::cbrt(g.volume * static_cast<double>(std::min<int64_t>(receivers, n)) / static_cast<double>(n));
+inline int64_t cell_index_ax(const double f[3], const int k[3], const int ax[3]) {
+    const int a0 = ax[0], a1 = ax[1], a2 = ax[2];
+    const int64_t b0 = std::min<int64_t>(static_cast<int64_t>(f[a0] * k[a0]), k[a0] - 1);
+    const int64_t b1 = std::min<int64_t>(static_cast<int64_t>(f[a1] * k[a1]), k[a1] - 1);
+    const int64_t b2 = std::min<int64_t>(static_cast<int64_t>(f[a2] * k[a2]), k[a2] - 1);
+    return (b0 * k[a1] + b1) * k[a2] + b2;
+}
+
+// Periodic occupied span normal to each lattice plane family (exact generalization of Eq. (occ_span) to arbitrary
+// triclinic cells via interplanar spacing g.spacing[a] = 1 / ||b_a||). Selects the axis with largest occupied span
+// as outer sweep axis (with 5% tie-break favoring axis 0 so cubic/near-cubic cells stay bit-for-bit unchanged).
+int best_sweep_axis(const Geometry& g, const double* positions, int64_t n, double occ_span[3]) {
+    constexpr int B = 1024;
+    const int n_thr = plan_threads(n);
+    std::vector<uint8_t> occ(3 * B, 0);
+    if (n_thr <= 1) {
+        for (int64_t a = 0; a < n; ++a) {
+            double f[3];
+            int32_t whole[3];
+            wrapped(g, positions, a, f, whole);
+            for (int i = 0; i < 3; ++i) {
+                const int bin = std::min(B - 1, static_cast<int>(f[i] * B));
+                occ[static_cast<size_t>(i * B + bin)] = 1;
+            }
+        }
+    } else {
+        std::vector<std::vector<uint8_t>> t_occ((size_t)n_thr, std::vector<uint8_t>(3 * B, 0));
+        std::vector<std::thread> th;
+        th.reserve((size_t)n_thr);
+        for (int tid = 0; tid < n_thr; ++tid) {
+            const int64_t a0 = n * tid / n_thr;
+            const int64_t a1 = n * (tid + 1) / n_thr;
+            th.emplace_back([&, tid, a0, a1]() {
+                auto& lo = t_occ[(size_t)tid];
+                for (int64_t a = a0; a < a1; ++a) {
+                    double f[3];
+                    int32_t whole[3];
+                    wrapped(g, positions, a, f, whole);
+                    for (int i = 0; i < 3; ++i) {
+                        const int bin = std::min(B - 1, static_cast<int>(f[i] * B));
+                        lo[static_cast<size_t>(i * B + bin)] = 1;
+                    }
+                }
+            });
+        }
+        for (auto& t : th) t.join();
+        for (int tid = 0; tid < n_thr; ++tid)
+            for (int j = 0; j < 3 * B; ++j) occ[(size_t)j] |= t_occ[(size_t)tid][(size_t)j];
+    }
+    for (int i = 0; i < 3; ++i) {
+        int max_gap = 0, cur = 0, first_run = 0;
+        bool seen_one = false;
+        for (int b = 0; b < B; ++b) {
+            if (occ[static_cast<size_t>(i * B + b)]) {
+                seen_one = true;
+                if (cur > max_gap) max_gap = cur;
+                cur = 0;
+            } else {
+                ++cur;
+                if (!seen_one) ++first_run;
+            }
+        }
+        if (!seen_one) {
+            occ_span[i] = g.spacing[i];
+        } else {
+            const int wrap_gap = cur + first_run;
+            if (wrap_gap > max_gap) max_gap = wrap_gap;
+            const double occ_frac = (max_gap <= 1) ? 1.0 : std::max(1.0 / B, 1.0 - static_cast<double>(max_gap - 1) / B);
+            occ_span[i] = g.spacing[i] * occ_frac;
+        }
+    }
+    int best = 0;
+    for (int i = 1; i < 3; ++i)
+        if (occ_span[i] > 1.05 * occ_span[best]) best = i;
+    return best;
+}
+
+// FastMACE's _grid_shape: blocks per axis so that an occupied block holds about `receivers` atoms and has balanced
+// interplanar widths (uses occupied spacing product so skewed triclinic cells and vacuum slabs hit target atoms/block).
+// tiled-modes item 7 (FastMACE idea 4): thin > 1 makes blocks thinner along sweep_ax (side / thin) and
+// sqrt(thin) times wider across the transverse axes.
+void rule_grid(const Geometry& g, int64_t n, int receivers, double scale, int k[3], double thin = 1.0,
+               int sweep_ax = 0, const double* occ_span = nullptr) {
+    const double s0 = occ_span ? occ_span[0] : g.spacing[0];
+    const double s1 = occ_span ? occ_span[1] : g.spacing[1];
+    const double s2 = occ_span ? occ_span[2] : g.spacing[2];
+    const double sp_vol = s0 * s1 * s2;
+    const double side = std::cbrt(sp_vol * static_cast<double>(std::min<int64_t>(receivers, n)) / static_cast<double>(n));
     for (int i = 0; i < 3; i++) {
-        const double d = i == 0 ? side / thin : side * std::sqrt(thin);
+        const double d = i == sweep_ax ? side / thin : side * std::sqrt(thin);
         k[i] = std::max(1, static_cast<int>(std::nearbyint(scale * g.spacing[i] / (thin == 1.0 ? side : d))));
     }
 }
 
 // FastMACE's fit_grid: of the rule's grid and finer ones, the grid with the fewest pieces of at most `receivers`
-// atoms; the coarser one on a tie. The rule aims at `receivers` atoms per block on average, so on a crystal most
-// blocks can sit just above the cap and split into a full tile and a small remainder with a large halo.
-//
-// O32: with a reach, the grid with the fewest rows instead (the coarser one on a tie): a piece of a split block takes
-// the atoms in atom order, so its domain is about the whole block and its halo, and every piece counts as
-// (block atoms + halo), the halo at the system's mean density over the block's shell `reach` thick. 2,560,000 atoms
-// at cap 65,536: the fewest pieces were 3 x 3 x 3 blocks of 95,000 split in two (54 tiles, the widest domain 65,536
-// locals and 69,464 ghosts: a 12.6 GB workspace); 4 x 4 x 4 (64 tiles of 40,000 and 26,000 ghosts) has fewer rows.
+// atoms; the coarser one on a tie.
 void fit_grid(const Geometry& g, const double* positions, int64_t n, int receivers, double reach, int k[3],
-              double thin = 1.0) {
+              double thin = 1.0, int sweep_ax = 0, const double* occ_span = nullptr) {
     static const double scales[] = {1.0, 1.04, 1.08, 1.12, 1.17, 1.22, 1.28};
-    double best = -1.0;
     int seen[7][3];
+    int64_t n_blocks[7];
     int n_seen = 0;
-    std::vector<int64_t> counts;
     for (double scale : scales) {
         int trial[3];
-        rule_grid(g, n, receivers, scale, trial, thin);
+        rule_grid(g, n, receivers, scale, trial, thin, sweep_ax, occ_span);
         bool again = false;
         for (int s = 0; s < n_seen; s++) again = again || (seen[s][0] == trial[0] && seen[s][1] == trial[1] && seen[s][2] == trial[2]);
         if (again) continue;
-        std::memcpy(seen[n_seen++], trial, sizeof(trial));
-        counts.assign(static_cast<size_t>(count_of(trial, "the grid")), 0);
+        std::memcpy(seen[n_seen], trial, sizeof(trial));
+        n_blocks[n_seen] = count_of(trial, "the grid");
+        n_seen++;
+    }
+    const int n_thr = plan_threads(n);
+    std::vector<std::vector<int64_t>> counts((size_t)n_seen);
+    for (int s = 0; s < n_seen; s++) counts[(size_t)s].assign((size_t)n_blocks[s], 0);
+    if (n_thr <= 1) {
         for (int64_t a = 0; a < n; a++) {
             double f[3];
             int32_t whole[3];
             wrapped(g, positions, a, f, whole);
-            counts[static_cast<size_t>(cell_index(f, trial))]++;
+            for (int s = 0; s < n_seen; s++) counts[(size_t)s][(size_t)cell_index(f, seen[s])]++;
         }
+    } else {
+        std::vector<std::vector<std::vector<int64_t>>> t_counts((size_t)n_thr);
+        for (int tid = 0; tid < n_thr; ++tid) {
+            t_counts[(size_t)tid].resize((size_t)n_seen);
+            for (int s = 0; s < n_seen; s++) t_counts[(size_t)tid][(size_t)s].assign((size_t)n_blocks[s], 0);
+        }
+        std::vector<std::thread> th;
+        th.reserve((size_t)n_thr);
+        for (int tid = 0; tid < n_thr; ++tid) {
+            const int64_t a0 = n * tid / n_thr;
+            const int64_t a1 = n * (tid + 1) / n_thr;
+            th.emplace_back([&, tid, a0, a1]() {
+                auto& tc = t_counts[(size_t)tid];
+                for (int64_t a = a0; a < a1; ++a) {
+                    double f[3];
+                    int32_t whole[3];
+                    wrapped(g, positions, a, f, whole);
+                    for (int s = 0; s < n_seen; s++) tc[(size_t)s][(size_t)cell_index(f, seen[s])]++;
+                }
+            });
+        }
+        for (auto& t : th) t.join();
+        for (int s = 0; s < n_seen; s++) {
+            auto& dst = counts[(size_t)s];
+            const size_t nb = (size_t)n_blocks[s];
+            for (int tid = 0; tid < n_thr; ++tid) {
+                const auto& src = t_counts[(size_t)tid][(size_t)s];
+                for (size_t b = 0; b < nb; ++b) dst[b] += src[b];
+            }
+        }
+    }
+    double best = -1.0;
+    for (int s = 0; s < n_seen; s++) {
+        const int* trial = seen[s];
         double halo = 0.0;  // ghosts of a block: the mean density over the shell `reach` thick around it
         if (reach > 0.0) {
             double inner = 1.0, outer = 1.0;
@@ -129,17 +285,18 @@ void fit_grid(const Geometry& g, const double* positions, int64_t n, int receive
                 inner *= side;
                 outer *= side + 2.0 * reach;
             }
-            halo = static_cast<double>(n) / g.volume * (outer - inner);
+            const double blk_vol = g.volume / static_cast<double>(n_blocks[s]);
+            halo = static_cast<double>(n) / g.volume * blk_vol * (outer / inner - 1.0);
         }
         double score = 0.0;
-        for (int64_t c : counts) {
+        for (int64_t c : counts[(size_t)s]) {
             const int64_t pieces = (c + receivers - 1) / receivers;
             score += reach > 0.0 ? static_cast<double>(pieces) * (static_cast<double>(c) + halo)
                                  : static_cast<double>(pieces);
         }
         if (best < 0.0 || score < best) {
             best = score;
-            std::memcpy(k, trial, sizeof(trial));
+            std::memcpy(k, trial, sizeof(seen[s]));
         }
     }
 }
@@ -149,7 +306,8 @@ inline int64_t floor_div(int64_t a, int64_t b) { return a >= 0 ? a / b : -((-a +
 }  // namespace
 
 TilePlan plan_tiles(const double* positions, int64_t n, const double* cell, int receivers, int64_t edges,
-                    const int32_t* degree, double reach, const int* shape, double boundary_skin) {
+                    const int32_t* degree, double reach, const int* shape, double boundary_skin,
+                    double wave_thin) {
     if (!positions || !cell) throw std::runtime_error("plan_tiles: positions and cell are needed");
     if (n < 1 || n > std::numeric_limits<int32_t>::max()) throw std::runtime_error("plan_tiles: the atom count must be from 1 to 2^31 - 1");
     if (receivers < 1) throw std::runtime_error("plan_tiles: receivers must be positive");
@@ -159,63 +317,133 @@ TilePlan plan_tiles(const double* positions, int64_t n, const double* cell, int 
     const Geometry g = geometry_of(cell);
 
     TilePlan plan;
+    int sweep_ax = 0;
     if (shape) {
         std::memcpy(plan.grid, shape, sizeof(plan.grid));
     } else {
-        // tiled-modes item 7: the wavefront's plan (boundary skins) in layers thinner along axis 0, so fewer rows
-        // are in flight between a tile's first and third sweep: the row pool. LOUP_TILE_WAVE_THIN=f (default 2;
-        // 1: cubic blocks). SrTiO3 8,008,065 atoms at cap 6,144: pool 0.229 -> 0.140 of the atoms for 1.3% more
-        // rows (CPU census, .tmp_o/thin.cpp).
+        // tiled-modes item 7: thin layers along the sweep axis (automatically chosen by largest periodic
+        // occupied span across all 3 lattice plane families for general triclinic and anisotropic cells).
         double thin = 1.0;
+        double occ_span[3] = {g.spacing[0], g.spacing[1], g.spacing[2]};
         if (boundary_skin > 0.0) {
+            sweep_ax = best_sweep_axis(g, positions, n, occ_span);
             thin = 2.0;
-            if (const char* e = std::getenv("LOUP_TILE_WAVE_THIN")) {
+            if (wave_thin >= 1.0 && wave_thin <= 12.0) {
+                thin = wave_thin;
+            } else if (const char* e = std::getenv("LOUP_TILE_WAVE_THIN")) {
                 const double v = std::atof(e);
-                if (v >= 1.0 && v <= 8.0) thin = v;
+                if (v >= 1.0 && v <= 12.0) thin = v;
             }
         }
-        fit_grid(g, positions, n, receivers, reach, plan.grid, thin);
+        fit_grid(g, positions, n, receivers, reach, plan.grid, thin, sweep_ax, boundary_skin > 0.0 ? occ_span : nullptr);
     }
+    const int ax[3] = {sweep_ax, (sweep_ax + 1) % 3, (sweep_ax + 2) % 3};
     const int* k = plan.grid;
     if (!(boundary_skin >= 0.0) || !std::isfinite(boundary_skin))
         throw std::runtime_error("plan_tiles: boundary_skin must be finite and not negative");
-    // With the boundary skins: two more layers of blocks along axis 0, the first and the last, for the atoms within
+    // With the boundary skins: two more layers of blocks along sweep_ax, the first and the last, for the atoms within
     // boundary_skin of the faces (only when the grid has two layers or more and a skin is thinner than a layer).
-    const double skin_f = boundary_skin / g.spacing[0];
-    const bool split = boundary_skin > 0.0 && k[0] >= 2 && skin_f < 1.0 / k[0];
-    const int64_t layer = static_cast<int64_t>(k[1]) * k[2];
+    const int k_sw = k[ax[0]];
+    const double skin_f = boundary_skin / g.spacing[ax[0]];
+    const bool split = boundary_skin > 0.0 && k_sw >= 2 && skin_f < 1.0 / k_sw;
+    const int64_t layer = static_cast<int64_t>(k[ax[1]]) * k[ax[2]];
     const int64_t blocks = count_of(k, "the grid") + (split ? 2 * layer : 0);
 
-    // ---- the atoms of each block, in atom order (a counting sort) ----
-    std::vector<int32_t> block(static_cast<size_t>(n));
+    // ---- the atoms of each block, in atom order (parallel counting sort) ----
+    std::unique_ptr<int32_t[]> block(new int32_t[static_cast<size_t>(n)]);
     std::vector<int64_t> start(static_cast<size_t>(blocks) + 1, 0);
-    std::vector<char> plane_occ(static_cast<size_t>(k[0]), 0);
-    for (int64_t a = 0; a < n; a++) {
-        double f[3];
-        int32_t whole[3];
-        wrapped(g, positions, a, f, whole);
-        int64_t b = cell_index(f, k);
-        const int64_t l0 = b / layer;
-        plane_occ[static_cast<size_t>(l0)] = 1;
-        if (split) {  // layers shift by one; the skins take layer 0 and the new last layer
-            const int64_t across = b % layer;
-            if (l0 == 0 && f[0] < skin_f) b = across;
-            else if (l0 == k[0] - 1 && f[0] >= 1.0 - skin_f) b = (static_cast<int64_t>(k[0]) + 1) * layer + across;
-            else b = (l0 + 1) * layer + across;
+    std::vector<char> plane_occ(static_cast<size_t>(k_sw), 0);
+    bool all_in_cell = true;
+    const int n_thr = plan_threads(n);
+    if (n_thr <= 1) {
+        for (int64_t a = 0; a < n; a++) {
+            double f[3];
+            int32_t whole[3];
+            wrapped(g, positions, a, f, whole);
+            if ((whole[0] | whole[1] | whole[2]) != 0) all_in_cell = false;
+            int64_t b = cell_index_ax(f, k, ax);
+            const int64_t l0 = b / layer;
+            plane_occ[static_cast<size_t>(l0)] = 1;
+            if (split) {
+                const int64_t across = b % layer;
+                if (l0 == 0 && f[ax[0]] < skin_f) b = across;
+                else if (l0 == k_sw - 1 && f[ax[0]] >= 1.0 - skin_f) b = (static_cast<int64_t>(k_sw) + 1) * layer + across;
+                else b = (l0 + 1) * layer + across;
+            }
+            block[static_cast<size_t>(a)] = static_cast<int32_t>(b);
+            start[static_cast<size_t>(b) + 1]++;
         }
-        block[static_cast<size_t>(a)] = static_cast<int32_t>(b);
-        start[static_cast<size_t>(b) + 1]++;
-    }
-    plan.occupied_planes = 0;
-    for (char occ : plane_occ) plan.occupied_planes += occ != 0;
-    for (int64_t b = 0; b < blocks; b++) start[static_cast<size_t>(b) + 1] += start[static_cast<size_t>(b)];
-    plan.local.resize(static_cast<size_t>(n));
-    {
+        plan.occupied_planes = 0;
+        for (char occ : plane_occ) plan.occupied_planes += occ != 0;
+        for (int64_t b = 0; b < blocks; b++) start[static_cast<size_t>(b) + 1] += start[static_cast<size_t>(b)];
+        plan.local.resize(static_cast<size_t>(n));
         std::vector<int64_t> fill(start.begin(), start.end() - 1);
-        for (int64_t a = 0; a < n; a++) plan.local[static_cast<size_t>(fill[static_cast<size_t>(block[static_cast<size_t>(a)])]++)] = static_cast<int32_t>(a);
+        for (int64_t a = 0; a < n; a++)
+            plan.local[static_cast<size_t>(fill[static_cast<size_t>(block[static_cast<size_t>(a)])]++)] = static_cast<int32_t>(a);
+    } else {
+        std::vector<std::vector<int64_t>> t_cnt((size_t)n_thr, std::vector<int64_t>((size_t)blocks, 0));
+        std::vector<std::vector<char>> t_occ((size_t)n_thr, std::vector<char>((size_t)k_sw, 0));
+        std::vector<char> t_in_cell((size_t)n_thr, 1);
+        std::vector<std::thread> th;
+        th.reserve((size_t)n_thr);
+        for (int tid = 0; tid < n_thr; ++tid) {
+            const int64_t a0 = n * tid / n_thr;
+            const int64_t a1 = n * (tid + 1) / n_thr;
+            th.emplace_back([&, tid, a0, a1]() {
+                auto& cnt = t_cnt[(size_t)tid];
+                auto& occ = t_occ[(size_t)tid];
+                char in_c = 1;
+                for (int64_t a = a0; a < a1; ++a) {
+                    double f[3];
+                    int32_t whole[3];
+                    wrapped(g, positions, a, f, whole);
+                    if ((whole[0] | whole[1] | whole[2]) != 0) in_c = 0;
+                    int64_t b = cell_index_ax(f, k, ax);
+                    const int64_t l0 = b / layer;
+                    occ[(size_t)l0] = 1;
+                    if (split) {
+                        const int64_t across = b % layer;
+                        if (l0 == 0 && f[ax[0]] < skin_f) b = across;
+                        else if (l0 == k_sw - 1 && f[ax[0]] >= 1.0 - skin_f) b = (static_cast<int64_t>(k_sw) + 1) * layer + across;
+                        else b = (l0 + 1) * layer + across;
+                    }
+                    block[(size_t)a] = static_cast<int32_t>(b);
+                    cnt[(size_t)b]++;
+                }
+                t_in_cell[(size_t)tid] = in_c;
+            });
+        }
+        for (auto& t : th) t.join();
+        for (int tid = 0; tid < n_thr; ++tid) {
+            if (!t_in_cell[(size_t)tid]) all_in_cell = false;
+            for (int p = 0; p < k_sw; ++p) plane_occ[(size_t)p] |= t_occ[(size_t)tid][(size_t)p];
+        }
+        plan.occupied_planes = 0;
+        for (char occ : plane_occ) plan.occupied_planes += occ != 0;
+        int64_t run = 0;
+        for (int64_t b = 0; b < blocks; ++b) {
+            start[(size_t)b] = run;
+            for (int tid = 0; tid < n_thr; ++tid) {
+                const int64_t c = t_cnt[(size_t)tid][(size_t)b];
+                t_cnt[(size_t)tid][(size_t)b] = run;
+                run += c;
+            }
+        }
+        start[(size_t)blocks] = run;
+        plan.local.resize(static_cast<size_t>(n));
+        th.clear();
+        for (int tid = 0; tid < n_thr; ++tid) {
+            const int64_t a0 = n * tid / n_thr;
+            const int64_t a1 = n * (tid + 1) / n_thr;
+            th.emplace_back([&, tid, a0, a1]() {
+                auto& off = t_cnt[(size_t)tid];
+                for (int64_t a = a0; a < a1; ++a)
+                    plan.local[(size_t)(off[(size_t)block[(size_t)a]]++)] = static_cast<int32_t>(a);
+            });
+        }
+        for (auto& t : th) t.join();
     }
-    block.clear();
-    block.shrink_to_fit();
+    block.reset();
 
     // ---- pieces: FastMACE's _split_block. A piece ends before the atom that would take it past a cap ----
     plan.local_ptr.push_back(0);
@@ -241,19 +469,104 @@ TilePlan plan_tiles(const double* positions, int64_t n, const double* cell, int 
     }
     const int64_t tiles = plan.tiles();
 
-    // ---- each local's shift into the cell, and its tile ----
+    // ---- each local's shift into the cell, its tile, and each tile's fractional (and triclinic Cartesian) bbox ----
     plan.local_shift.resize(3 * static_cast<size_t>(n));
-    std::vector<int32_t> tile_of;
-    if (reach > 0.0) tile_of.resize(static_cast<size_t>(n));
-    for (int64_t t = 0; t < tiles; t++) {
-        for (int64_t p = plan.local_ptr[static_cast<size_t>(t)]; p < plan.local_ptr[static_cast<size_t>(t) + 1]; p++) {
-            const int32_t a = plan.local[static_cast<size_t>(p)];
-            double f[3];
-            int32_t whole[3];
-            wrapped(g, positions, a, f, whole);
-            for (int i = 0; i < 3; i++) plan.local_shift[3 * static_cast<size_t>(p) + i] = -whole[i];
-            if (reach > 0.0) tile_of[static_cast<size_t>(a)] = static_cast<int32_t>(t);
+    std::unique_ptr<int32_t[]> tile_of;
+    std::vector<double> tile_lo, tile_hi, tile_clo, tile_chi;
+    const bool triclinic_aabb = (!g.ortho && reach > 0.0);
+    if (reach > 0.0) {
+        tile_of.reset(new int32_t[static_cast<size_t>(n)]);
+        tile_lo.resize(3 * static_cast<size_t>(tiles));
+        tile_hi.resize(3 * static_cast<size_t>(tiles));
+        if (triclinic_aabb) {
+            tile_clo.resize(3 * static_cast<size_t>(tiles));
+            tile_chi.resize(3 * static_cast<size_t>(tiles));
         }
+    }
+    auto shift_range = [&](int64_t t0, int64_t t1) {
+        const bool fast_ortho = all_in_cell && g.ortho;
+        const double inv0 = g.inv[0], inv1 = g.inv[4], inv2 = g.inv[8];
+        for (int64_t t = t0; t < t1; t++) {
+            double lo0 = 2.0, lo1 = 2.0, lo2 = 2.0, hi0 = -1.0, hi1 = -1.0, hi2 = -1.0;
+            double clo0 = 1e300, clo1 = 1e300, clo2 = 1e300, chi0 = -1e300, chi1 = -1e300, chi2 = -1e300;
+            if (fast_ortho) {
+                for (int64_t p = plan.local_ptr[static_cast<size_t>(t)]; p < plan.local_ptr[static_cast<size_t>(t) + 1]; p++) {
+                    const int32_t a = plan.local[static_cast<size_t>(p)];
+                    if (reach > 0.0) {
+                        tile_of[static_cast<size_t>(a)] = static_cast<int32_t>(t);
+                        const double* pos = positions + 3 * static_cast<int64_t>(a);
+                        const double f0 = pos[0] * inv0, f1 = pos[1] * inv1, f2 = pos[2] * inv2;
+                        if (f0 < lo0) lo0 = f0;
+                        if (f0 > hi0) hi0 = f0;
+                        if (f1 < lo1) lo1 = f1;
+                        if (f1 > hi1) hi1 = f1;
+                        if (f2 < lo2) lo2 = f2;
+                        if (f2 > hi2) hi2 = f2;
+                    }
+                }
+            } else {
+                for (int64_t p = plan.local_ptr[static_cast<size_t>(t)]; p < plan.local_ptr[static_cast<size_t>(t) + 1]; p++) {
+                    const int32_t a = plan.local[static_cast<size_t>(p)];
+                    double f[3];
+                    int32_t whole[3];
+                    wrapped(g, positions, a, f, whole);
+                    const int32_t s0 = -whole[0], s1 = -whole[1], s2 = -whole[2];
+                    plan.local_shift[3 * static_cast<size_t>(p) + 0] = s0;
+                    plan.local_shift[3 * static_cast<size_t>(p) + 1] = s1;
+                    plan.local_shift[3 * static_cast<size_t>(p) + 2] = s2;
+                    if (reach > 0.0) {
+                        tile_of[static_cast<size_t>(a)] = static_cast<int32_t>(t);
+                        if (f[0] < lo0) lo0 = f[0];
+                        if (f[0] > hi0) hi0 = f[0];
+                        if (f[1] < lo1) lo1 = f[1];
+                        if (f[1] > hi1) hi1 = f[1];
+                        if (f[2] < lo2) lo2 = f[2];
+                        if (f[2] > hi2) hi2 = f[2];
+                        if (triclinic_aabb) {
+                            const double* pos = positions + 3 * static_cast<int64_t>(a);
+                            const double ds0 = static_cast<double>(s0), ds1 = static_cast<double>(s1), ds2 = static_cast<double>(s2);
+                            const double cx = pos[0] + ds0 * g.c[0] + ds1 * g.c[3] + ds2 * g.c[6];
+                            const double cy = pos[1] + ds0 * g.c[1] + ds1 * g.c[4] + ds2 * g.c[7];
+                            const double cz = pos[2] + ds0 * g.c[2] + ds1 * g.c[5] + ds2 * g.c[8];
+                            if (cx < clo0) clo0 = cx;
+                            if (cx > chi0) chi0 = cx;
+                            if (cy < clo1) clo1 = cy;
+                            if (cy > chi1) chi1 = cy;
+                            if (cz < clo2) clo2 = cz;
+                            if (cz > chi2) chi2 = cz;
+                        }
+                    }
+                }
+            }
+            if (reach > 0.0) {
+                tile_lo[3 * static_cast<size_t>(t) + 0] = lo0;
+                tile_lo[3 * static_cast<size_t>(t) + 1] = lo1;
+                tile_lo[3 * static_cast<size_t>(t) + 2] = lo2;
+                tile_hi[3 * static_cast<size_t>(t) + 0] = hi0;
+                tile_hi[3 * static_cast<size_t>(t) + 1] = hi1;
+                tile_hi[3 * static_cast<size_t>(t) + 2] = hi2;
+                if (triclinic_aabb) {
+                    tile_clo[3 * static_cast<size_t>(t) + 0] = clo0;
+                    tile_clo[3 * static_cast<size_t>(t) + 1] = clo1;
+                    tile_clo[3 * static_cast<size_t>(t) + 2] = clo2;
+                    tile_chi[3 * static_cast<size_t>(t) + 0] = chi0;
+                    tile_chi[3 * static_cast<size_t>(t) + 1] = chi1;
+                    tile_chi[3 * static_cast<size_t>(t) + 2] = chi2;
+                }
+            }
+        }
+    };
+    if (n_thr <= 1 || tiles < 16) {
+        shift_range(0, tiles);
+    } else {
+        std::vector<std::thread> th;
+        th.reserve((size_t)n_thr);
+        for (int tid = 0; tid < n_thr; ++tid) {
+            const int64_t t0 = tiles * tid / n_thr;
+            const int64_t t1 = tiles * (tid + 1) / n_thr;
+            th.emplace_back([&, t0, t1]() { shift_range(t0, t1); });
+        }
+        for (auto& t : th) t.join();
     }
     plan.ghost_ptr.assign(static_cast<size_t>(tiles) + 1, 0);
     if (reach == 0.0) return plan;
@@ -265,69 +578,250 @@ TilePlan plan_tiles(const double* positions, int64_t n, const double* cell, int 
     for (int i = 0; i < 3; i++) m[i] = std::max(1, static_cast<int>(std::min(1048576.0, std::floor(g.spacing[i] / width))));
     const int64_t bins = count_of(m, "the bin grid");
     std::vector<int64_t> bin_start(static_cast<size_t>(bins) + 1, 0);
-    std::vector<int32_t> bin_atom(static_cast<size_t>(n));
+    std::unique_ptr<int32_t[]> bin_atom(new int32_t[static_cast<size_t>(n)]);
     {
-        std::vector<int32_t> bin(static_cast<size_t>(n));
-        for (int64_t a = 0; a < n; a++) {
-            double f[3];
-            int32_t whole[3];
-            wrapped(g, positions, a, f, whole);
-            const int64_t b = cell_index(f, m);
-            bin[static_cast<size_t>(a)] = static_cast<int32_t>(b);
-            bin_start[static_cast<size_t>(b) + 1]++;
+        std::unique_ptr<int32_t[]> bin(new int32_t[static_cast<size_t>(n)]);
+        // Cap per-thread bin histogram memory to <= 256 MiB (int32_t counts suffice since n <= INT32_MAX).
+        const int max_bin_thr = static_cast<int>(std::max<int64_t>(1, (256LL * 1024 * 1024 / 4) / std::max<int64_t>(1, bins)));
+        const int bin_thr = std::min(n_thr, max_bin_thr);
+        if (bin_thr <= 1) {
+            for (int64_t a = 0; a < n; a++) {
+                double f[3];
+                int32_t whole[3];
+                wrapped(g, positions, a, f, whole);
+                const int64_t b = cell_index(f, m);
+                bin[static_cast<size_t>(a)] = static_cast<int32_t>(b);
+                bin_start[static_cast<size_t>(b) + 1]++;
+            }
+            for (int64_t b = 0; b < bins; b++) bin_start[static_cast<size_t>(b) + 1] += bin_start[static_cast<size_t>(b)];
+            std::vector<int64_t> fill(bin_start.begin(), bin_start.end() - 1);
+            for (int64_t a = 0; a < n; a++) bin_atom[static_cast<size_t>(fill[static_cast<size_t>(bin[static_cast<size_t>(a)])]++)] = static_cast<int32_t>(a);
+        } else {
+            std::vector<std::vector<int32_t>> t_bcnt((size_t)bin_thr, std::vector<int32_t>((size_t)bins, 0));
+            std::vector<std::thread> th;
+            th.reserve((size_t)bin_thr);
+            for (int tid = 0; tid < bin_thr; ++tid) {
+                const int64_t a0 = n * tid / bin_thr;
+                const int64_t a1 = n * (tid + 1) / bin_thr;
+                th.emplace_back([&, tid, a0, a1]() {
+                    auto& cnt = t_bcnt[(size_t)tid];
+                    for (int64_t a = a0; a < a1; ++a) {
+                        double f[3];
+                        int32_t whole[3];
+                        wrapped(g, positions, a, f, whole);
+                        const int64_t b = cell_index(f, m);
+                        bin[(size_t)a] = static_cast<int32_t>(b);
+                        cnt[(size_t)b]++;
+                    }
+                });
+            }
+            for (auto& t : th) t.join();
+            int64_t run = 0;
+            for (int64_t b = 0; b < bins; ++b) {
+                bin_start[(size_t)b] = run;
+                for (int tid = 0; tid < bin_thr; ++tid) {
+                    const int32_t c = t_bcnt[(size_t)tid][(size_t)b];
+                    t_bcnt[(size_t)tid][(size_t)b] = static_cast<int32_t>(run);
+                    run += c;
+                }
+            }
+            bin_start[(size_t)bins] = run;
+            th.clear();
+            for (int tid = 0; tid < bin_thr; ++tid) {
+                const int64_t a0 = n * tid / bin_thr;
+                const int64_t a1 = n * (tid + 1) / bin_thr;
+                th.emplace_back([&, tid, a0, a1]() {
+                    auto& off = t_bcnt[(size_t)tid];
+                    for (int64_t a = a0; a < a1; ++a)
+                        bin_atom[(size_t)(off[(size_t)bin[(size_t)a]]++)] = static_cast<int32_t>(a);
+                });
+            }
+            for (auto& t : th) t.join();
         }
-        for (int64_t b = 0; b < bins; b++) bin_start[static_cast<size_t>(b) + 1] += bin_start[static_cast<size_t>(b)];
-        std::vector<int64_t> fill(bin_start.begin(), bin_start.end() - 1);
-        for (int64_t a = 0; a < n; a++) bin_atom[static_cast<size_t>(fill[static_cast<size_t>(bin[static_cast<size_t>(a)])]++)] = static_cast<int32_t>(a);
     }
     // A plane's distance bounds every distance across it: an atom within `reach` of a local differs from it by at
     // most reach / spacing in each fractional coordinate. A hair more, so that rounding never loses a neighbour.
     double r[3];
     for (int i = 0; i < 3; i++) r[i] = reach / g.spacing[i] * (1.0 + 1e-12) + 1e-12;
-    for (int64_t t = 0; t < tiles; t++) {
-        double lo[3] = {2.0, 2.0, 2.0}, hi[3] = {-1.0, -1.0, -1.0};
-        for (int64_t p = plan.local_ptr[static_cast<size_t>(t)]; p < plan.local_ptr[static_cast<size_t>(t) + 1]; p++) {
-            double f[3];
-            int32_t whole[3];
-            wrapped(g, positions, plan.local[static_cast<size_t>(p)], f, whole);
-            for (int i = 0; i < 3; i++) {
-                lo[i] = std::min(lo[i], f[i]);
-                hi[i] = std::max(hi[i], f[i]);
+    auto collect_ghosts = [&](int64_t t0, int64_t t1, std::vector<int32_t>& out_g, std::vector<int32_t>& out_gs,
+                              std::vector<int64_t>& counts_out) {
+        const size_t est = static_cast<size_t>(plan.local_ptr[static_cast<size_t>(t1)] - plan.local_ptr[static_cast<size_t>(t0)]) * 2;
+        out_g.reserve(est);
+        out_gs.reserve(3 * est);
+        const bool fast_ortho = all_in_cell && g.ortho;
+        const double inv0 = g.inv[0], inv1 = g.inv[4], inv2 = g.inv[8];
+        const double reach_eps = reach * (1.0 + 1e-9) + 1e-9;
+        const double reach_eps2 = reach_eps * reach_eps;
+        for (int64_t t = t0; t < t1; t++) {
+            const size_t g_start = out_g.size();
+            double lo[3] = {tile_lo[3 * static_cast<size_t>(t) + 0], tile_lo[3 * static_cast<size_t>(t) + 1],
+                            tile_lo[3 * static_cast<size_t>(t) + 2]};
+            double hi[3] = {tile_hi[3 * static_cast<size_t>(t) + 0], tile_hi[3 * static_cast<size_t>(t) + 1],
+                            tile_hi[3 * static_cast<size_t>(t) + 2]};
+            double clo[3] = {0.0, 0.0, 0.0}, chi[3] = {0.0, 0.0, 0.0};
+            if (triclinic_aabb) {
+                for (int i = 0; i < 3; i++) {
+                    clo[i] = tile_clo[3 * static_cast<size_t>(t) + i];
+                    chi[i] = tile_chi[3 * static_cast<size_t>(t) + i];
+                }
             }
-        }
-        int64_t first[3], last[3];
-        for (int i = 0; i < 3; i++) {  // one bin more on each side: the test below is the exact one
-            lo[i] -= r[i];
-            hi[i] += r[i];
-            first[i] = static_cast<int64_t>(std::floor(lo[i] * m[i])) - 1;
-            last[i] = static_cast<int64_t>(std::floor(hi[i] * m[i])) + 1;
-        }
-        for (int64_t b0 = first[0]; b0 <= last[0]; b0++) {
-            const int64_t image0 = floor_div(b0, m[0]);
-            for (int64_t b1 = first[1]; b1 <= last[1]; b1++) {
-                const int64_t image1 = floor_div(b1, m[1]);
-                for (int64_t b2 = first[2]; b2 <= last[2]; b2++) {
-                    const int64_t image2 = floor_div(b2, m[2]);
-                    const int64_t bin = ((b0 - image0 * m[0]) * m[1] + (b1 - image1 * m[1])) * m[2] + (b2 - image2 * m[2]);
-                    const bool home = image0 == 0 && image1 == 0 && image2 == 0;
-                    for (int64_t q = bin_start[static_cast<size_t>(bin)]; q < bin_start[static_cast<size_t>(bin) + 1]; q++) {
-                        const int32_t a = bin_atom[static_cast<size_t>(q)];
-                        if (home && tile_of[static_cast<size_t>(a)] == t) continue;  // a local of this tile
-                        double f[3];
-                        int32_t whole[3];
-                        wrapped(g, positions, a, f, whole);
-                        const double x0 = f[0] + static_cast<double>(image0), x1 = f[1] + static_cast<double>(image1),
-                                     x2 = f[2] + static_cast<double>(image2);
-                        if (x0 < lo[0] || x0 > hi[0] || x1 < lo[1] || x1 > hi[1] || x2 < lo[2] || x2 > hi[2]) continue;
-                        plan.ghost.push_back(a);
-                        plan.ghost_shift.push_back(static_cast<int32_t>(image0) - whole[0]);
-                        plan.ghost_shift.push_back(static_cast<int32_t>(image1) - whole[1]);
-                        plan.ghost_shift.push_back(static_cast<int32_t>(image2) - whole[2]);
+            int64_t first[3], last[3], lo_in[3], hi_in[3];
+            for (int i = 0; i < 3; i++) {  // one bin more on each side: the test below is the exact one
+                lo[i] -= r[i];
+                hi[i] += r[i];
+                first[i] = static_cast<int64_t>(std::floor(lo[i] * m[i])) - 1;
+                last[i] = static_cast<int64_t>(std::floor(hi[i] * m[i])) + 1;
+                lo_in[i] = static_cast<int64_t>(std::ceil(lo[i] * m[i]));
+                hi_in[i] = static_cast<int64_t>(std::floor(hi[i] * m[i])) - 1;
+            }
+            for (int64_t b0 = first[0]; b0 <= last[0]; b0++) {
+                const int64_t image0 = floor_div(b0, m[0]);
+                const bool in0 = (b0 >= lo_in[0] && b0 <= hi_in[0]);
+                const double lo0_adj = lo[0] - static_cast<double>(image0), hi0_adj = hi[0] - static_cast<double>(image0);
+                for (int64_t b1 = first[1]; b1 <= last[1]; b1++) {
+                    const int64_t image1 = floor_div(b1, m[1]);
+                    const bool in01 = in0 && (b1 >= lo_in[1] && b1 <= hi_in[1]);
+                    const double lo1_adj = lo[1] - static_cast<double>(image1), hi1_adj = hi[1] - static_cast<double>(image1);
+                    for (int64_t b2 = first[2]; b2 <= last[2]; b2++) {
+                        const int64_t image2 = floor_div(b2, m[2]);
+                        const int64_t bin = ((b0 - image0 * m[0]) * m[1] + (b1 - image1 * m[1])) * m[2] + (b2 - image2 * m[2]);
+                        const int64_t q0 = bin_start[static_cast<size_t>(bin)];
+                        const int64_t q1 = bin_start[static_cast<size_t>(bin) + 1];
+                        if (q0 == q1) continue;
+                        const bool home = image0 == 0 && image1 == 0 && image2 == 0;
+                        if (fast_ortho && in01 && b2 >= lo_in[2] && b2 <= hi_in[2]) {
+                            const int32_t s0 = static_cast<int32_t>(image0);
+                            const int32_t s1 = static_cast<int32_t>(image1);
+                            const int32_t s2 = static_cast<int32_t>(image2);
+                            if (home) {
+                                for (int64_t q = q0; q < q1; q++) {
+                                    const int32_t a = bin_atom[static_cast<size_t>(q)];
+                                    if (tile_of[static_cast<size_t>(a)] == t) continue;
+                                    out_g.push_back(a);
+                                    out_gs.push_back(s0);
+                                    out_gs.push_back(s1);
+                                    out_gs.push_back(s2);
+                                }
+                            } else {
+                                const size_t cur = out_g.size();
+                                const size_t cnt = static_cast<size_t>(q1 - q0);
+                                out_g.resize(cur + cnt);
+                                std::memcpy(out_g.data() + cur, bin_atom.get() + q0, cnt * sizeof(int32_t));
+                                out_gs.resize(3 * (cur + cnt));
+                                int32_t* dst = out_gs.data() + 3 * cur;
+                                for (size_t k = 0; k < cnt; ++k) {
+                                    dst[3 * k + 0] = s0;
+                                    dst[3 * k + 1] = s1;
+                                    dst[3 * k + 2] = s2;
+                                }
+                            }
+                            continue;
+                        }
+                        if (fast_ortho) {
+                            const double lo2_adj = lo[2] - static_cast<double>(image2), hi2_adj = hi[2] - static_cast<double>(image2);
+                            const int32_t s0 = static_cast<int32_t>(image0);
+                            const int32_t s1 = static_cast<int32_t>(image1);
+                            const int32_t s2 = static_cast<int32_t>(image2);
+                            for (int64_t q = q0; q < q1; q++) {
+                                const int32_t a = bin_atom[static_cast<size_t>(q)];
+                                if (home && tile_of[static_cast<size_t>(a)] == t) continue;
+                                const double* pos = positions + 3 * static_cast<int64_t>(a);
+                                const double f0 = pos[0] * inv0;
+                                if (f0 < lo0_adj || f0 > hi0_adj) continue;
+                                const double f1 = pos[1] * inv1;
+                                if (f1 < lo1_adj || f1 > hi1_adj) continue;
+                                const double f2 = pos[2] * inv2;
+                                if (f2 < lo2_adj || f2 > hi2_adj) continue;
+                                out_g.push_back(a);
+                                out_gs.push_back(s0);
+                                out_gs.push_back(s1);
+                                out_gs.push_back(s2);
+                            }
+                            continue;
+                        }
+                        for (int64_t q = q0; q < q1; q++) {
+                            const int32_t a = bin_atom[static_cast<size_t>(q)];
+                            if (home && tile_of[static_cast<size_t>(a)] == t) continue;  // a local of this tile
+                            double f[3];
+                            int32_t whole[3];
+                            wrapped(g, positions, a, f, whole);
+                            const double x0 = f[0] + static_cast<double>(image0), x1 = f[1] + static_cast<double>(image1),
+                                         x2 = f[2] + static_cast<double>(image2);
+                            if (x0 < lo[0] || x0 > hi[0] || x1 < lo[1] || x1 > hi[1] || x2 < lo[2] || x2 > hi[2]) continue;
+                            const int32_t s0 = static_cast<int32_t>(image0) - whole[0];
+                            const int32_t s1 = static_cast<int32_t>(image1) - whole[1];
+                            const int32_t s2 = static_cast<int32_t>(image2) - whole[2];
+                            if (triclinic_aabb) {
+                                // Conservative Euclidean point-to-AABB filter eliminates acute-corner ghost bloat on skewed triclinic cells.
+                                const double* pos = positions + 3 * static_cast<int64_t>(a);
+                                const double ds0 = static_cast<double>(s0), ds1 = static_cast<double>(s1), ds2 = static_cast<double>(s2);
+                                const double cx = pos[0] + ds0 * g.c[0] + ds1 * g.c[3] + ds2 * g.c[6];
+                                const double cy = pos[1] + ds0 * g.c[1] + ds1 * g.c[4] + ds2 * g.c[7];
+                                const double cz = pos[2] + ds0 * g.c[2] + ds1 * g.c[5] + ds2 * g.c[8];
+                                const double dx = cx < clo[0] ? (clo[0] - cx) : (cx > chi[0] ? (cx - chi[0]) : 0.0);
+                                const double dy = cy < clo[1] ? (clo[1] - cy) : (cy > chi[1] ? (cy - chi[1]) : 0.0);
+                                const double dz = cz < clo[2] ? (clo[2] - cz) : (cz > chi[2] ? (cz - chi[2]) : 0.0);
+                                if (dx * dx + dy * dy + dz * dz > reach_eps2) continue;
+                            }
+                            out_g.push_back(a);
+                            out_gs.push_back(s0);
+                            out_gs.push_back(s1);
+                            out_gs.push_back(s2);
+                        }
                     }
                 }
             }
+            counts_out[static_cast<size_t>(t)] = static_cast<int64_t>(out_g.size() - g_start);
         }
-        plan.ghost_ptr[static_cast<size_t>(t) + 1] = static_cast<int64_t>(plan.ghost.size());
+    };
+    if (n_thr <= 1 || tiles < 16) {
+        std::vector<int64_t> gcnt(static_cast<size_t>(tiles), 0);
+        collect_ghosts(0, tiles, plan.ghost, plan.ghost_shift, gcnt);
+        int64_t run = 0;
+        for (int64_t t = 0; t < tiles; t++) {
+            run += gcnt[static_cast<size_t>(t)];
+            plan.ghost_ptr[static_cast<size_t>(t) + 1] = run;
+        }
+    } else {
+        std::vector<int64_t> gcnt(static_cast<size_t>(tiles), 0);
+        std::vector<std::vector<int32_t>> tg((size_t)n_thr), tgs((size_t)n_thr);
+        std::vector<std::thread> th;
+        th.reserve((size_t)n_thr);
+        for (int tid = 0; tid < n_thr; ++tid) {
+            const int64_t t0 = tiles * tid / n_thr;
+            const int64_t t1 = tiles * (tid + 1) / n_thr;
+            th.emplace_back([&, tid, t0, t1]() { collect_ghosts(t0, t1, tg[(size_t)tid], tgs[(size_t)tid], gcnt); });
+        }
+        for (auto& t : th) t.join();
+        std::vector<int64_t> thr_off((size_t)n_thr + 1, 0);
+        int64_t run = 0;
+        for (int tid = 0; tid < n_thr; ++tid) {
+            thr_off[(size_t)tid] = run;
+            run += static_cast<int64_t>(tg[(size_t)tid].size());
+        }
+        thr_off[(size_t)n_thr] = run;
+        int64_t trun = 0;
+        for (int64_t t = 0; t < tiles; t++) {
+            trun += gcnt[static_cast<size_t>(t)];
+            plan.ghost_ptr[static_cast<size_t>(t) + 1] = trun;
+        }
+        plan.ghost.resize(static_cast<size_t>(run));
+        plan.ghost_shift.resize(3 * static_cast<size_t>(run));
+        th.clear();
+        for (int tid = 0; tid < n_thr; ++tid) {
+            th.emplace_back([&, tid]() {
+                const size_t off = static_cast<size_t>(thr_off[(size_t)tid]);
+                if (!tg[(size_t)tid].empty()) {
+                    std::memcpy(plan.ghost.data() + off, tg[(size_t)tid].data(), tg[(size_t)tid].size() * sizeof(int32_t));
+                    std::memcpy(plan.ghost_shift.data() + 3 * off, tgs[(size_t)tid].data(), tgs[(size_t)tid].size() * sizeof(int32_t));
+                }
+                tg[(size_t)tid].clear();
+                tg[(size_t)tid].shrink_to_fit();
+                tgs[(size_t)tid].clear();
+                tgs[(size_t)tid].shrink_to_fit();
+            });
+        }
+        for (auto& t : th) t.join();
     }
     return plan;
 }

@@ -170,7 +170,7 @@ class TiledEngine:
     # ------------------------------------------------------------------------------------------------- forces
     def _force_call(self, stress=True):
         e, f, s, tiles = self._eng.evaluate_tiled(self._numbers, self._pos, self._cell, self.receivers,
-                                                  skin=self.skin, compute_stress=stress)
+                                                  skin=self.skin, compute_stress=stress, out_forces=self._forces)
         done = self._eng.last_execution()
         if not self.receivers:
             self.receivers = int(done.receivers)
@@ -190,13 +190,15 @@ class TiledEngine:
         self._energy, self._forces, self._stress = float(e), f, s
         return self._energy, f, s
 
-    def evaluate(self, positions, cell, compute_stress=True):
+    def evaluate(self, positions, cell, compute_stress=True, copy=True):
         self._pull()
-        self._pos = np.array(positions, dtype=np.float64)
+        self._pos = np.ascontiguousarray(positions, dtype=np.float64)
         self._cell = np.array(cell, dtype=np.float64)
         self._dev = False
         e, f, s = self._force_call(stress=bool(compute_stress))
-        return e, f.copy(), (s.copy() if compute_stress else None)
+        if copy:
+            return e, f.copy(), (s.copy() if compute_stress else None)
+        return e, f, (s if compute_stress else None)
 
     def last_execution(self):
         return self._eng.last_execution()
@@ -244,15 +246,29 @@ class TiledEngine:
             self._force_call(stress=False)
         dt = it.dt_fs * units.fs
         m = self._masses[:, None]
-        inv_m = 1.0 / m
-        if self._fixed is not None:
-            inv_m = np.where(self._fixed[:, None], 0.0, inv_m)
+        chunked = self._n >= 2_000_000
+        _CHUNK = 1_000_000
+        inv_m = None
+        if not chunked:
+            inv_m = 1.0 / m
+            if self._fixed is not None:
+                inv_m = np.where(self._fixed[:, None], 0.0, inv_m)
         fix_com = bool(it.fix_com)
         total_mass = float(self._masses.sum())
         dof = self._dof(fix_com)
         v, x = self._vel, self._pos
         if fix_com and it.kind == _core.LOUP_NVE:
-            v -= (self._masses[:, None] * v).sum(axis=0) / total_mass
+            if chunked:
+                com_v = np.zeros(3, dtype=np.float64)
+                for a in range(0, self._n, _CHUNK):
+                    b = min(a + _CHUNK, self._n)
+                    com_v += (m[a:b] * v[a:b]).sum(axis=0)
+                com_v /= total_mass
+                for a in range(0, self._n, _CHUNK):
+                    b = min(a + _CHUNK, self._n)
+                    v[a:b] -= com_v
+            else:
+                v -= (self._masses[:, None] * v).sum(axis=0) / total_mass
         # SPDX-SnippetBegin
         # SPDX-License-Identifier: LGPL-2.1-or-later
         # Provenance: the Langevin and velocity-Verlet steps, up to the end marker, follow ASE 3.27's
@@ -263,11 +279,126 @@ class TiledEngine:
             fr = it.friction_per_fs / units.fs
             c1 = dt / 2.0 - dt * dt * fr / 8.0
             c2 = dt * fr / 2.0 - dt * dt * fr * fr / 8.0
+            c3_fac = np.sqrt(dt) / 2.0 - dt ** 1.5 * fr / 8.0
+            c5_fac = dt ** 1.5 / (2.0 * np.sqrt(3.0))
         largest = 0.0
+        use_cpp = (chunked and hasattr(self._eng, "has_host_integrator") and self._eng.has_host_integrator())
+        m1d = np.ascontiguousarray(self._masses, dtype=np.float64) if use_cpp else None
+        last_ekin = None
         t0 = time.perf_counter()
         for i in range(1, n_steps + 1):
             f = self._forces
-            if langevin:
+            need_ek = (i == n_steps) or bool(it.thermo_every and (self._md_steps + 1) % it.thermo_every == 0)
+            if langevin and use_cpp:
+                target = max(it.temp_k + i * it.temp_rate_k_per_step, 0.0)
+                kbt2fr = 2.0 * units.kB * target * fr
+                com_rv, step_d = self._eng.host_langevin_half1(
+                    x, v, f, m1d, self._fixed, dt, c1, c2, c3_fac, c5_fac, fr, kbt2fr,
+                    fix_com, total_mass, int(it.seed), self._noise_step)
+                if step_d > largest:
+                    largest = step_d
+                e, f, _ = self._force_call(stress=False)
+                last_ekin = self._eng.host_langevin_half2(
+                    v, f, m1d, self._fixed, c1, c2, c3_fac, c5_fac, fr, kbt2fr,
+                    fix_com, total_mass, com_rv, int(it.seed), self._noise_step, need_ekin=need_ek)
+                self._noise_step += 1
+            elif (not langevin) and use_cpp:
+                step_d = self._eng.host_verlet_half1(x, v, f, m1d, self._fixed, dt)
+                if step_d > largest:
+                    largest = step_d
+                e, f, _ = self._force_call(stress=False)
+                last_ekin = self._eng.host_verlet_half2(v, f, m1d, self._fixed, dt, need_ekin=need_ek)
+            elif langevin and chunked:
+                target = max(it.temp_k + i * it.temp_rate_k_per_step, 0.0)
+                kbt2fr = 2.0 * units.kB * target * fr
+                seed_pair = [int(it.seed), self._noise_step]
+                com_rp = np.zeros(3, dtype=np.float64)
+                com_rv = np.zeros(3, dtype=np.float64)
+                if fix_com:
+                    rng = np.random.default_rng(seed_pair)
+                    for a in range(0, self._n, _CHUNK):
+                        b = min(a + _CHUNK, self._n)
+                        mc = m[a:b]
+                        sig = np.sqrt(kbt2fr / mc)
+                        c3 = c3_fac * sig
+                        c5 = c5_fac * sig
+                        c4 = (fr / 2.0) * c5
+                        xi = rng.standard_normal((b - a, 3))
+                        eta = rng.standard_normal((b - a, 3))
+                        rp = c5 * eta
+                        rv = c3 * xi - c4 * eta
+                        if self._fixed is not None:
+                            fx = self._fixed[a:b]
+                            rp[fx] = 0.0
+                            rv[fx] = 0.0
+                        com_rp += (mc * rp).sum(axis=0)
+                        com_rv += (mc * rv).sum(axis=0)
+                    com_rp /= total_mass
+                    com_rv /= total_mass
+                rng = np.random.default_rng(seed_pair)
+                for a in range(0, self._n, _CHUNK):
+                    b = min(a + _CHUNK, self._n)
+                    mc = m[a:b]
+                    im = 1.0 / mc
+                    if self._fixed is not None:
+                        im = np.where(self._fixed[a:b, None], 0.0, im)
+                    sig = np.sqrt(kbt2fr / mc)
+                    c3 = c3_fac * sig
+                    c5 = c5_fac * sig
+                    c4 = (fr / 2.0) * c5
+                    xi = rng.standard_normal((b - a, 3))
+                    eta = rng.standard_normal((b - a, 3))
+                    rp = c5 * eta
+                    rv = c3 * xi - c4 * eta
+                    if self._fixed is not None:
+                        fx = self._fixed[a:b]
+                        rp[fx] = 0.0
+                        rv[fx] = 0.0
+                    if fix_com:
+                        rp -= com_rp
+                        rv -= com_rv
+                    vc = v[a:b]
+                    vc += c1 * f[a:b] * im - c2 * vc + rv
+                    step_c = dt * vc + rp
+                    if self._fixed is not None:
+                        fx = self._fixed[a:b]
+                        step_c[fx] = 0.0
+                        vc[fx] = 0.0
+                    x[a:b] += step_c
+                    d2_max = float((step_c * step_c).sum(axis=1).max())
+                    if d2_max > largest * largest:
+                        largest = float(np.sqrt(d2_max))
+                e, f, _ = self._force_call(stress=False)
+                rng = np.random.default_rng(seed_pair)
+                com_v = np.zeros(3, dtype=np.float64)
+                for a in range(0, self._n, _CHUNK):
+                    b = min(a + _CHUNK, self._n)
+                    mc = m[a:b]
+                    im = 1.0 / mc
+                    if self._fixed is not None:
+                        im = np.where(self._fixed[a:b, None], 0.0, im)
+                    sig = np.sqrt(kbt2fr / mc)
+                    c3 = c3_fac * sig
+                    c5 = c5_fac * sig
+                    c4 = (fr / 2.0) * c5
+                    xi = rng.standard_normal((b - a, 3))
+                    eta = rng.standard_normal((b - a, 3))
+                    rv = c3 * xi - c4 * eta
+                    if self._fixed is not None:
+                        rv[self._fixed[a:b]] = 0.0
+                    if fix_com:
+                        rv -= com_rv
+                    vc = v[a:b]
+                    vc += c1 * f[a:b] * im - c2 * vc + rv
+                    if fix_com:
+                        com_v += (mc * vc).sum(axis=0)
+                if fix_com:
+                    com_v /= total_mass
+                    for a in range(0, self._n, _CHUNK):
+                        b = min(a + _CHUNK, self._n)
+                        v[a:b] -= com_v
+                self._noise_step += 1
+            elif langevin:
                 target = max(it.temp_k + i * it.temp_rate_k_per_step, 0.0)
                 sigma = np.sqrt(2.0 * units.kB * target * fr / m)
                 c3 = np.sqrt(dt) * sigma / 2.0 - dt ** 1.5 * fr * sigma / 8.0
@@ -308,6 +439,26 @@ class TiledEngine:
                 if fix_com:
                     v -= (m * v).sum(axis=0) / total_mass
                 self._noise_step += 1
+            elif chunked:
+                for a in range(0, self._n, _CHUNK):
+                    b = min(a + _CHUNK, self._n)
+                    im = 1.0 / m[a:b]
+                    if self._fixed is not None:
+                        im = np.where(self._fixed[a:b, None], 0.0, im)
+                    vc = v[a:b]
+                    vc += 0.5 * dt * f[a:b] * im
+                    step_c = dt * vc
+                    x[a:b] += step_c
+                    d2_max = float((step_c * step_c).sum(axis=1).max())
+                    if d2_max > largest * largest:
+                        largest = float(np.sqrt(d2_max))
+                e, f, _ = self._force_call(stress=False)
+                for a in range(0, self._n, _CHUNK):
+                    b = min(a + _CHUNK, self._n)
+                    im = 1.0 / m[a:b]
+                    if self._fixed is not None:
+                        im = np.where(self._fixed[a:b, None], 0.0, im)
+                    v[a:b] += 0.5 * dt * f[a:b] * im
             else:
                 v += 0.5 * dt * f * inv_m
                 step = dt * v
@@ -319,12 +470,28 @@ class TiledEngine:
             # SPDX-SnippetEnd
             self._md_steps += 1
             if it.thermo_every and self._md_steps % it.thermo_every == 0:
-                e_kin = 0.5 * float((m * v * v).sum())
+                if use_cpp and last_ekin is not None:
+                    e_kin = last_ekin
+                elif chunked:
+                    e_kin = 0.0
+                    for a in range(0, self._n, _CHUNK):
+                        b = min(a + _CHUNK, self._n)
+                        e_kin += 0.5 * float((m[a:b] * v[a:b] * v[a:b]).sum())
+                else:
+                    e_kin = 0.5 * float((m * v * v).sum())
                 self._rows.append((self._md_steps, e, e_kin, 2.0 * e_kin / (dof * units.kB) if dof > 0 else 0.0,
                                    0.0, abs(float(np.linalg.det(self._cell))), e + e_kin))
         wall = (time.perf_counter() - t0) * 1e3 / n_steps
         self._step_disp = largest
-        e_kin = 0.5 * float((m * v * v).sum())
+        if use_cpp and last_ekin is not None:
+            e_kin = last_ekin
+        elif chunked:
+            e_kin = 0.0
+            for a in range(0, self._n, _CHUNK):
+                b = min(a + _CHUNK, self._n)
+                e_kin += 0.5 * float((m[a:b] * v[a:b] * v[a:b]).sum())
+        else:
+            e_kin = 0.5 * float((m * v * v).sum())
         stats = _core.LoupMDStats()
         stats.step_ms = wall
         stats.rebuilds = 0

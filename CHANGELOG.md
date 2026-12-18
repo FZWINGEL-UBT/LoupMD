@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.14 — 2026-12-18
+
+- **1.001B-atom exact-FP32 moving MD in pure host RAM (`3.46×` faster, zero SSD):**
+  - Eliminated `~134 GB` of duplicate/dead host arrays during `1B`-atom setup and MD (`loupmd/_core.py`, `loupmd/tiled_engine.py`, `loupmd/simulation.py`, `src/engine.cu`).
+  - Parallelized `src/tile_plan.cu` (`4.94×`: `10M` `1244.7 → 251.8 ms`, `1.001B` `122.6 s → 30.34 s`, bit-identical hash `d8784e9b8c1dccd7`).
+  - Added automatic hugepage pageable-RAM host-wavefront pool (`hstate_pageable` fallback above `55%` of `MemAvailable`), automatic `4 → 3 → 2` `wpipe` ring-slot shrink, persistent `HostThreadPool`, zero-skin `stream_lists`, 4-slot async `host_whole` pinned rings, and adaptive `FALLOC_FL_PUNCH_HOLE` for opt-in `mmap` SSD spill.
+  - Added automatic Tier-4 `auto_wave_thin()` and `slack: 1 → 0` fallback so users never have to set `LOUP_TILE_WAVE_THIN` or `LOUP_TILE_WAVE_SLACK` manually.
+  - **Measured on RTX 4000 Ada 20 GB (`murphy`, `OMAT-0-M`, `SrTiO₃`, 250 GiB RAM):** `1,001,008,125` atoms in pure hugepage host RAM at **`2.758 µs/atom-step`** (`2,761.17 s` step, `3,371.78 s` setup+step0, `17.35 GiB` VRAM, `242.41 GiB` RSS, zero SSD / zero swap; `3.46×` faster step and `4.05×` faster setup than `0.0.13`'s NVMe `mmap` run).
+- **Full triclinic wavefront support (`src/tile_plan.cu`):**
+  - Occupied interplanar spacing product in `rule_grid()`/`fit_grid()`, general triclinic `best_sweep_axis`, and conservative Cartesian point-to-AABB ghost pruning (`!g.ortho`).
+- **Kernel speedups (default ON, exact parity):**
+  - **Zero-copy `cufftPlanMany`/`hipfftPlanMany` FFT batching** (`src/polar_mesh.{hpp,cu}`, `LOUP_POLAR_MESH_BATCH=0` to disable): cuts `features()` 6 → 3 calls and `features_bwd()` 6–8 → 2–3 calls. **8/8 ABBA wins** on RTX 4000 Ada: `POLAR-1-S` `water_648` **`-4.66%`** (FP64) / **`-1.33%`** (FP32), `POLAR-1-M` `water_648` **`-1.92%`** (FP64) / **`-0.63%`** (FP32), `water_13824` `-0.50%` (FP64) / `-0.19%` (FP32); exact FP64 parity (`|ΔE| = 0`, `dF = 7.46e-9`).
+  - **`sm_89` `H2 auto` tile selector fix** (`src/hgemm2_tiles.cuh`, 0 ULP bit-identical): removes the suboptimal `64x64_128C` forced fallback on `MH-1` gated/row projections (`64x128_128C` where eligible, else `stock`), recovering **`-1.71%` to `-1.74%`** (`-0.46 ms/step`) on `MH-1` `5,000` SrTiO₃ (`leto` & `murphy` mirrored ABBA; ties `64x128c` on `OMAT-0-M` and beats `stock`/`64x128`/`w2t`).
+  - Confirmed `LOUP_POLAR_MESH_FP32=1` win on previously untimed `sm_86` (RTX A4000, `coraline`): `-1.93%` (`POLAR-1-S` `648`), `-2.18%` (`POLAR-1-M` `5,184`), `-3.94%` (`POLAR-1-M` `13,824`, `dF ≤ 2.62e-5`).
+
 ## 0.0.13 — 2026-12-17
 
 - **1B-atom single-GPU host-wavefront moving MD (exact FP32):**

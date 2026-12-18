@@ -263,7 +263,10 @@ class Simulation:
                               why="the model's k-space terms are set up for one cell in this version")
         if self._fixed is not None:
             engine.set_fixed_atoms(self._fixed)
-        self._masses = np.asarray(atoms.get_masses(), dtype=float)
+        if getattr(engine, "_masses", None) is not None:
+            self._masses = engine._masses
+        else:
+            self._masses = np.asarray(atoms.get_masses(), dtype=float)
         if self._resume is not None:
             blob, self.step, _ = self._resume
             try:
@@ -281,7 +284,11 @@ class Simulation:
             engine.set_state(positions, velocities, atoms.cell.array)
             if self.execution["mode"] in ("tiled", "wavefront") and "momenta" in atoms.arrays:
                 del atoms.arrays["momenta"]
-            energy, forces, stress = engine.evaluate(positions, atoms.cell.array, compute_stress=self._npt)
+            if self.execution["mode"] in ("tiled", "wavefront") and self.output is None:
+                energy, forces, stress = engine.evaluate(positions, atoms.cell.array,
+                                                         compute_stress=self._npt, copy=False)
+            else:
+                energy, forces, stress = engine.evaluate(positions, atoms.cell.array, compute_stress=self._npt)
             self._engine = engine
             if self.output is not None:
                 self._write_record()

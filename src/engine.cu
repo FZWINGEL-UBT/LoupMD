@@ -21,6 +21,9 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/mman.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #if !defined(LOUP_HIP)
 #include <cuda.h>
 #include <cublasLt.h>
@@ -39,6 +42,8 @@
 #include <limits>
 #include <cstring>
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <future>
 #include <thread>
 #include <vector>
@@ -1206,6 +1211,7 @@ struct LoupHandle {
     int tile_host_state = 0;            // ... and the layer state (O32): 1 plain order, 2 the wavefront's row pool
     bool tile_wave_off = false;         // ... kept a folding plain order on the device where the wavefront would apply
     bool tile_wave_pipe = true;         // ... and with the wavefront's host pool: room for its pipeline (item 4)
+    int tile_wave_ring = 4;             // ... planned ring slots (auto-shrunk 4->3->2 when VRAM is tight)
                                         // by default (list 21, ledger tile-fold-plan): the call then runs the plain order
     double skin = 0.5;
     double e0_total = 0.0;
@@ -7028,9 +7034,10 @@ struct StageRing {
 struct HostPipe {
     cudaStream_t copy = nullptr, down = nullptr;  // host to device, device to host
     cudaStream_t gdn = nullptr;  // census E2: the wavefront's host pool: a sweep 2's gradients down and their adds
+    cudaStream_t punch = nullptr;  // async NVMe mmap FALLOC_FL_PUNCH_HOLE stream (never blocks P.copy)
     // kU / kD (tiled-modes item 4, the wavefront's host pool): the latest work queued up / down ([0] only; kD[1]: on
-    // gdn)
-    enum { kIn, kInUsed, kG, kGh, kFwd, kOut, kAdjIn, kAdjUsed, kU, kD, kEv };
+    // gdn); kOutFree marks P.out[b] free after its host callback finishes reading it; kPunch orders async discards
+    enum { kIn, kInUsed, kG, kGh, kFwd, kOut, kOutFree, kPunch, kAdjIn, kAdjUsed, kU, kD, kEv };
     enum { kRing = 6 };  // census E4: the wavefront host pool's ring slots (wave_ring); the rest use two
     cudaEvent_t ev[kEv][kRing] = {};
     DeviceBufferGuard a[kRing], b[kRing];
@@ -7052,6 +7059,7 @@ struct HostPipe {
         if (cudaStreamCreateWithFlags(&copy, cudaStreamNonBlocking) != cudaSuccess) return -1;
         if (cudaStreamCreateWithFlags(&down, cudaStreamNonBlocking) != cudaSuccess) return -1;
         if (cudaStreamCreateWithFlags(&gdn, cudaStreamNonBlocking) != cudaSuccess) return -1;
+        if (cudaStreamCreateWithFlags(&punch, cudaStreamNonBlocking) != cudaSuccess) return -1;
         for (auto& e : ev)
             for (auto& x : e)
                 if (cudaEventCreateWithFlags(&x, cudaEventDisableTiming) != cudaSuccess) return -1;
@@ -7061,6 +7069,7 @@ struct HostPipe {
         if (copy) cudaStreamSynchronize(copy);
         if (down) cudaStreamSynchronize(down);
         if (gdn) cudaStreamSynchronize(gdn);
+        if (punch) cudaStreamSynchronize(punch);
         for (auto& e : ev)
             for (auto& x : e)
                 if (x) cudaEventDestroy(x);
@@ -7068,6 +7077,7 @@ struct HostPipe {
         if (copy) cudaStreamDestroy(copy);
         if (down) cudaStreamDestroy(down);
         if (gdn) cudaStreamDestroy(gdn);
+        if (punch) cudaStreamDestroy(punch);
     }
 };
 
@@ -7104,13 +7114,48 @@ struct TiledState {
     bool host_lists = false;  // the lists' edge arrays in pinned host memory (O31, S5-T07)
     bool stream_lists = false;  // rebuild tile edges on-the-fly on GPU instead of storing host edge arrays
     bool host_whole = false;  // keep whole_pos, ref_pos, forces on host (0 B/atom whole-system GPU VRAM)
+    uint64_t z_h0 = 0, z_h1 = 0;  // 128-bit hash of atomic_numbers when host_whole (avoids 4 B/atom copy)
+    bool z_hashed = false;
     std::vector<float> h_ref_pos;  // [n, 3] FP32 reference positions for CPU skin check when host_whole
-    HostBufferGuard h_tile_pos, h_tile_forces;  // [max_rows, 3] single pinned staging buffers for host_whole
+    struct HostWholeRing {
+        enum { kRing = 4 };
+        cudaStream_t fcopy = nullptr;
+        HostBufferGuard h_tile_pos[kRing], h_tile_forces[kRing];
+        cudaEvent_t ev_pos_done[kRing] = {}, ev_f_ready[kRing] = {}, ev_f_copied[kRing] = {}, ev_f_done[kRing] = {};
+        cudaEvent_t ev_f_copied_last = nullptr;
+        int p_idx = 0, f_idx = 0;
+        HostWholeRing() = default;
+        HostWholeRing(const HostWholeRing&) = delete;
+        HostWholeRing& operator=(const HostWholeRing&) = delete;
+        int init() {
+            if (fcopy) return 0;
+            if (cudaStreamCreateWithFlags(&fcopy, cudaStreamNonBlocking) != cudaSuccess) return -1;
+            for (int k = 0; k < kRing; ++k) {
+                if (cudaEventCreateWithFlags(&ev_pos_done[k], cudaEventDisableTiming) != cudaSuccess ||
+                    cudaEventCreateWithFlags(&ev_f_ready[k], cudaEventDisableTiming) != cudaSuccess ||
+                    cudaEventCreateWithFlags(&ev_f_copied[k], cudaEventDisableTiming) != cudaSuccess ||
+                    cudaEventCreateWithFlags(&ev_f_done[k], cudaEventDisableTiming) != cudaSuccess)
+                    return -1;
+            }
+            return 0;
+        }
+        ~HostWholeRing() {
+            if (fcopy) cudaStreamSynchronize(fcopy);
+            for (int k = 0; k < kRing; ++k) {
+                if (ev_pos_done[k]) cudaEventDestroy(ev_pos_done[k]);
+                if (ev_f_ready[k]) cudaEventDestroy(ev_f_ready[k]);
+                if (ev_f_copied[k]) cudaEventDestroy(ev_f_copied[k]);
+                if (ev_f_done[k]) cudaEventDestroy(ev_f_done[k]);
+            }
+            if (fcopy) cudaStreamDestroy(fcopy);
+        }
+    } hw;
     double host_bytes = 0.0;  // their bytes
     int stage = 0;            // the host lists are staged through `ring` (StageRing; decided with the slots)
     // O32: the layer outputs and their gradients in pinned host memory (plain order), rows in tile order
     bool host_state = false;
-    bool hstate_mmap = false;  // SSD-backed mmap exact-FP32 host-wavefront pool (LOUP_TILE_HSTATE_MMAP=<dir>)
+    bool hstate_mmap = false;      // SSD-backed mmap exact-FP32 host-wavefront pool (LOUP_TILE_HSTATE_MMAP=<dir>)
+    bool hstate_pageable = false;  // anonymous hugepage RAM host-wavefront pool staged via pinned P.in/P.out
     std::vector<HostBufferGuard> hx, hdx;
     struct MmapBuf {
         void* p = nullptr;
@@ -7290,6 +7335,10 @@ static void release_tiled_state(LoupHandle* h) {
         for (int k = 0; k < HostPipe::kRing; ++k) {
             keep(st->hp.in[k]);
             keep(st->hp.out[k]);
+        }
+        for (int k = 0; k < TiledState::HostWholeRing::kRing; ++k) {
+            keep(st->hw.h_tile_pos[k]);
+            keep(st->hw.h_tile_forces[k]);
         }
         for (auto& w : st->win)
             if (w) keep(*w);
@@ -7660,6 +7709,180 @@ struct TileListBorrow {
     TileListBorrow& operator=(const TileListBorrow&) = delete;
 };
 
+static void trim_host_heap() {
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
+
+extern "C++" {
+// Persistent multi-caller host thread pool (avoids ~1M pthread_create/join syscalls per 1B step).
+class HostThreadPool {
+    struct WorkItem {
+        std::function<void()> fn;
+        std::atomic<int>* rem;
+    };
+    std::mutex mu_;
+    std::condition_variable cv_;
+    std::deque<WorkItem> q_;
+    std::vector<std::thread> workers_;
+    bool stop_ = false;
+    int n_workers_ = 0;
+
+    static thread_local bool t_is_worker_;
+
+    void worker_loop() {
+        t_is_worker_ = true;
+        for (;;) {
+            WorkItem item;
+            {
+                std::unique_lock<std::mutex> lk(mu_);
+                cv_.wait(lk, [&] { return stop_ || !q_.empty(); });
+                if (stop_ && q_.empty()) return;
+                item = std::move(q_.front());
+                q_.pop_front();
+            }
+            item.fn();
+            item.rem->fetch_sub(1, std::memory_order_release);
+        }
+    }
+
+public:
+    explicit HostThreadPool(int n) : n_workers_(std::max(1, n)) {
+        workers_.reserve((size_t)n_workers_);
+        for (int i = 0; i < n_workers_; ++i) workers_.emplace_back([this] { worker_loop(); });
+    }
+    ~HostThreadPool() {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            stop_ = true;
+        }
+        cv_.notify_all();
+        for (auto& t : workers_)
+            if (t.joinable()) t.join();
+    }
+    int size() const { return n_workers_; }
+    template <typename Fn>
+    void parallel_for(int k, Fn&& fn) {
+        if (k <= 1 || t_is_worker_) {
+            for (int i = 0; i < k; ++i) fn(i);
+            return;
+        }
+        std::atomic<int> rem{k - 1};
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            for (int i = 1; i < k; ++i) q_.push_back({[&fn, i]() { fn(i); }, &rem});
+        }
+        cv_.notify_all();
+        fn(0);
+        while (rem.load(std::memory_order_acquire) > 0) {
+            WorkItem item;
+            bool got = false;
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                if (!q_.empty()) {
+                    item = std::move(q_.front());
+                    q_.pop_front();
+                    got = true;
+                }
+            }
+            if (got) {
+                item.fn();
+                item.rem->fetch_sub(1, std::memory_order_release);
+            } else {
+                std::this_thread::yield();
+            }
+        }
+    }
+};
+thread_local bool HostThreadPool::t_is_worker_ = false;
+
+static HostThreadPool& host_pool() {
+    static HostThreadPool pool(std::min(16, (int)std::max(1u, std::thread::hardware_concurrency())));
+    return pool;
+}
+}  // extern "C++"
+
+static double host_mem_total_bytes() {
+    double tot = 0.0;
+    FILE* f = std::fopen("/proc/meminfo", "r");
+    char line[256];
+    while (f && std::fgets(line, sizeof(line), f)) {
+        long long kb = 0;
+        if (std::sscanf(line, "MemTotal: %lld kB", &kb) == 1) {
+            tot = (double)kb * 1024.0;
+            break;
+        }
+    }
+    if (f) std::fclose(f);
+    if (tot <= 0.0) tot = (double)sysconf(_SC_PHYS_PAGES) * (double)sysconf(_SC_PAGESIZE);
+    return tot;
+}
+
+static double host_mem_available_bytes(const LoupHandle* h) {
+    double avail = 0.0;
+    FILE* f = std::fopen("/proc/meminfo", "r");
+    char line[256];
+    while (f && std::fgets(line, sizeof(line), f)) {
+        long long kb = 0;
+        if (std::sscanf(line, "MemAvailable: %lld kB", &kb) == 1) {
+            avail = (double)kb * 1024.0 + (h ? h->pinned_spare.bytes() : 0.0);
+            break;
+        }
+    }
+    if (f) std::fclose(f);
+    if (avail <= 0.0) avail = (double)sysconf(_SC_AVPHYS_PAGES) * (double)sysconf(_SC_PAGESIZE);
+    return avail;
+}
+
+static void hash_z_128(const int* z, int n, uint64_t& h0, uint64_t& h1) {
+    auto mix = [](uint64_t x) -> uint64_t {
+        x ^= x >> 30;
+        x *= 0xbf58476d1ce4e5b9ULL;
+        x ^= x >> 27;
+        x *= 0x94d049bb133111ebULL;
+        x ^= x >> 31;
+        return x;
+    };
+    const int n_thr = (n >= 1000000) ? std::min(16, (int)std::max(1u, std::thread::hardware_concurrency())) : 1;
+    if (n_thr <= 1) {
+        uint64_t a = 1469598103934665603ULL ^ (uint64_t)n;
+        uint64_t b = 0x9e3779b97f4a7c15ULL ^ ((uint64_t)n * 0x517cc1b727220a95ULL);
+        for (int i = 0; i < n; ++i) {
+            const uint64_t v = (uint64_t)(uint32_t)z[i];
+            a = (a ^ v) * 1099511628211ULL;
+            b = mix(b ^ (v + (uint64_t)i * 0x9e3779b97f4a7c15ULL));
+        }
+        h0 = a; h1 = b;
+        return;
+    }
+    std::vector<uint64_t> pa((size_t)n_thr, 0), pb((size_t)n_thr, 0);
+    std::vector<std::thread> th;
+    th.reserve((size_t)n_thr);
+    for (int tid = 0; tid < n_thr; ++tid) {
+        const int i0 = (int)((int64_t)n * tid / n_thr);
+        const int i1 = (int)((int64_t)n * (tid + 1) / n_thr);
+        th.emplace_back([&, tid, i0, i1]() {
+            uint64_t a = 1469598103934665603ULL ^ (uint64_t)i0;
+            uint64_t b = 0x9e3779b97f4a7c15ULL ^ ((uint64_t)i0 * 0x517cc1b727220a95ULL);
+            for (int i = i0; i < i1; ++i) {
+                const uint64_t v = (uint64_t)(uint32_t)z[i];
+                a = (a ^ v) * 1099511628211ULL;
+                b ^= mix(v + (uint64_t)i * 0x9e3779b97f4a7c15ULL);
+            }
+            pa[(size_t)tid] = a; pb[(size_t)tid] = b;
+        });
+    }
+    for (auto& t : th) t.join();
+    uint64_t a = 1469598103934665603ULL ^ (uint64_t)n;
+    uint64_t b = 0x9e3779b97f4a7c15ULL ^ (uint64_t)n;
+    for (int tid = 0; tid < n_thr; ++tid) {
+        a = mix(a ^ pa[(size_t)tid]);
+        b = mix(b ^ pb[(size_t)tid]);
+    }
+    h0 = a; h1 = b;
+}
+
 static int restore_tile_list(LoupHandle* h, const TileList& t) {
     h->N = t.n_local;
     h->n_ghost = t.rows - t.n_local;
@@ -7674,21 +7897,47 @@ static int restore_tile_list(LoupHandle* h, const TileList& t) {
     // at 65,536 receivers (O31 profile).
     h->d_species = static_cast<int*>(t.species.p);
     {  // tiled-modes item 6: the rows' positions of this call, into the state's scratch
-        const TiledState* st = h->tiled_state;
+        TiledState* st = h->tiled_state;
         if (st->host_whole) {
-            double* tp = static_cast<double*>(st->h_tile_pos.p);
+            const int slot = st->hw.p_idx++ % TiledState::HostWholeRing::kRing;
+            CUDA_CHECK(cudaEventSynchronize(st->hw.ev_pos_done[slot]));
+            double* tp = static_cast<double*>(st->hw.h_tile_pos[slot].p);
             const double* wp = st->wpos;
             const double* ch = st->cur_cell;
-            for (int r = 0; r < t.rows; ++r) {
-                const int64_t a = t.h_row_atom[(size_t)r];
-                const char4 sc = t.h_row_shift[(size_t)r];
-                const double s0 = (double)sc.x, s1 = (double)sc.y, s2 = (double)sc.z;
-                for (int c = 0; c < 3; ++c)
-                    tp[(size_t)r * 3 + c] =
-                        wp[a * 3 + c] + (s0 * ch[c] + s1 * ch[3 + c] + s2 * ch[6 + c]) - t.org[c];
-            }
-            CUDA_CHECK(cudaMemcpyAsync(st->tpos.p, st->h_tile_pos.p,
+            const int* ra = t.h_row_atom.data();
+            const char4* rs = t.h_row_shift.data();
+            const double o0 = t.org[0], o1 = t.org[1], o2 = t.org[2];
+            const bool ortho = (ch[1] == 0.0 && ch[2] == 0.0 && ch[3] == 0.0 &&
+                                ch[5] == 0.0 && ch[6] == 0.0 && ch[7] == 0.0);
+            auto gather_range = [&](int r0, int r1) {
+                if (ortho) {
+                    const double c0 = ch[0], c4 = ch[4], c8 = ch[8];
+                    for (int r = r0; r < r1; ++r) {
+                        const int64_t a = ra[r];
+                        const char4 sc = rs[r];
+                        tp[(size_t)r * 3 + 0] = wp[a * 3 + 0] + (double)sc.x * c0 - o0;
+                        tp[(size_t)r * 3 + 1] = wp[a * 3 + 1] + (double)sc.y * c4 - o1;
+                        tp[(size_t)r * 3 + 2] = wp[a * 3 + 2] + (double)sc.z * c8 - o2;
+                    }
+                } else {
+                    for (int r = r0; r < r1; ++r) {
+                        const int64_t a = ra[r];
+                        const char4 sc = rs[r];
+                        const double s0 = (double)sc.x, s1 = (double)sc.y, s2 = (double)sc.z;
+                        tp[(size_t)r * 3 + 0] = wp[a * 3 + 0] + (s0 * ch[0] + s1 * ch[3] + s2 * ch[6]) - o0;
+                        tp[(size_t)r * 3 + 1] = wp[a * 3 + 1] + (s0 * ch[1] + s1 * ch[4] + s2 * ch[7]) - o1;
+                        tp[(size_t)r * 3 + 2] = wp[a * 3 + 2] + (s0 * ch[2] + s1 * ch[5] + s2 * ch[8]) - o2;
+                    }
+                }
+            };
+            const int n_thr = (t.rows >= 16384) ? std::min(8, host_pool().size()) : 1;
+            host_pool().parallel_for(n_thr, [&](int tid) {
+                gather_range((int)((int64_t)t.rows * tid / n_thr),
+                             (int)((int64_t)t.rows * (tid + 1) / n_thr));
+            });
+            CUDA_CHECK(cudaMemcpyAsync(st->tpos.p, st->hw.h_tile_pos[slot].p,
                                        (size_t)t.rows * 3 * sizeof(double), cudaMemcpyHostToDevice, h->stream));
+            CUDA_CHECK(cudaEventRecord(st->hw.ev_pos_done[slot], h->stream));
         } else {
             TilePlace p{};
             std::copy(st->cur_cell, st->cur_cell + 9, p.h);
@@ -7707,6 +7956,10 @@ static int restore_tile_list(LoupHandle* h, const TileList& t) {
     h->E_skin = t.E;
     h->nl_valid = true;
     h->forces_current = false;
+    if (h->tiled_state->host_whole && h->tiled_state->hw.ev_f_copied_last) {
+        CUDA_CHECK(cudaStreamWaitEvent(h->stream, h->tiled_state->hw.ev_f_copied_last, 0));
+        h->tiled_state->hw.ev_f_copied_last = nullptr;
+    }
     CUDA_CHECK(cudaMemsetAsync(h->d_forces_f64, 0, (size_t)t.rows * 3 * sizeof(double), h->stream));
     return 0;
 }
@@ -7812,6 +8065,31 @@ static int wave_ring() {
     const char* e = std::getenv("LOUP_TILE_WAVE_RING");
     return e && e[0] ? std::min((int)HostPipe::kRing, std::max(2, std::atoi(e))) : 4;
 }
+static double auto_wave_thin(int64_t n_atoms, int receivers, const double* cell, double reach,
+                             double bytes_per_row, double avail_ram) {
+    if (const char* e = std::getenv("LOUP_TILE_WAVE_THIN")) {
+        const double v = std::atof(e);
+        if (v >= 1.0 && v <= 12.0) return v;
+    }
+    if (bytes_per_row <= 0.0 || avail_ram <= 0.0 || receivers <= 0 || n_atoms <= 0) return 2.0;
+    loup::CellMat64 cm;
+    double vol = 0.0, heights[3] = {1.0, 1.0, 1.0};
+    loup::compute_cell_mat(cell, cm, vol, heights);
+    const double L_sw = std::max({heights[0], heights[1], heights[2], 1.0});
+    const double v_cbrt = std::cbrt(std::max(vol, 1.0));
+    const double n_blocks = std::max(1.0, (double)n_atoms / (double)receivers);
+    const double b_cbrt = std::cbrt(n_blocks);
+    // Reserve ~15% RAM margin for runtime/staging/OS overhead; prefer smallest (fastest) thin that fits.
+    const double budget = 0.85 * avail_ram;
+    for (double thin : {2.0, 4.0, 6.0, 8.0, 10.0, 12.0}) {
+        const double k_sw = std::max(1.0, thin * (L_sw / v_cbrt) * b_cbrt);
+        const double dz = L_sw / k_sw;
+        const double live_frac = std::min(1.0, (4.0 * reach + 2.0 * dz) / L_sw);
+        const double est_bytes = 1.25 * (double)n_atoms * live_frac * bytes_per_row;
+        if (est_bytes <= budget) return thin;
+    }
+    return 12.0;
+}
 static int wave_host_slack() {
     const char* e = std::getenv("LOUP_TILE_WAVE_SLACK");
     return e && e[0] ? std::max(0, std::atoi(e)) : 1;
@@ -7845,8 +8123,10 @@ static std::vector<loup::SweepStep> wavefront_slack(const std::vector<loup::Swee
 // The row pool of the wavefront on the plan of `receivers` per tile, or -1 when that plan gets the plain sweeps.
 // block_rows (O32, the pool in host memory): the rows of its block form (host_block_layout).
 static int64_t wave_pool_rows(const double* positions, int n_atoms, const double* cell, int receivers, double reach,
-                              bool forced, int64_t* block_rows = nullptr) {
-    const loup::TilePlan plan = loup::plan_tiles(positions, n_atoms, cell, receivers, 0, nullptr, reach, nullptr, reach);
+                              bool forced, int64_t* block_rows = nullptr, double wave_thin = 0.0,
+                              double bpr = 0.0, double avail_ram = 0.0) {
+    const loup::TilePlan plan =
+        loup::plan_tiles(positions, n_atoms, cell, receivers, 0, nullptr, reach, nullptr, reach, wave_thin);
     const int64_t T = plan.tiles();
     if (!loup::wavefront_eligible(plan, forced)) return -1;
     std::vector<int64_t> needs_ptr, needs, ready, counts((size_t)T);
@@ -7855,8 +8135,16 @@ static int64_t wave_pool_rows(const double* positions, int n_atoms, const double
     int64_t peak = 0;
     const std::vector<loup::SweepStep> steps =
         loup::wavefront_schedule(T, needs_ptr.data(), needs.data(), ready.data(), counts.data(), 1, &peak);
-    if (block_rows)
-        *block_rows = host_block_layout(wavefront_slack(steps, wave_host_slack()), counts.data(), T, nullptr);
+    if (block_rows) {
+        const int use_slack = wave_host_slack();
+        int64_t br = host_block_layout(wavefront_slack(steps, use_slack), counts.data(), T, nullptr);
+        if (!tile_hstate_mmap_dir() && !std::getenv("LOUP_TILE_WAVE_SLACK") && use_slack > 0 &&
+            bpr > 0.0 && avail_ram > 0.0 && (double)br * bpr > 0.85 * avail_ram) {
+            br = host_block_layout(steps, counts.data(), T, nullptr);
+        }
+        *block_rows = br;
+    }
+    trim_host_heap();
     return peak;
 }
 
@@ -7869,10 +8157,12 @@ struct TileShape {
     bool wave = false;
 };
 static int tile_shape(const double* positions, int n_atoms, const double* cell, int receivers, double reach,
-                      bool wave_on, bool wave_forced, bool count_windows, TileShape* out, bool host_pool = false) {
+                      bool wave_on, bool wave_forced, bool count_windows, TileShape* out, bool host_pool = false,
+                      double wave_thin = 0.0) {
     loup::TilePlan plan;
     try {
-        plan = loup::plan_tiles(positions, n_atoms, cell, receivers, 0, nullptr, reach, nullptr, wave_on ? reach : 0.0);
+        plan = loup::plan_tiles(positions, n_atoms, cell, receivers, 0, nullptr, reach, nullptr,
+                                wave_on ? reach : 0.0, wave_thin);
     } catch (const std::exception& e) {
         loup::set_error("tile plan: %s", e.what());
         return -1;
@@ -7950,6 +8240,8 @@ static int tile_shape(const double* positions, int n_atoms, const double* cell, 
         }
         s.windows = n_win;
     }
+    plan = loup::TilePlan{};
+    trim_host_heap();
     *out = s;
     return 0;
 }
@@ -8132,8 +8424,13 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         if (fold_hs) ws += (fold_row_un + fold_adj_row - adj_per_row) * rows;
         if (hstate == 2) {  // O32: the wavefront's row pool in host memory, as blocks of a tile's locals (no pipeline)
             int64_t pool = -1, block_rows = 0;
+            const double avail_now = host_mem_available_bytes(h);
+            const double req_thin = tile_hstate_mmap_dir()
+                                        ? 0.0
+                                        : auto_wave_thin(n_atoms, (int)c, cell, r_list + 1e-3, lpa_h, avail_now);
             try {
-                pool = wave_pool_rows(positions, n_atoms, cell, (int)c, r_list + 1e-3, wave_forced, &block_rows);
+                pool = wave_pool_rows(positions, n_atoms, cell, (int)c, r_list + 1e-3, wave_forced, &block_rows,
+                                      req_thin, lpa_h, avail_now);
             } catch (const std::exception& e) {
                 loup::set_error("tile wavefront: %s", e.what());
                 return -1;
@@ -8200,21 +8497,8 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     // and only within half of the host memory available now (MemAvailable); LOUP_TILE_HOST_LISTS=1|0 forces it.
     const double host_need = tile_stream_lists_enabled() ? 0.0 : host_edge_b() * n * epl * 1.1;  // O32: compact unless turned off (item 5: packed)
     double host_lists_b = host_need;  // the plan's figure of the lists' edges in host memory (exact below)
-    double host_avail = 0.0;
-    {
-        FILE* f = std::fopen("/proc/meminfo", "r");
-        char line[256];
-        while (f && std::fgets(line, sizeof(line), f)) {
-            long long kb = 0;
-            // O32: with the handle's spare pinned buffers (the next state's set-up takes or frees them)
-            if (std::sscanf(line, "MemAvailable: %lld kB", &kb) == 1) {
-                host_avail = (double)kb * 1024.0 + h->pinned_spare.bytes();
-                break;
-            }
-        }
-        if (f) std::fclose(f);
-        if (host_avail <= 0.0) host_avail = (double)sysconf(_SC_AVPHYS_PAGES) * (double)sysconf(_SC_PAGESIZE);
-    }
+    trim_host_heap();
+    double host_avail = host_mem_available_bytes(h);
     int host_force = -1;
     if (const char* e = std::getenv("LOUP_TILE_HOST_LISTS")) host_force = std::atoi(e) != 0 ? 1 : 0;
     const bool host_ok = host_force == 1 || (host_force < 0 && host_need <= 0.5 * host_avail);
@@ -8414,12 +8698,19 @@ static int plan_execution_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     // get the search and the exact check in turn.
     int retry = 0;
     bool wave_pipe = pipe_plan;  // tiled-modes item 4: the host pool's pipeline, where its ring slots fit
+    int wave_r = wave_ring();
 exact_again:
     for (int cap_i = 0; cap > 0;) {
+        wave_r = wave_ring();
         TileShape shape;
         const bool wave_on = wave && !h->tile_wave_off && (hstate == 0 || wave_forced || hstate == 2);
+        const double req_thin = (hstate == 2 && !tile_hstate_mmap_dir())
+                                    ? auto_wave_thin(n_atoms, cap, cell, r_list + 1e-3,
+                                                     (fold_dev && !lr) ? fold_per_atom : layer_per_atom,
+                                                     host_mem_available_bytes(h))
+                                    : 0.0;
         if (tile_shape(positions, n_atoms, cell, cap, r_list + 1e-3, wave_on, wave_forced, hstate == 1 && alias_plan,
-                       &shape, hstate == 2) != 0)
+                       &shape, hstate == 2, req_thin) != 0)
             return -1;
         // list 20: the plain order on the device folds (the call's rule); tiled-modes items 2 and 3: the device pool
         // and the host state too (not the long range's host state)
@@ -8445,7 +8736,7 @@ exact_again:
         if (shape.wave && hstate == 0) kept += 4.0 * (double)shape.rows_total;
         if (hstate == 0) kept += (shape.wave ? (double)shape.pool_rows : n) * (fold_x ? fold_per_atom : layer_per_atom);
         else if (hstate == 1 && !lr) kept += 4.0 * rpr_x * rows_max;
-        else if (hstate == 2 && wave_pipe && !lr) kept += 2.0 * wave_ring() * rpr_x * rows_max;  // census E4
+        else if (hstate == 2 && wave_pipe && !lr) kept += 2.0 * wave_r * rpr_x * rows_max;  // census E4
         if (lr) kept += lr_whole + 4.0 * n;  // the head's buffers and the whole system's species (item 2)
         if (lr && hstate == 1) kept += 56.0 * n;  // the head's row-order arrays with the host state (item 2)
         // what the call adds within the fraction's reserve (its rules: the slots' set-up in the tiled call)
@@ -8453,11 +8744,20 @@ exact_again:
         // a plan of thousands of tiles holds more (13,720,000 atoms at cap 4,096: 12.4 GiB against 11.8 allowed).
         // Then the next smaller cap, or the refusal below. A cap the caller set is taken as it is.
         exact_fits = exact_ws + kept <= allowed;
-        if (!exact_fits && hstate == 2 && wave_pipe && exact_ws + kept - 2.0 * wave_ring() * rpr_x * rows_max <=
-                                                           allowed) {
-            wave_pipe = false;  // the host pool without its pipeline (the copies and host adds in the sweeps' order)
-            kept -= 2.0 * wave_ring() * rpr_x * rows_max;
-            exact_fits = true;
+        if (!exact_fits && hstate == 2 && wave_pipe && !lr) {
+            const double base_kept = kept - 2.0 * wave_r * rpr_x * rows_max;
+            for (int r = wave_r - 1; r >= 2 && !exact_fits; --r) {
+                if (exact_ws + base_kept + 2.0 * r * rpr_x * rows_max <= allowed) {
+                    wave_r = r;
+                    kept = base_kept + 2.0 * r * rpr_x * rows_max;
+                    exact_fits = true;
+                }
+            }
+            if (!exact_fits && exact_ws + base_kept <= allowed) {
+                wave_pipe = false;  // the host pool without its pipeline (the copies and host adds in the sweeps' order)
+                kept = base_kept;
+                exact_fits = true;
+            }
         }
         if (dbg) {  // tiled-modes item 1: the device bytes per atom by item at this cap
             const double rows_b = (double)shape.rows_total * (4 + 4 + 4) + 4.0 * (n + (double)shape.tiles) +
@@ -8467,7 +8767,7 @@ exact_again:
                                                      (fold_x ? fold_per_atom : layer_per_atom)
                                                : (hstate == 1 && !lr ? 4.0 * rpr_x * rows_max
                                                   : hstate == 2 && wave_pipe && !lr
-                                                      ? 2.0 * wave_ring() * rpr_x * rows_max : 0.0);
+                                                      ? 2.0 * wave_r * rpr_x * rows_max : 0.0);
             std::fprintf(stderr, "plan census: cap %d hstate %d host lists %d wave %d fold %d: %lld tiles, %.3f rows "
                          "per atom, pool %.3f of the atoms, %.1f edges per atom; per atom: tile rows %.1f B, whole "
                          "arrays 60 B, device list edges %.1f B, layer state %.1f B, adjoint rows %.1f B, long range "
@@ -8536,6 +8836,7 @@ exact_again:
         break;
     }
     h->tile_wave_pipe = wave_pipe;
+    h->tile_wave_ring = wave_r;
     if (cap == 0 && h->exec_receivers <= 0 && hs_force != 0 && hstate < (wave ? 2 : 1)) {
         // the next host form whose search finds a cap: the largest one that fits by the estimate, within the host share
         const double keep_g = shown_g, keep_w = shown_w;
@@ -8668,8 +8969,16 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     // moved skin/2 since its lists were built (S5-T06): only the tiles' positions are refreshed then.
     TiledState* st = h->tiled_state;
     const double r_max = (double)h->gen->r_max(), r_list = r_max + skin;
-    const bool same_atoms = st && h->tile_workspace && st->n == n_atoms && st->skin == skin &&
-                            std::equal(st->z.begin(), st->z.end(), atomic_numbers);
+    auto same_z = [&]() -> bool {
+        if (!st || !h->tile_workspace || st->n != n_atoms || st->skin != skin) return false;
+        if (st->z_hashed) {
+            uint64_t h0 = 0, h1 = 0;
+            hash_z_128(atomic_numbers, n_atoms, h0, h1);
+            return h0 == st->z_h0 && h1 == st->z_h1;
+        }
+        return std::equal(st->z.begin(), st->z.end(), atomic_numbers);
+    };
+    const bool same_atoms = same_z();
     const bool same_cell = same_atoms && memcmp(st->cell, cell, sizeof(st->cell)) == 0;
     // LT6 (a): on another cell the lists stay while the strain since their build leaves a margin (the whole system's
     // variable-cell test, cell.hpp): F = h0^-1 h, thr = (r_list (1 - |F - 1|) - r_max) / 2 > 0, and every atom lies
@@ -8700,14 +9009,39 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             const double* wp = positions;
             const float* rp = st->h_ref_pos.data();
             if (same_cell) {
-                for (int64_t i = 0; i < n_atoms; ++i) {
-                    const double dx = wp[i * 3 + 0] - (double)rp[i * 3 + 0];
-                    const double dy = wp[i * 3 + 1] - (double)rp[i * 3 + 1];
-                    const double dz = wp[i * 3 + 2] - (double)rp[i * 3 + 2];
-                    const double v = dx * dx + dy * dy + dz * dz;
-                    if (v > d2) d2 = v;
+                const int n_thr = (n_atoms >= 500000) ? std::min(16, (int)std::max(1u, std::thread::hardware_concurrency())) : 1;
+                if (n_thr <= 1) {
+                    for (int64_t i = 0; i < n_atoms; ++i) {
+                        const double dx = wp[i * 3 + 0] - (double)rp[i * 3 + 0];
+                        const double dy = wp[i * 3 + 1] - (double)rp[i * 3 + 1];
+                        const double dz = wp[i * 3 + 2] - (double)rp[i * 3 + 2];
+                        const double v = dx * dx + dy * dy + dz * dz;
+                        if (v > d2) d2 = v;
+                    }
+                } else {
+                    std::vector<double> td2((size_t)n_thr, 0.0);
+                    std::vector<std::thread> th;
+                    th.reserve((size_t)n_thr);
+                    for (int tid = 0; tid < n_thr; ++tid) {
+                        const int64_t i0 = (int64_t)n_atoms * tid / n_thr;
+                        const int64_t i1 = (int64_t)n_atoms * (tid + 1) / n_thr;
+                        th.emplace_back([&, tid, i0, i1]() {
+                            double loc = 0.0;
+                            for (int64_t i = i0; i < i1; ++i) {
+                                const double dx = wp[i * 3 + 0] - (double)rp[i * 3 + 0];
+                                const double dy = wp[i * 3 + 1] - (double)rp[i * 3 + 1];
+                                const double dz = wp[i * 3 + 2] - (double)rp[i * 3 + 2];
+                                const double v = dx * dx + dy * dy + dz * dz;
+                                if (v > loc) loc = v;
+                            }
+                            td2[(size_t)tid] = loc;
+                        });
+                    }
+                    for (auto& x : th) x.join();
+                    for (double v : td2) if (v > d2) d2 = v;
                 }
-                keep = std::isfinite(d2) && d2 <= 0.25 * skin * skin;
+                const double dd = std::sqrt(d2) + st->ref_tol;
+                keep = std::isfinite(d2) && (d2 == 0.0 || dd <= 0.5 * skin);
             } else {
                 keep = false;
             }
@@ -8803,10 +9137,18 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         // list 21 (ledger tile-fold-plan): not where the plan kept a folding plain order on the device (tile_wave_off)
         const bool wave_ok = !lr && wave_try(h, n_atoms, &wave_forced) && (wave_forced || !h->tile_wave_off);
         const bool wave_on = wave_ok && (!host_state || wave_forced || h->tile_host_state == 2);
+        double req_thin = 0.0;
+        if (wave_on && host_state && !tile_hstate_mmap_dir()) {
+            double bpr = 0.0;
+            for (int t = 0; t < Lh; ++t)
+                for (int l = 0; l < h->gen->hand_count(t); ++l)
+                    bpr += 2.0 * (double)width(t, l) * sizeof(float);
+            req_thin = auto_wave_thin(n_atoms, receivers, cell, r_list + 1e-3, bpr, host_mem_available_bytes(h));
+        }
         loup::TilePlan plan;
         try {
             plan = loup::plan_tiles(positions, n_atoms, cell, receivers, 0, nullptr, r_list + 1e-3, nullptr,
-                                    wave_on ? r_list + 1e-3 : 0.0);
+                                    wave_on ? r_list + 1e-3 : 0.0, req_thin);
         } catch (const std::exception& e) {
             loup::set_error("tile plan: %s", e.what());
             return -1;
@@ -8814,31 +9156,26 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         // the rule of wave_pool_rows, which the memory plan used (occupied planes along axis 0, not raw grid[0])
         const bool wave = wave_on && loup::wavefront_eligible(plan, wave_forced);
         const int64_t T = plan.tiles();
-        // The tiles' domains; the candidates that send along no edge are dropped (S5-T02).
-        std::vector<TileDomain> alls((size_t)T), tiles((size_t)T);
+        // Find the widest candidate domain directly from `plan` without materializing all T domains in host RAM.
         int max_rows = 0;
         size_t widest = 0;
+        int64_t widest_sz = 0;
         for (int64_t k = 0; k < T; ++k) {
-            host_domain(plan, k, atomic_numbers, positions, cell, r_list, alls[(size_t)k]);
-            if (alls[(size_t)k].atom.size() > alls[widest].atom.size()) widest = (size_t)k;
+            const int64_t sz = (plan.local_ptr[(size_t)k + 1] - plan.local_ptr[(size_t)k]) +
+                               (plan.ghost_ptr[(size_t)k + 1] - plan.ghost_ptr[(size_t)k]);
+            if (sz > widest_sz) { widest_sz = sz; widest = (size_t)k; }
         }
-        tick("plan and host domains");
-        // One workspace for every tile: the buffers of the widest domain (all its candidates), set up once. A
-        // workspace of an earlier call stays when it is large enough and has the same skin: loup_set_system's path
-        // would also empty the cuBLASLt cache, and every tile's GEMM shapes would be looked up again.
-        // list 20 (ledger tile-chain-fold): the skip-chain fold in the plain order's sweeps of a two-layer model whose
-        // fold is built, the device state only; LOUP_TILE_FOLD=0 never. tiled-modes item 2: the wavefront's device
-        // pool folds too (its pool rows hold the fold's targets, by row_slot). tiled-modes item 3: so does the host
-        // state (plain order and the wavefront's host pool), whose host rows then hold them; not with the long range,
-        // whose head reads the layer outputs themselves
+        TileDomain widest_dom;
+        host_domain(plan, (int64_t)widest, atomic_numbers, positions, cell, r_list, widest_dom);
+        tick("plan and widest domain");
         const bool fold_want = tile_fold_enabled() && (!host_state || !lr) && L == 2 && h->gen->chain_fold_built();
-        const bool reuse = h->tile_workspace && h->skin == skin && (int)alls[widest].atom.size() <= h->atom_cap &&
+        const bool reuse = h->tile_workspace && h->skin == skin && (int)widest_dom.atom.size() <= h->atom_cap &&
                            h->gen->chain_fold_on() == fold_want;
         if (!reuse) {
             h->tile_fold_req = fold_want;
             h->tile_lr_setup = lr;
             h->tile_lr_rows = lr ? n_atoms : 0;  // the head's long-range part: the whole system's rows (item 2)
-            const int rc = set_domain_impl(h, alls[widest].n_local, alls[widest].n_ghost(), alls[widest].z.data(), skin);
+            const int rc = set_domain_impl(h, widest_dom.n_local, widest_dom.n_ghost(), widest_dom.z.data(), skin);
             h->tile_fold_req = false;
             h->tile_lr_setup = false;
             h->tile_lr_rows = 0;
@@ -8858,42 +9195,10 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         }
         if (tile_times)
             std::fprintf(stderr, "tile workspace: widest domain %d locals + %d ghosts (%lld tiles, grid %d x %d x %d), "
-                         "skip-chain fold %s\n", alls[widest].n_local, alls[widest].n_ghost(), (long long)T,
+                         "skip-chain fold %s\n", widest_dom.n_local, widest_dom.n_ghost(), (long long)T,
                          plan.grid[0], plan.grid[1], plan.grid[2], h->gen->chain_fold_on() ? "on" : "off");
-        for (int64_t k = 0; k < T; ++k) {
-            TileDomain& all = alls[(size_t)k];
-            TileDomain& t = tiles[(size_t)k];
-            const int G = all.n_ghost();
-            if (G == 0) { t = std::move(all); max_rows = std::max(max_rows, t.n_local); continue; }
-            if (reshape_domain(h, all.n_local, G, all.z.data()) != 0) return -1;
-            if (upload_positions(h, all.place.data(), all.box) < 0) return -1;
-            if (rebuild_neighbors(h) != 0) return -1;
-            std::vector<unsigned char> used((size_t)G, 0);
-            DeviceBufferGuard dm;
-            CUDA_CHECK(cudaMalloc(&dm.p, G));
-            CUDA_CHECK(cudaMemsetAsync(dm.p, 0, G, h->stream));
-            if (h->E_skin > 0)
-                mark_ghost_senders_kernel<<<(h->E_skin + 255) / 256, 256, 0, h->stream>>>(
-                    h->E_skin, h->N, h->d_senders, static_cast<unsigned char*>(dm.p));
-            CUDA_CHECK(cudaMemcpyAsync(used.data(), dm.p, G, cudaMemcpyDeviceToHost, h->stream));
-            CUDA_CHECK(cudaStreamSynchronize(h->stream));
-            t.n_local = all.n_local;
-            std::copy(all.box, all.box + 9, t.box);
-            std::copy(all.org, all.org + 3, t.org);
-            for (int r = 0; r < (int)all.atom.size(); ++r) {
-                if (r >= all.n_local && !used[(size_t)(r - all.n_local)]) continue;
-                t.atom.push_back(all.atom[r]);
-                t.z.push_back(all.z[r]);
-                t.place.insert(t.place.end(), &all.place[(size_t)r * 3], &all.place[(size_t)r * 3 + 3]);
-                t.shift.insert(t.shift.end(), &all.shift[(size_t)r * 3], &all.shift[(size_t)r * 3 + 3]);
-            }
-            max_rows = std::max(max_rows, (int)t.atom.size());
-            TileDomain().atom.swap(all.atom);  // the candidates' host copy is no longer needed
-            all.place.clear(); all.place.shrink_to_fit();
-        }
-        tick("candidate builds");
-        // Every tile's list, built once and kept with the rest of the state: on the device, or (O31, the plan's
-        // choice when the lists do not fit; LOUP_TILE_HOST_LISTS=1|0 forces it) its edge arrays in host memory
+        widest_dom = TileDomain{};
+        // Every tile's list, built one tile at a time (O(1) TileDomain host RAM instead of O(T)):
         bool host_lists = h->tile_host_lists != 0;
         if (const char* e = std::getenv("LOUP_TILE_HOST_LISTS")) host_lists = std::atoi(e) != 0;
         const bool stream_lists = host_lists && tile_stream_lists_enabled();
@@ -8906,9 +9211,44 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         st->hstate_mmap = host_state && wave && tile_hstate_mmap_dir() != nullptr;
         st->lists = std::vector<TileList>((size_t)T);
         int max_edges = 0;
+        DeviceBufferGuard dm;
+        size_t dm_cap = 0;
         for (int64_t k = 0; k < T; ++k) {
+            TileDomain all, t;
+            host_domain(plan, k, atomic_numbers, positions, cell, r_list, all);
+            const int G = all.n_ghost();
+            if (G == 0) {
+                t = std::move(all);
+            } else {
+                if (reshape_domain(h, all.n_local, G, all.z.data()) != 0) { release_tiled_state(h); return -1; }
+                if (upload_positions(h, all.place.data(), all.box) < 0) { release_tiled_state(h); return -1; }
+                if (rebuild_neighbors(h) != 0) { release_tiled_state(h); return -1; }
+                std::vector<unsigned char> used((size_t)G, 0);
+                if ((size_t)G > dm_cap) {
+                    if (dm.p) { cudaFree(dm.p); dm.p = nullptr; }
+                    CUDA_CHECK(cudaMalloc(&dm.p, (size_t)G));
+                    dm_cap = (size_t)G;
+                }
+                CUDA_CHECK(cudaMemsetAsync(dm.p, 0, (size_t)G, h->stream));
+                if (h->E_skin > 0)
+                    mark_ghost_senders_kernel<<<(h->E_skin + 255) / 256, 256, 0, h->stream>>>(
+                        h->E_skin, h->N, h->d_senders, static_cast<unsigned char*>(dm.p));
+                CUDA_CHECK(cudaMemcpyAsync(used.data(), dm.p, (size_t)G, cudaMemcpyDeviceToHost, h->stream));
+                CUDA_CHECK(cudaStreamSynchronize(h->stream));
+                t.n_local = all.n_local;
+                std::copy(all.box, all.box + 9, t.box);
+                std::copy(all.org, all.org + 3, t.org);
+                for (int r = 0; r < (int)all.atom.size(); ++r) {
+                    if (r >= all.n_local && !used[(size_t)(r - all.n_local)]) continue;
+                    t.atom.push_back(all.atom[r]);
+                    t.z.push_back(all.z[r]);
+                    t.place.insert(t.place.end(), &all.place[(size_t)r * 3], &all.place[(size_t)r * 3 + 3]);
+                    t.shift.insert(t.shift.end(), &all.shift[(size_t)r * 3], &all.shift[(size_t)r * 3 + 3]);
+                }
+            }
+            max_rows = std::max(max_rows, (int)t.atom.size());
             TileList& tl = st->lists[(size_t)k];
-            if (build_tile_list(h, tiles[(size_t)k], positions, tl, host_lists, &st->list_arena,
+            if (build_tile_list(h, t, positions, tl, host_lists, &st->list_arena,
                                 stream_lists, host_whole) != 0) {
                 release_tiled_state(h);
                 return -1;
@@ -8931,6 +9271,7 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                          host_lists ? "host" : "device", (long long)n_compact, (long long)T, (long long)n_packed,
                          (host_lists ? st->host_bytes : st->bytes) / 1e6);
         }
+        const int plan_grid0 = plan.grid[0], plan_grid1 = plan.grid[1], plan_grid2 = plan.grid[2];
         st->n = n_atoms; st->receivers = receivers; st->T = T; st->skin = skin;
         st->max_rows = max_rows; st->max_edges = max_edges;
         if (wave) {
@@ -8949,45 +9290,66 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                 loup::set_error("tile wavefront: %s", e.what());
                 return -1;
             }
-            std::vector<int> slot_of_atom((size_t)n_atoms, -1), free_rows;
-            std::vector<std::vector<int>> taken((size_t)T);
-            int next = 0;
-            for (const loup::SweepStep& s : st->steps) {
-                const int64_t a = plan.local_ptr[(size_t)s.tile], b = plan.local_ptr[(size_t)s.tile + 1];
-                if (s.sweep == 1) {
-                    for (int64_t i = a; i < b; ++i) {
-                        int row;
-                        if (!free_rows.empty()) { row = free_rows.back(); free_rows.pop_back(); }
-                        else row = next++;
-                        slot_of_atom[(size_t)plan.local[(size_t)i]] = row;
-                        taken[(size_t)s.tile].push_back(row);
-                    }
-                } else if (s.sweep == 3) {
-                    free_rows.insert(free_rows.end(), taken[(size_t)s.tile].begin(), taken[(size_t)s.tile].end());
-                    std::vector<int>().swap(taken[(size_t)s.tile]);
-                }
-            }
-            if (next != peak) {
-                release_tiled_state(h);
-                loup::set_error("internal error: the row pool took %d rows, the schedule's peak is %lld", next,
-                                (long long)peak);
-                return -1;
-            }
             st->wave = true;
             st->pool_rows = peak;
             if (st->host_state) {
+                plan = loup::TilePlan{};
+                trim_host_heap();
                 // O32: the pool in host memory, a tile's locals in one block (its rows in the tile's row order)
                 // from its sweep 1 to its sweep 3, packed by best fit (host_block_layout, census E1): the ghost rows'
                 // blocks are held as long as the device pool's rows would be (the same schedule)
-                st->steps = wavefront_slack(st->steps, wave_host_slack());  // census E3
+                // Automatically drop slack from 1 -> 0 when LOUP_TILE_WAVE_SLACK is unset and slack=1 pool
+                // would exceed 85% of available RAM (keeps fastest pipelined schedule whenever it fits).
+                int use_slack = wave_host_slack();
                 std::vector<int64_t> cnt((size_t)T), hb;
                 for (int64_t k = 0; k < T; ++k) cnt[(size_t)k] = st->lists[(size_t)k].n_local;
-                st->pool_rows = host_block_layout(st->steps, cnt.data(), T, &hb);
+                auto cand_steps = wavefront_slack(st->steps, use_slack);
+                int64_t cand_rows = host_block_layout(cand_steps, cnt.data(), T, &hb);
+                if (!st->hstate_mmap && !std::getenv("LOUP_TILE_WAVE_SLACK") && use_slack > 0) {
+                    double bpr = 0.0;
+                    for (int t = 0; t < Lh; ++t)
+                        for (int l = 0; l < h->gen->hand_count(t); ++l)
+                            bpr += 2.0 * (double)width(t, l) * sizeof(float);
+                    const double avail_ram = host_mem_available_bytes(h);
+                    if ((double)cand_rows * bpr > 0.85 * avail_ram) {
+                        use_slack = 0;
+                        cand_steps = st->steps;
+                        cand_rows = host_block_layout(cand_steps, cnt.data(), T, &hb);
+                    }
+                }
+                st->steps = std::move(cand_steps);
+                st->pool_rows = cand_rows;
                 for (int64_t k = 0; k < T; ++k) st->lists[(size_t)k].hbase = hb[(size_t)k];
                 if (tile_times)
-                    std::fprintf(stderr, "tile wavefront host pool: %lld rows (device pool %lld)\n",
-                                 (long long)st->pool_rows, (long long)peak);
+                    std::fprintf(stderr, "tile wavefront host pool: %lld rows (device pool %lld, slack %d, thin %.0f)\n",
+                                 (long long)st->pool_rows, (long long)peak, use_slack, req_thin > 0.0 ? req_thin : 2.0);
             } else {
+                std::vector<int> slot_of_atom((size_t)n_atoms, -1), free_rows;
+                std::vector<std::vector<int>> taken((size_t)T);
+                int next = 0;
+                for (const loup::SweepStep& s : st->steps) {
+                    const int64_t a = plan.local_ptr[(size_t)s.tile], b = plan.local_ptr[(size_t)s.tile + 1];
+                    if (s.sweep == 1) {
+                        for (int64_t i = a; i < b; ++i) {
+                            int row;
+                            if (!free_rows.empty()) { row = free_rows.back(); free_rows.pop_back(); }
+                            else row = next++;
+                            slot_of_atom[(size_t)plan.local[(size_t)i]] = row;
+                            taken[(size_t)s.tile].push_back(row);
+                        }
+                    } else if (s.sweep == 3) {
+                        free_rows.insert(free_rows.end(), taken[(size_t)s.tile].begin(), taken[(size_t)s.tile].end());
+                        std::vector<int>().swap(taken[(size_t)s.tile]);
+                    }
+                }
+                plan = loup::TilePlan{};
+                trim_host_heap();
+                if (next != peak) {
+                    release_tiled_state(h);
+                    loup::set_error("internal error: the row pool took %d rows, the schedule's peak is %lld", next,
+                                    (long long)peak);
+                    return -1;
+                }
                 DeviceBufferGuard d_slot;
                 CUDA_CHECK(cudaMalloc(&d_slot.p, (size_t)n_atoms * sizeof(int)));
                 CUDA_CHECK(cudaMemcpyAsync(d_slot.p, slot_of_atom.data(), (size_t)n_atoms * sizeof(int),
@@ -9004,18 +9366,21 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             tick("wavefront schedule");
             if (tile_times)
                 std::fprintf(stderr, "tile wavefront: %lld tiles, grid %d x %d x %d, row pool %lld of %lld atoms\n",
-                             (long long)T, plan.grid[0], plan.grid[1], plan.grid[2], (long long)peak,
+                             (long long)T, plan_grid0, plan_grid1, plan_grid2, (long long)peak,
                              (long long)n_atoms);
+        } else {
+            plan = loup::TilePlan{};
+            trim_host_heap();
         }
         if (st->host_state) {  // each atom's host row: its tile's block of locals, in the tile's row order
-            std::vector<int64_t> hrow((size_t)n_atoms, -1);
+            std::vector<int32_t> hrow((size_t)n_atoms, -1);
             int64_t base = 0, held = 0;
             for (TileList& tl : st->lists) {
                 if (!st->wave) tl.hbase = base;
-                for (int r = 0; r < tl.n_local; ++r) hrow[(size_t)tl.h_row_atom[(size_t)r]] = tl.hbase + r;
+                for (int r = 0; r < tl.n_local; ++r) hrow[(size_t)tl.h_row_atom[(size_t)r]] = (int32_t)(tl.hbase + r);
                 base += tl.n_local;
             }
-            for (int64_t r : hrow) held += r >= 0;
+            for (int32_t r : hrow) held += r >= 0;
             if (base != n_atoms || held != n_atoms) {
                 release_tiled_state(h);
                 loup::set_error("internal error: the tiles hold %lld locals (%lld atoms) for %d atoms", (long long)base,
@@ -9025,7 +9390,7 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             for (TileList& tl : st->lists) {
                 tl.h_ghost.resize((size_t)(tl.rows - tl.n_local));
                 for (int r = tl.n_local; r < tl.rows; ++r)
-                    tl.h_ghost[(size_t)(r - tl.n_local)] = (int)hrow[(size_t)tl.h_row_atom[(size_t)r]];
+                    tl.h_ghost[(size_t)(r - tl.n_local)] = hrow[(size_t)tl.h_row_atom[(size_t)r]];
             }
             // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Sec. II.A (ERSTREAM_IDEAS.md item 2): the head runs on
             // the host rows' order, so each host row's atom and species (the positions and forces each call)
@@ -9063,7 +9428,12 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             loup::compute_cell_mat(cell, cm, vol, heights);
             std::copy(cm.inv, cm.inv + 9, st->ref_inv);
         }
-        st->z.assign(atomic_numbers, atomic_numbers + n_atoms);
+        if (st->host_whole) {
+            hash_z_128(atomic_numbers, n_atoms, st->z_h0, st->z_h1);
+            st->z_hashed = true;
+        } else {
+            st->z.assign(atomic_numbers, atomic_numbers + n_atoms);
+        }
         auto alloc = [&](DeviceBufferGuard& g, size_t bytes) -> int {
             CUDA_CHECK(cudaMalloc(&g.p, std::max<size_t>(bytes, 1)));
             st->bytes += (double)bytes;
@@ -9079,14 +9449,38 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         int fail = 0;
         if (st->host_whole) {
             const size_t tile_b = (size_t)std::max(max_rows, 1) * 3 * sizeof(double);
-            if (!pinned_take(h, st->h_tile_pos, tile_b, false) ||
-                !pinned_take(h, st->h_tile_forces, tile_b, false)) {
+            if (st->hw.init() != 0) {
                 release_tiled_state(h);
-                loup::set_error("tiled host_whole: pinned tile staging allocation failed");
+                loup::set_error("tiled host_whole: async stream/events init failed");
                 return -1;
             }
+            for (int rk = 0; rk < TiledState::HostWholeRing::kRing; ++rk) {
+                if (!pinned_take(h, st->hw.h_tile_pos[rk], tile_b, false) ||
+                    !pinned_take(h, st->hw.h_tile_forces[rk], tile_b, false)) {
+                    release_tiled_state(h);
+                    loup::set_error("tiled host_whole: pinned tile staging allocation failed");
+                    return -1;
+                }
+            }
             st->h_ref_pos.resize((size_t)n_atoms * 3);
-            for (size_t i = 0; i < (size_t)n_atoms * 3; ++i) st->h_ref_pos[i] = (float)positions[i];
+            {
+                const size_t total_f = (size_t)n_atoms * 3;
+                const int n_thr = (n_atoms >= 500000) ? std::min(16, (int)std::max(1u, std::thread::hardware_concurrency())) : 1;
+                if (n_thr <= 1) {
+                    for (size_t i = 0; i < total_f; ++i) st->h_ref_pos[i] = (float)positions[i];
+                } else {
+                    std::vector<std::thread> th;
+                    th.reserve((size_t)n_thr);
+                    for (int tid = 0; tid < n_thr; ++tid) {
+                        const size_t i0 = total_f * (size_t)tid / (size_t)n_thr;
+                        const size_t i1 = total_f * (size_t)(tid + 1) / (size_t)n_thr;
+                        th.emplace_back([&, i0, i1]() {
+                            for (size_t i = i0; i < i1; ++i) st->h_ref_pos[i] = (float)positions[i];
+                        });
+                    }
+                    for (auto& x : th) x.join();
+                }
+            }
             fail = alloc(st->tpos, tile_b);
         } else {
             fail = (d_positions ? 0 : alloc(st->whole_pos, pos_bytes)) |
@@ -9107,7 +9501,19 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                                       cudaMemcpyHostToDevice));
         }
         if (st->host_state) {
-            if (st->hstate_mmap) {
+            // Auto-select anonymous hugepage RAM (hstate_pageable) when a wavefront host pool exceeds 55% of
+            // MemAvailable (too large to safely pin with cudaHostAlloc), or when LOUP_TILE_HSTATE_PAGEABLE=1.
+            if (!st->hstate_mmap && st->wave && !lr) {
+                int pg_env = -1;
+                if (const char* e = std::getenv("LOUP_TILE_HSTATE_PAGEABLE")) pg_env = std::atoi(e) != 0 ? 1 : 0;
+                size_t pool_tot = 0;
+                for (int t = 0; t < Lh; ++t)
+                    for (int l = 0; l < h->gen->hand_count(t); ++l)
+                        pool_tot += 2 * (size_t)layer_rows * (size_t)width(t, l) * sizeof(float);
+                const double avail_ram = host_mem_available_bytes(h);
+                st->hstate_pageable = (pg_env == 1) || (pg_env < 0 && (double)pool_tot > 0.55 * avail_ram);
+            }
+            if (st->hstate_mmap || st->hstate_pageable) {
                 st->hx_mm = std::vector<TiledState::MmapBuf>((size_t)Lh * 4);
                 st->hdx_mm = std::vector<TiledState::MmapBuf>((size_t)Lh * 4);
             } else {
@@ -9127,14 +9533,17 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         // ERSTREAM_IDEAS.md item 2: the long range's host state one sweep after another (its pipeline hands on L - 1
         // layers around one last-layer sweep, where the long range sweeps every layer)
         st->pipe = st->host_state && !st->wave && !lr;
-        // tiled-modes item 4: the wavefront's host pool has its own pipeline (host functions on the copy streams)
+        // tiled-modes item 4: the wavefront's host pool has its own pipeline (host functions on the copy streams);
+        // staged through pinned P.in/P.out when hstate_mmap or hstate_pageable so DMA is 100% async and non-blocking.
         st->wpipe = st->host_state && st->wave && !lr && h->tile_wave_pipe;
         if (const char* e = std::getenv("LOUP_TILE_HOST_PIPE")) {
             st->pipe = st->pipe && std::atoi(e) != 0;
             st->wpipe = st->wpipe && std::atoi(e) != 0;
         }
         if (tile_times && st->host_state && st->wave)
-            std::fprintf(stderr, "tile wavefront host pool pipeline: %s\n", st->wpipe ? "on" : "off");
+            std::fprintf(stderr, "tile wavefront host pool pipeline: %s (%s, %d slots)\n", st->wpipe ? "on" : "off",
+                         st->hstate_mmap ? "nvme-mmap" : st->hstate_pageable ? "pageable-ram" : "pinned-ram",
+                         st->wpipe ? h->tile_wave_ring : 0);
         // O32: with the pipeline on a two-layer model dx takes x's rows; LOUP_TILE_HOST_ALIAS=0 keeps both arrays
         st->alias = st->pipe && !st->wave && L == 2;
         if (const char* e = std::getenv("LOUP_TILE_HOST_ALIAS")) st->alias = st->alias && std::atoi(e) != 0;
@@ -9157,12 +9566,25 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                             if (ftruncate(fd, (off_t)sz) != 0) { close(fd); loup::set_error("tile host state (mmap): ftruncate failed"); return 1; }
                             void* p = mmap(nullptr, sz, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
                             if (p == MAP_FAILED) { close(fd); loup::set_error("tile host state (mmap): mmap failed"); return 1; }
-                            madvise(p, sz, MADV_SEQUENTIAL);
+                            madvise(p, sz, MADV_RANDOM);
                             mb.p = p; mb.bytes = sz; mb.fd = fd;
                             return 0;
                         };
                         fail |= mmap_alloc(st->hx_mm[(size_t)t * 4 + l], bytes) |
                                 mmap_alloc(st->hdx_mm[(size_t)t * 4 + l], bytes);
+                    } else if (st->hstate_pageable) {
+                        auto anon_alloc = [&](TiledState::MmapBuf& mb, size_t b) -> int {
+                            const size_t sz = std::max<size_t>(b, 4096);
+                            void* p = mmap(nullptr, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                            if (p == MAP_FAILED) { loup::set_error("tile host state (pageable): %.2f GB anonymous mmap failed", b / 1e9); return 1; }
+#ifdef MADV_HUGEPAGE
+                            madvise(p, sz, MADV_HUGEPAGE);
+#endif
+                            mb.p = p; mb.bytes = sz; mb.fd = -1;
+                            return 0;
+                        };
+                        fail |= anon_alloc(st->hx_mm[(size_t)t * 4 + l], bytes) |
+                                anon_alloc(st->hdx_mm[(size_t)t * 4 + l], bytes);
                     } else {
                         fail |= halloc(st->hx[(size_t)t * 4 + l], bytes, st->hx_mapped) |
                                 (st->alias ? 0 : halloc(st->hdx[(size_t)t * 4 + l], bytes, st->hx_mapped));
@@ -9209,7 +9631,7 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                 loup::set_error("tile host state: the copy stream could not be set up");
                 fail = 1;
             }
-            st->wring = st->wpipe ? wave_ring() : 2;
+            st->wring = st->wpipe ? std::max(2, std::min((int)HostPipe::kRing, h->tile_wave_ring)) : 2;
             for (int k = 0; k < st->wring && !fail; ++k)
                 fail |= alloc(st->hp.a[k], bytes) | alloc(st->hp.b[k], bytes) | halloc(st->hp.in[k], bytes) |
                         halloc(st->hp.out[k], bytes);
@@ -9249,7 +9671,7 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     std::vector<DeviceBufferGuard>& x = st->x;
     std::vector<DeviceBufferGuard>& dx = st->dx;
     // tiled-modes item 6: the forces into the tiled MD's own array where it passes one
-    if (!d_out_forces && !st->forces.p) {
+    if (!d_out_forces && !st->host_whole && !st->forces.p) {
         CUDA_CHECK(cudaMalloc(&st->forces.p, (size_t)n_atoms * 3 * sizeof(double)));
         st->bytes += (double)n_atoms * 3 * sizeof(double);
     }
@@ -9455,36 +9877,28 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     const long long call = st->calls;
     const bool wave = st->wave;  // the pool's rows are zeroed tile by tile at each tile's sweep 1
     const bool hs = st->host_state;
-    // O32: rows of the host state, split over a few host threads when there are many
+    // O32: rows of the host state, split over persistent host thread pool when there are many
     auto par_rows = [](int64_t n, int64_t w, const std::function<void(int64_t, int64_t)>& fn) {
         const int64_t work = n * w;
         int k = (int)std::min<int64_t>(8, std::max<int64_t>(1, work / (1 << 20)));
-        k = std::min<int>(k, (int)std::max(1u, std::thread::hardware_concurrency()));
+        k = std::min<int>(k, host_pool().size());
         if (k <= 1) { fn(0, n); return; }
-        std::vector<std::thread> th;
-        for (int i = 0; i < k; ++i) th.emplace_back(fn, n * i / k, n * (i + 1) / k);
-        for (auto& t : th) t.join();
+        host_pool().parallel_for(k, [&](int i) { fn(n * i / k, n * (i + 1) / k); });
     };
-    // O32: the gradient adds of a tile's rows r in [0, n) over a few host threads, split by destination (`key`: the
-    // row's host row; a tile's rows may hold one host row more than once where its ghosts are images of its own rows
-    // or of one atom, and a split by tile row would add into it from two threads at once). Each host row's adds run on
-    // one thread in tile row order, as on one thread.
+    // O32: the gradient adds of a tile's rows r in [0, n) over persistent host thread pool, split by destination
     auto par_adds = [](int64_t n, int64_t w, const std::function<int64_t(int64_t)>& key,
                        const std::function<void(int64_t)>& add) {
         const int64_t work = n * w;
         int k = (int)std::min<int64_t>(8, std::max<int64_t>(1, work / (1 << 20)));
-        k = std::min<int>(k, (int)std::max(1u, std::thread::hardware_concurrency()));
+        k = std::min<int>(k, host_pool().size());
         if (k <= 1) {
             for (int64_t r = 0; r < n; ++r) add(r);
             return;
         }
-        std::vector<std::thread> th;
-        for (int i = 0; i < k; ++i)
-            th.emplace_back([&, i] {
-                for (int64_t r = 0; r < n; ++r)
-                    if ((key(r) >> 6) % k == i) add(r);
-            });
-        for (auto& t : th) t.join();
+        host_pool().parallel_for(k, [&](int i) {
+            for (int64_t r = 0; r < n; ++r)
+                if ((key(r) >> 6) % k == i) add(r);
+        });
     };
     if (hs) {
         CUDA_CHECK(cudaStreamSynchronize(h->stream));  // an earlier call's copies out of the host state
@@ -9500,7 +9914,9 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             CUDA_CHECK(cudaMemsetAsync(dx[(size_t)t * 4 + l].p, 0, (size_t)n_atoms * width(t, l) * sizeof(float),
                                        h->stream));
     if (st->host_whole) {
-        std::memset(out_forces, 0, (size_t)n_atoms * 3 * sizeof(double));
+        par_rows((int64_t)n_atoms, 3 * sizeof(double) / sizeof(float), [&](int64_t a0, int64_t a1) {
+            std::memset(out_forces + a0 * 3, 0, (size_t)(a1 - a0) * 3 * sizeof(double));
+        });
     } else {
         CUDA_CHECK(cudaMemsetAsync(d_forces.p, 0, (size_t)n_atoms * 3 * sizeof(double), h->stream));
     }
@@ -9737,7 +10153,11 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             h->d_row_ptr = borrow.row_ptr;
             h->d_senders = borrow.senders;
             h->d_shift_cart = borrow.shift_cart;
-            if (rebuild_neighbors(h) != 0) return -2;
+            const double saved_skin = h->skin;
+            h->skin = 1e-4;
+            const int rrc = rebuild_neighbors(h, false);
+            h->skin = saved_skin;
+            if (rrc != 0) return -2;
             borrow.row_ptr = h->d_row_ptr;
             borrow.senders = h->d_senders;
             borrow.shift_cart = h->d_shift_cart;
@@ -9781,30 +10201,70 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     auto row_atom = [](const TileList& t) { return static_cast<const int*>(t.row_atom.p); };
     // The rows of x and dx: the atoms' own rows, or with the wavefront their rows in the pool
     auto row_x = [&](const TileList& t) { return static_cast<const int*>(wave ? t.row_slot.p : t.row_atom.p); };
+    struct FoldJob {
+        const double* tf;
+        const int* ra;
+        int rows;
+        double* out_f;
+    };
     auto fold_forces = [&](const TileList& t) {
         if (st->host_whole) {
-            (void)cudaMemcpyAsync(st->h_tile_forces.p, h->d_forces_f64,
-                                  (size_t)t.rows * 3 * sizeof(double), cudaMemcpyDeviceToHost, h->stream);
-            (void)cudaStreamSynchronize(h->stream);
-            const double* tf = static_cast<const double*>(st->h_tile_forces.p);
-            for (int r = 0; r < t.rows; ++r) {
-                const int64_t a = t.h_row_atom[(size_t)r];
-                out_forces[a * 3 + 0] += tf[(size_t)r * 3 + 0];
-                out_forces[a * 3 + 1] += tf[(size_t)r * 3 + 1];
-                out_forces[a * 3 + 2] += tf[(size_t)r * 3 + 2];
+            const int slot = st->hw.f_idx++ % TiledState::HostWholeRing::kRing;
+            (void)cudaEventSynchronize(st->hw.ev_f_done[slot]);
+            (void)cudaEventRecord(st->hw.ev_f_ready[slot], h->stream);
+            (void)cudaStreamWaitEvent(st->hw.fcopy, st->hw.ev_f_ready[slot], 0);
+            (void)cudaMemcpyAsync(st->hw.h_tile_forces[slot].p, h->d_forces_f64,
+                                  (size_t)t.rows * 3 * sizeof(double), cudaMemcpyDeviceToHost, st->hw.fcopy);
+            (void)cudaEventRecord(st->hw.ev_f_copied[slot], st->hw.fcopy);
+            st->hw.ev_f_copied_last = st->hw.ev_f_copied[slot];
+            auto* job = new FoldJob{static_cast<const double*>(st->hw.h_tile_forces[slot].p),
+                                    t.h_row_atom.data(), t.rows, out_forces};
+            if (cudaLaunchHostFunc(
+                    st->hw.fcopy,
+                    [](void* v) {
+                        auto* j = static_cast<FoldJob*>(v);
+                        const double* tf = j->tf;
+                        const int* ra = j->ra;
+                        double* of = j->out_f;
+                        const int nr = j->rows;
+                        const int k = (nr >= 32768) ? std::min(4, host_pool().size()) : 1;
+                        if (k <= 1) {
+                            for (int r = 0; r < nr; ++r) {
+                                const int64_t a = ra[r];
+                                of[a * 3 + 0] += tf[(size_t)r * 3 + 0];
+                                of[a * 3 + 1] += tf[(size_t)r * 3 + 1];
+                                of[a * 3 + 2] += tf[(size_t)r * 3 + 2];
+                            }
+                        } else {
+                            host_pool().parallel_for(k, [&](int tid) {
+                                for (int r = 0; r < nr; ++r) {
+                                    const int64_t a = ra[r];
+                                    if (((a >> 6) % k) != tid) continue;
+                                    of[a * 3 + 0] += tf[(size_t)r * 3 + 0];
+                                    of[a * 3 + 1] += tf[(size_t)r * 3 + 1];
+                                    of[a * 3 + 2] += tf[(size_t)r * 3 + 2];
+                                }
+                            });
+                        }
+                        delete j;
+                    },
+                    job) != cudaSuccess) {
+                delete job;
             }
+            (void)cudaEventRecord(st->hw.ev_f_done[slot], st->hw.fcopy);
             return;
         }
         tile_scatter_add_rows_kernel<double><<<grid((int64_t)t.rows * 3), 256, 0, h->stream>>>(
             t.rows, 3, row_atom(t), h->d_forces_f64, static_cast<double*>(d_forces.p));
     };
     // O32: the host state's arrays of layer t, order l
+    const bool use_mm = st->hstate_mmap || st->hstate_pageable;
     auto hxp = [&](int t, int l) {
-        return static_cast<float*>(st->hstate_mmap ? st->hx_mm[(size_t)t * 4 + l].p : st->hx[(size_t)t * 4 + l].p);
+        return static_cast<float*>(use_mm ? st->hx_mm[(size_t)t * 4 + l].p : st->hx[(size_t)t * 4 + l].p);
     };
     auto hdxp = [&](int t, int l) {
-        return static_cast<float*>(st->hstate_mmap ? st->hdx_mm[(size_t)t * 4 + l].p
-                                                   : (st->alias ? st->hx : st->hdx)[(size_t)t * 4 + l].p);
+        return static_cast<float*>(use_mm ? st->hdx_mm[(size_t)t * 4 + l].p
+                                          : (st->alias ? st->hx : st->hdx)[(size_t)t * 4 + l].p);
     };
     // O32: n floats from src to dst on the main stream, as a kernel
     auto dcopy = [&](float* dst, const float* src, int64_t n) {
@@ -10163,6 +10623,14 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     size_t w_issued = 0, w_taken = 0;  // the sweeps 2 and 3 whose rows are queued up, and taken by their sweep
     int64_t w_dn = 0;                  // ring slot b's turn
     const int wR = st->wring;
+    const bool host_staged = st->hstate_mmap || st->hstate_pageable;
+    int mmap_punch_env = -1;
+    if (const char* e = std::getenv("LOUP_TILE_MMAP_PUNCH")) mmap_punch_env = std::atoi(e) != 0 ? 1 : 0;
+    const double total_ram_b = st->hstate_mmap ? host_mem_total_bytes() : 0.0;
+    const double punch_thresh_b = std::max(16.0 * 1073741824.0, 0.20 * total_ram_b);
+    bool mmap_need_punch = (mmap_punch_env == 1) ||
+                           (mmap_punch_env < 0 && st->hstate_mmap && host_mem_available_bytes(nullptr) < punch_thresh_b);
+    int64_t mmap_punch_ctr = 0;
     auto w_prep = [&](size_t m) -> int {  // the m-th sweep 2 or 3's rows up into ring slot a[m % wR]
         const loup::SweepStep& sp = st->steps[(size_t)w_cons[m]];
         const TileList* tp = &lists[(size_t)sp.tile];
@@ -10176,18 +10644,27 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         if (sp.sweep == 2) {  // layer 0's outputs: the locals' block, the ghosts gathered on the host first
             float* sg = static_cast<float*>(P.in[b].p);
             const int64_t G = t.rows - t.n_local;
-            if (G > 0 && w_host(P.copy, [&, tp, sg]() -> int {
+            if ((host_staged || G > 0) && w_host(P.copy, [&, tp, sg]() -> int {
                     const TileList& tt = *tp;
                     const int64_t g_n = tt.rows - tt.n_local;
                     int64_t o = 0;
                     for (int l = 0; l < h->gen->hand_count(0); ++l) {
                         const int64_t w = width(0, l);
                         const float* src = hxp(0, l);
-                        float* dst = sg + o + (int64_t)tt.n_local * w;
-                        par_rows(g_n, w, [&](int64_t a0, int64_t a1) {
-                            for (int64_t g = a0; g < a1; ++g)
-                                std::memcpy(dst + g * w, src + (int64_t)tt.h_ghost[(size_t)g] * w, w * 4);
-                        });
+                        if (host_staged && tt.n_local > 0) {
+                            float* dst_l = sg + o;
+                            const float* src_l = src + tt.hbase * w;
+                            par_rows(tt.n_local, w, [&](int64_t a0, int64_t a1) {
+                                std::memcpy(dst_l + a0 * w, src_l + a0 * w, (size_t)(a1 - a0) * w * 4);
+                            });
+                        }
+                        if (g_n > 0) {
+                            float* dst = sg + o + (int64_t)tt.n_local * w;
+                            par_rows(g_n, w, [&](int64_t a0, int64_t a1) {
+                                for (int64_t g = a0; g < a1; ++g)
+                                    std::memcpy(dst + g * w, src + (int64_t)tt.h_ghost[(size_t)g] * w, w * 4);
+                            });
+                        }
                         o += (int64_t)tt.rows * w;
                     }
                     return 0;
@@ -10195,23 +10672,71 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                 return -1;
             for (int l = 0; l < h->gen->hand_count(0); ++l) {
                 const int64_t w = width(0, l);
-                CUDA_CHECK(cudaMemcpyAsync(da + off, hxp(0, l) + t.hbase * w, (size_t)t.n_local * w * 4,
-                                           cudaMemcpyHostToDevice, P.copy));
-                if (G > 0)
-                    CUDA_CHECK(cudaMemcpyAsync(da + off + (int64_t)t.n_local * w, sg + off + (int64_t)t.n_local * w,
-                                               (size_t)G * w * 4, cudaMemcpyHostToDevice, P.copy));
+                if (host_staged) {
+                    CUDA_CHECK(cudaMemcpyAsync(da + off, sg + off, (size_t)t.rows * w * 4,
+                                               cudaMemcpyHostToDevice, P.copy));
+                } else {
+                    CUDA_CHECK(cudaMemcpyAsync(da + off, hxp(0, l) + t.hbase * w, (size_t)t.n_local * w * 4,
+                                               cudaMemcpyHostToDevice, P.copy));
+                    if (G > 0)
+                        CUDA_CHECK(cudaMemcpyAsync(da + off + (int64_t)t.n_local * w, sg + off + (int64_t)t.n_local * w,
+                                                   (size_t)G * w * 4, cudaMemcpyHostToDevice, P.copy));
+                }
                 off += (int64_t)t.rows * w;
             }
         } else {  // the locals' gradient rows, every add into them done
-            for (int l = 0; l < h->gen->hand_count(0); ++l) {
-                const int64_t w = width(0, l);
-                CUDA_CHECK(cudaMemcpyAsync(da + off, hdxp(0, l) + t.hbase * w, (size_t)t.n_local * w * 4,
-                                           cudaMemcpyHostToDevice, P.copy));
-                off += (int64_t)t.n_local * w;
+            if (host_staged) {
+                float* sg = static_cast<float*>(P.in[b].p);
+                if (t.n_local > 0 && w_host(P.copy, [&, tp, sg]() -> int {
+                        const TileList& tt = *tp;
+                        int64_t o = 0;
+                        for (int l = 0; l < h->gen->hand_count(0); ++l) {
+                            const int64_t w = width(0, l);
+                            const float* src = hdxp(0, l) + tt.hbase * w;
+                            float* dst = sg + o;
+                            par_rows(tt.n_local, w, [&](int64_t a0, int64_t a1) {
+                                std::memcpy(dst + a0 * w, src + a0 * w, (size_t)(a1 - a0) * w * 4);
+                            });
+                            o += (int64_t)tt.n_local * w;
+                        }
+                        return 0;
+                    }) != 0)
+                    return -1;
+                for (int l = 0; l < h->gen->hand_count(0); ++l) {
+                    const int64_t w = width(0, l);
+                    CUDA_CHECK(cudaMemcpyAsync(da + off, sg + off, (size_t)t.n_local * w * 4,
+                                               cudaMemcpyHostToDevice, P.copy));
+                    off += (int64_t)t.n_local * w;
+                }
+            } else {
+                for (int l = 0; l < h->gen->hand_count(0); ++l) {
+                    const int64_t w = width(0, l);
+                    CUDA_CHECK(cudaMemcpyAsync(da + off, hdxp(0, l) + t.hbase * w, (size_t)t.n_local * w * 4,
+                                               cudaMemcpyHostToDevice, P.copy));
+                    off += (int64_t)t.n_local * w;
+                }
             }
         }
         CUDA_CHECK(cudaEventRecord(P.ev[HostPipe::kIn][b], P.copy));
         CUDA_CHECK(cudaEventRecord(P.ev[HostPipe::kU][0], P.copy));
+        if (st->hstate_mmap && sp.sweep == 3 && t.n_local > 0) {
+            if (mmap_punch_env < 0 && (++mmap_punch_ctr & 31) == 0)
+                mmap_need_punch = host_mem_available_bytes(nullptr) < punch_thresh_b;
+            if (mmap_need_punch) {
+                CUDA_CHECK(cudaStreamWaitEvent(P.punch, P.ev[HostPipe::kIn][b], 0));
+                if (w_host(P.punch, [&, tp]() -> int {
+                        const TileList& tt = *tp;
+                        for (int l = 0; l < h->gen->hand_count(0); ++l) {
+                            const size_t w = (size_t)width(0, l);
+                            st->hx_mm[(size_t)l].discard((size_t)tt.hbase * w * 4, (size_t)tt.n_local * w * 4);
+                            st->hdx_mm[(size_t)l].discard((size_t)tt.hbase * w * 4, (size_t)tt.n_local * w * 4);
+                        }
+                        return 0;
+                    }) != 0)
+                    return -1;
+                CUDA_CHECK(cudaEventRecord(P.ev[HostPipe::kPunch][0], P.punch));
+            }
+        }
         return 0;
     };
     auto w_advance = [&](int64_t done) -> int {  // queue the rows whose steps are queued (steps up to `done`)
@@ -10241,27 +10766,54 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         if (!grad) {  // into the tile's block, after its earlier holder's reads; then its gradient rows zeroed
             CUDA_CHECK(cudaStreamWaitEvent(P.down, P.ev[HostPipe::kFwd][b], 0));
             CUDA_CHECK(cudaStreamWaitEvent(P.down, P.ev[HostPipe::kU][0], 0));
-            off = 0;
-            for (int l = 0; l < h->gen->hand_count(0); ++l) {
-                const int64_t w = width(0, l);
-                CUDA_CHECK(cudaMemcpyAsync(hxp(0, l) + t.hbase * w, static_cast<float*>(P.b[b].p) + off,
-                                           (size_t)t.n_local * w * 4, cudaMemcpyDeviceToHost, P.down));
-                off += (int64_t)t.n_local * w;
+            if (st->hstate_mmap) CUDA_CHECK(cudaStreamWaitEvent(P.down, P.ev[HostPipe::kPunch][0], 0));
+            if (host_staged) {
+                float* so = static_cast<float*>(P.out[b].p);
+                CUDA_CHECK(cudaStreamWaitEvent(P.down, P.ev[HostPipe::kOutFree][b], 0));
+                CUDA_CHECK(cudaMemcpyAsync(so, P.b[b].p, (size_t)off * 4, cudaMemcpyDeviceToHost, P.down));
+                CUDA_CHECK(cudaEventRecord(P.ev[HostPipe::kOut][b], P.down));
+                if (w_host(P.down, [&, tp, so]() -> int {
+                        const TileList& tt = *tp;
+                        int64_t o = 0;
+                        for (int l = 0; l < h->gen->hand_count(0); ++l) {
+                            const int64_t w = width(0, l);
+                            float* dst_x = hxp(0, l) + tt.hbase * w;
+                            float* dst_dx = hdxp(0, l) + tt.hbase * w;
+                            const float* src = so + o;
+                            par_rows(tt.n_local, w, [&](int64_t a0, int64_t a1) {
+                                std::memcpy(dst_x + a0 * w, src + a0 * w, (size_t)(a1 - a0) * w * 4);
+                                std::memset(dst_dx + a0 * w, 0, (size_t)(a1 - a0) * w * 4);
+                            });
+                            o += (int64_t)tt.n_local * w;
+                        }
+                        return 0;
+                    }) != 0)
+                    return -1;
+                CUDA_CHECK(cudaEventRecord(P.ev[HostPipe::kOutFree][b], P.down));
+            } else {
+                off = 0;
+                for (int l = 0; l < h->gen->hand_count(0); ++l) {
+                    const int64_t w = width(0, l);
+                    CUDA_CHECK(cudaMemcpyAsync(hxp(0, l) + t.hbase * w, static_cast<float*>(P.b[b].p) + off,
+                                               (size_t)t.n_local * w * 4, cudaMemcpyDeviceToHost, P.down));
+                    off += (int64_t)t.n_local * w;
+                }
+                CUDA_CHECK(cudaEventRecord(P.ev[HostPipe::kOut][b], P.down));
+                if (w_host(P.down, [&, tp]() -> int {
+                        for (int l = 0; l < h->gen->hand_count(0); ++l) {
+                            const int64_t w = width(0, l);
+                            std::memset(hdxp(0, l) + tp->hbase * w, 0, (size_t)tp->n_local * w * 4);
+                        }
+                        return 0;
+                    }) != 0)
+                    return -1;
             }
-            CUDA_CHECK(cudaEventRecord(P.ev[HostPipe::kOut][b], P.down));
-            if (w_host(P.down, [&, tp]() -> int {
-                    for (int l = 0; l < h->gen->hand_count(0); ++l) {
-                        const int64_t w = width(0, l);
-                        std::memset(hdxp(0, l) + tp->hbase * w, 0, (size_t)tp->n_local * w * 4);
-                    }
-                    return 0;
-                }) != 0)
-                return -1;
             CUDA_CHECK(cudaEventRecord(P.ev[HostPipe::kD][0], P.down));
         } else {  // through the pinned staging, then added into the rows' blocks on the host
             float* so = static_cast<float*>(P.out[b].p);
             CUDA_CHECK(cudaStreamWaitEvent(P.gdn, P.ev[HostPipe::kFwd][b], 0));
             CUDA_CHECK(cudaStreamWaitEvent(P.gdn, P.ev[HostPipe::kD][0], 0));  // the blocks' zeroing
+            CUDA_CHECK(cudaStreamWaitEvent(P.gdn, P.ev[HostPipe::kOutFree][b], 0));
             CUDA_CHECK(cudaMemcpyAsync(so, P.b[b].p, (size_t)off * 4, cudaMemcpyDeviceToHost, P.gdn));
             CUDA_CHECK(cudaEventRecord(P.ev[HostPipe::kOut][b], P.gdn));
             if (w_host(P.gdn, [&, tp, so]() -> int {
@@ -10273,19 +10825,47 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                         const int64_t rows = h->gen->hand_locals(0, l) ? N : tt.rows;
                         float* d = hdxp(0, l);
                         const float* gsrc = so + o;
-                        auto hrow = [&](int64_t r) {
-                            return r < N ? tt.hbase + r : (int64_t)tt.h_ghost[(size_t)(r - N)];
-                        };
-                        par_adds(rows, w, hrow, [&](int64_t r) {
-                            float* row = d + hrow(r) * w;
-                            const float* g = gsrc + r * w;
-                            for (int64_t c = 0; c < w; ++c) row[c] += g[c];
-                        });
+                        // Local rows [0, N) map contiguously to [tt.hbase, tt.hbase + N): direct vectorized add!
+                        if (N > 0) {
+                            float* d_loc = d + tt.hbase * w;
+                            par_rows(N, w, [&](int64_t a0, int64_t a1) {
+                                const size_t cnt = (size_t)(a1 - a0) * (size_t)w;
+                                float* dst = d_loc + a0 * w;
+                                const float* src = gsrc + a0 * w;
+                                for (size_t j = 0; j < cnt; ++j) dst[j] += src[j];
+                            });
+                        }
+                        // Ghost rows [N, rows) may alias; partition by destination row bucket without virtual calls.
+                        const int64_t G = rows - N;
+                        if (G > 0) {
+                            const int* hg = tt.h_ghost.data();
+                            const int64_t work = G * w;
+                            int k = (int)std::min<int64_t>(8, std::max<int64_t>(1, work / (1 << 20)));
+                            k = std::min<int>(k, host_pool().size());
+                            if (k <= 1) {
+                                for (int64_t g = 0; g < G; ++g) {
+                                    float* row = d + (int64_t)hg[g] * w;
+                                    const float* src = gsrc + (N + g) * w;
+                                    for (int64_t c = 0; c < w; ++c) row[c] += src[c];
+                                }
+                            } else {
+                                host_pool().parallel_for(k, [&](int tid) {
+                                    for (int64_t g = 0; g < G; ++g) {
+                                        const int64_t hr = (int64_t)hg[g];
+                                        if (((hr >> 6) % k) != tid) continue;
+                                        float* row = d + hr * w;
+                                        const float* src = gsrc + (N + g) * w;
+                                        for (int64_t c = 0; c < w; ++c) row[c] += src[c];
+                                    }
+                                });
+                            }
+                        }
                         o += rows * w;
                     }
                     return 0;
                 }) != 0)
                 return -1;
+            CUDA_CHECK(cudaEventRecord(P.ev[HostPipe::kOutFree][b], P.gdn));
             CUDA_CHECK(cudaEventRecord(P.ev[HostPipe::kD][1], P.gdn));
         }
         return 0;
@@ -10794,19 +11374,23 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
     // tiled-modes item 4: no host function may outlive this call's locals (an error return included)
     struct WaitCopies {
         HostPipe* p;
+        cudaStream_t fcopy;
         ~WaitCopies() {
-            if (!p) return;
-            cudaStreamSynchronize(p->copy);
-            cudaStreamSynchronize(p->down);
-            cudaStreamSynchronize(p->gdn);
+            if (p) {
+                cudaStreamSynchronize(p->copy);
+                cudaStreamSynchronize(p->down);
+                cudaStreamSynchronize(p->gdn);
+                if (p->punch) cudaStreamSynchronize(p->punch);
+            }
+            if (fcopy) cudaStreamSynchronize(fcopy);
         }
-    } wait_copies{wpipe ? &P : nullptr};
+    } wait_copies{wpipe ? &P : nullptr, st->host_whole ? st->hw.fcopy : nullptr};
     if (wave) {  // two-layer models: sweep 1 is layer 0 forward, 2 the last layer, 3 layer 0 backward
         for (size_t k = 0; k < st->steps.size(); ++k) {
             const loup::SweepStep& s = st->steps[k];
             const TileList& t = lists[(size_t)s.tile];
-            if (st->hstate_mmap && k + 2 < st->steps.size()) {
-                const loup::SweepStep& nxt = st->steps[k + 2];
+            if (st->hstate_mmap && k + 8 < st->steps.size()) {
+                const loup::SweepStep& nxt = st->steps[k + 8];
                 const TileList& tn = lists[(size_t)nxt.tile];
                 if (nxt.sweep == 2 || nxt.sweep == 3) {
                     const auto& pool = (nxt.sweep == 2) ? st->hx_mm : st->hdx_mm;
@@ -10818,14 +11402,11 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             }
             if ((s.sweep == 1 ? forward(t, 0) : s.sweep == 2 ? last(t, 0) : backward(t, 0, 0)) != 0) return -1;
             if (wpipe && w_advance((int64_t)k) != 0) return -1;
-            if (st->hstate_mmap && s.sweep == 3) {
-                CUDA_CHECK(cudaStreamSynchronize(h->stream));
+            if (st->hstate_mmap && s.sweep == 3 && !wpipe) {
                 for (int l = 0; l < h->gen->hand_count(0); ++l) {
                     const size_t w = (size_t)width(0, l);
-                    const size_t off = (size_t)t.hbase * w * 4;
-                    const size_t len = (size_t)t.n_local * w * 4;
-                    st->hx_mm[(size_t)l].discard(off, len);
-                    st->hdx_mm[(size_t)l].discard(off, len);
+                    st->hx_mm[(size_t)l].discard((size_t)t.hbase * w * 4, (size_t)t.n_local * w * 4);
+                    st->hdx_mm[(size_t)l].discard((size_t)t.hbase * w * 4, (size_t)t.n_local * w * 4);
                 }
             }
         }
@@ -10833,6 +11414,7 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
             CUDA_CHECK(cudaStreamSynchronize(P.copy));
             CUDA_CHECK(cudaStreamSynchronize(P.down));
             CUDA_CHECK(cudaStreamSynchronize(P.gdn));
+            if (P.punch) CUDA_CHECK(cudaStreamSynchronize(P.punch));
             if (w_err.load() != 0) {
                 loup::set_error("tile host pool: a host-side copy failed");
                 return -1;
@@ -10890,6 +11472,7 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                          us_add / 1e3, us_wait_in / 1e3, us_wait_g / 1e3);
         tick("backward sweeps");
     }
+    if (st->host_whole && st->hw.fcopy) CUDA_CHECK(cudaStreamSynchronize(st->hw.fcopy));
     if (note_free() != 0) return -1;
     h->last_exec = LoupExecution{wave ? LOUP_EXEC_WAVEFRONT : LOUP_EXEC_TILED, receivers, (long long)T, (size_t)budget,
                                  (size_t)std::max(0.0, budget - (double)least_free), keep ? 1 : 0,
@@ -10910,9 +11493,19 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         bool finite = std::isfinite(energy);
         for (int i = 0; finite && i < 6; ++i) finite = std::isfinite(virial[i]);
         if (finite) {
-            std::vector<double> fh((size_t)n_atoms * 3);
-            CUDA_CHECK(cudaMemcpy(fh.data(), d_forces.p, fh.size() * sizeof(double), cudaMemcpyDeviceToHost));
-            for (double v : fh) finite = finite && std::isfinite(v);
+            if (st->host_whole) {
+                std::atomic<bool> ok_f{true};
+                par_rows((int64_t)n_atoms, 3, [&](int64_t a0, int64_t a1) {
+                    bool loc = true;
+                    for (int64_t i = a0 * 3; i < a1 * 3; ++i) loc = loc && std::isfinite(out_forces[i]);
+                    if (!loc) ok_f.store(false, std::memory_order_relaxed);
+                });
+                finite = finite && ok_f.load(std::memory_order_relaxed);
+            } else {
+                std::vector<double> fh((size_t)n_atoms * 3);
+                CUDA_CHECK(cudaMemcpy(fh.data(), d_forces.p, fh.size() * sizeof(double), cudaMemcpyDeviceToHost));
+                for (double v : fh) finite = finite && std::isfinite(v);
+            }
         }
         // The retry starts as a first call, from a fresh workspace and tiled state: those kept from the FP16 attempt
         // gave finite but wrong results (POLAR-1-S NaCl 13,824 atoms in 8 tiles: 0.97 eV/atom off the whole call;
@@ -12466,6 +13059,263 @@ static int get_info_impl(const LoupHandle* h, LoupInfo* out) {
 int loup_get_info(const LoupHandle* h, LoupInfo* out) {
     // The error channel is the only state of the handle this call touches.
     return guarded(const_cast<LoupHandle*>(h), "loup_get_info", [&] { return get_info_impl(h, out); });
+}
+
+namespace {
+inline uint64_t sm64_next(uint64_t& s) {
+    uint64_t z = (s += 0x9e3779b97f4a7c15ULL);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+inline double u01_open(uint64_t u) {
+    // Uniform in (0, 1], exact 53-bit mantissa, never 0 for log().
+    return ((double)(u >> 11) + 0.5) * (1.0 / 9007199254740992.0);
+}
+inline void atom_normals6(uint64_t key, int64_t atom, double xi[3], double eta[3]) {
+    uint64_t s = key ^ ((uint64_t)atom * 0x9e3779b97f4a7c15ULL);
+    constexpr double kTwoPi = 6.283185307179586476925286766559;
+    double z[6];
+    for (int k = 0; k < 6; k += 2) {
+        const double u1 = u01_open(sm64_next(s));
+        const double u2 = u01_open(sm64_next(s));
+        const double r = std::sqrt(-2.0 * std::log(u1));
+        const double th = kTwoPi * u2;
+        z[k + 0] = r * std::cos(th);
+        z[k + 1] = r * std::sin(th);
+    }
+    xi[0] = z[0]; xi[1] = z[1]; xi[2] = z[2];
+    eta[0] = z[3]; eta[1] = z[4]; eta[2] = z[5];
+}
+inline uint64_t langevin_key(long long seed, long long noise_step) {
+    uint64_t s = ((uint64_t)seed * 0xbf58476d1ce4e5b9ULL) ^ ((uint64_t)noise_step * 0x94d049bb133111ebULL) ^ 0x243f6a8885a308d3ULL;
+    return sm64_next(s);
+}
+}  // namespace
+
+int loup_host_langevin_half1(long long n, double* x, double* v, const double* f, const double* m,
+                             const unsigned char* fixed, double dt, double c1, double c2, double c3_fac,
+                             double c5_fac, double fr, double kbt2fr, int fix_com, double total_mass,
+                             long long seed, long long noise_step, double* out_com_rv, double* out_max_disp) {
+    if (n <= 0 || !x || !v || !f || !m) return -1;
+    const uint64_t key = langevin_key(seed, noise_step);
+    const double half_fr = 0.5 * fr;
+    const double one_m_c2 = 1.0 - c2;
+    const int n_thr = (n >= 200000) ? std::min(16, host_pool().size()) : 1;
+    double com_rp[3] = {0.0, 0.0, 0.0}, com_rv[3] = {0.0, 0.0, 0.0};
+    if (fix_com && total_mass > 0.0) {
+        std::vector<double> prp((size_t)n_thr * 3, 0.0), prv((size_t)n_thr * 3, 0.0);
+        host_pool().parallel_for(n_thr, [&](int tid) {
+            const int64_t a0 = (int64_t)n * tid / n_thr;
+            const int64_t a1 = (int64_t)n * (tid + 1) / n_thr;
+            double srp0 = 0.0, srp1 = 0.0, srp2 = 0.0;
+            double srv0 = 0.0, srv1 = 0.0, srv2 = 0.0;
+            for (int64_t i = a0; i < a1; ++i) {
+                if (fixed && fixed[i]) continue;
+                const double mi = m[i];
+                const double sig = std::sqrt(kbt2fr / mi);
+                const double c3 = c3_fac * sig;
+                const double c5 = c5_fac * sig;
+                const double c4 = half_fr * c5;
+                double xi[3], eta[3];
+                atom_normals6(key, i, xi, eta);
+                srp0 += mi * (c5 * eta[0]);
+                srp1 += mi * (c5 * eta[1]);
+                srp2 += mi * (c5 * eta[2]);
+                srv0 += mi * (c3 * xi[0] - c4 * eta[0]);
+                srv1 += mi * (c3 * xi[1] - c4 * eta[1]);
+                srv2 += mi * (c3 * xi[2] - c4 * eta[2]);
+            }
+            prp[(size_t)tid * 3 + 0] = srp0; prp[(size_t)tid * 3 + 1] = srp1; prp[(size_t)tid * 3 + 2] = srp2;
+            prv[(size_t)tid * 3 + 0] = srv0; prv[(size_t)tid * 3 + 1] = srv1; prv[(size_t)tid * 3 + 2] = srv2;
+        });
+        for (int tid = 0; tid < n_thr; ++tid)
+            for (int c = 0; c < 3; ++c) {
+                com_rp[c] += prp[(size_t)tid * 3 + c];
+                com_rv[c] += prv[(size_t)tid * 3 + c];
+            }
+        for (int c = 0; c < 3; ++c) {
+            com_rp[c] /= total_mass;
+            com_rv[c] /= total_mass;
+        }
+    }
+    if (out_com_rv) {
+        out_com_rv[0] = com_rv[0]; out_com_rv[1] = com_rv[1]; out_com_rv[2] = com_rv[2];
+    }
+    std::vector<double> md2((size_t)n_thr, 0.0);
+    host_pool().parallel_for(n_thr, [&](int tid) {
+        const int64_t a0 = (int64_t)n * tid / n_thr;
+        const int64_t a1 = (int64_t)n * (tid + 1) / n_thr;
+        double loc_d2 = 0.0;
+        for (int64_t i = a0; i < a1; ++i) {
+            const int64_t b = i * 3;
+            if (fixed && fixed[i]) {
+                v[b + 0] = 0.0; v[b + 1] = 0.0; v[b + 2] = 0.0;
+                continue;
+            }
+            const double mi = m[i];
+            const double im = 1.0 / mi;
+            const double sig = std::sqrt(kbt2fr * im);
+            const double c3 = c3_fac * sig;
+            const double c5 = c5_fac * sig;
+            const double c4 = half_fr * c5;
+            double xi[3], eta[3];
+            atom_normals6(key, i, xi, eta);
+            const double rp0 = c5 * eta[0] - com_rp[0];
+            const double rp1 = c5 * eta[1] - com_rp[1];
+            const double rp2 = c5 * eta[2] - com_rp[2];
+            const double rv0 = (c3 * xi[0] - c4 * eta[0]) - com_rv[0];
+            const double rv1 = (c3 * xi[1] - c4 * eta[1]) - com_rv[1];
+            const double rv2 = (c3 * xi[2] - c4 * eta[2]) - com_rv[2];
+            const double v0 = one_m_c2 * v[b + 0] + c1 * f[b + 0] * im + rv0;
+            const double v1 = one_m_c2 * v[b + 1] + c1 * f[b + 1] * im + rv1;
+            const double v2 = one_m_c2 * v[b + 2] + c1 * f[b + 2] * im + rv2;
+            v[b + 0] = v0; v[b + 1] = v1; v[b + 2] = v2;
+            const double dx0 = dt * v0 + rp0;
+            const double dx1 = dt * v1 + rp1;
+            const double dx2 = dt * v2 + rp2;
+            x[b + 0] += dx0; x[b + 1] += dx1; x[b + 2] += dx2;
+            const double d2 = dx0 * dx0 + dx1 * dx1 + dx2 * dx2;
+            if (d2 > loc_d2) loc_d2 = d2;
+        }
+        md2[(size_t)tid] = loc_d2;
+    });
+    double best = 0.0;
+    for (double v2 : md2) if (v2 > best) best = v2;
+    if (out_max_disp) *out_max_disp = std::sqrt(best);
+    return 0;
+}
+
+int loup_host_langevin_half2(long long n, double* v, const double* f, const double* m,
+                             const unsigned char* fixed, double c1, double c2, double c3_fac,
+                             double c5_fac, double fr, double kbt2fr, int fix_com, double total_mass,
+                             const double* com_rv, long long seed, long long noise_step, double* out_ekin) {
+    if (n <= 0 || !v || !f || !m) return -1;
+    const uint64_t key = langevin_key(seed, noise_step);
+    const double half_fr = 0.5 * fr;
+    const double one_m_c2 = 1.0 - c2;
+    const double crv0 = (fix_com && com_rv) ? com_rv[0] : 0.0;
+    const double crv1 = (fix_com && com_rv) ? com_rv[1] : 0.0;
+    const double crv2 = (fix_com && com_rv) ? com_rv[2] : 0.0;
+    const int n_thr = (n >= 200000) ? std::min(16, host_pool().size()) : 1;
+    std::vector<double> pcv((size_t)n_thr * 3, 0.0), pek((size_t)n_thr, 0.0);
+    host_pool().parallel_for(n_thr, [&](int tid) {
+        const int64_t a0 = (int64_t)n * tid / n_thr;
+        const int64_t a1 = (int64_t)n * (tid + 1) / n_thr;
+        double cv0 = 0.0, cv1 = 0.0, cv2 = 0.0, ek = 0.0;
+        for (int64_t i = a0; i < a1; ++i) {
+            const int64_t b = i * 3;
+            if (fixed && fixed[i]) {
+                v[b + 0] = 0.0; v[b + 1] = 0.0; v[b + 2] = 0.0;
+                continue;
+            }
+            const double mi = m[i];
+            const double im = 1.0 / mi;
+            const double sig = std::sqrt(kbt2fr * im);
+            const double c3 = c3_fac * sig;
+            const double c5 = c5_fac * sig;
+            const double c4 = half_fr * c5;
+            double xi[3], eta[3];
+            atom_normals6(key, i, xi, eta);
+            const double v0 = one_m_c2 * v[b + 0] + c1 * f[b + 0] * im + (c3 * xi[0] - c4 * eta[0]) - crv0;
+            const double v1 = one_m_c2 * v[b + 1] + c1 * f[b + 1] * im + (c3 * xi[1] - c4 * eta[1]) - crv1;
+            const double v2 = one_m_c2 * v[b + 2] + c1 * f[b + 2] * im + (c3 * xi[2] - c4 * eta[2]) - crv2;
+            v[b + 0] = v0; v[b + 1] = v1; v[b + 2] = v2;
+            if (fix_com) {
+                cv0 += mi * v0; cv1 += mi * v1; cv2 += mi * v2;
+            } else if (out_ekin) {
+                ek += 0.5 * mi * (v0 * v0 + v1 * v1 + v2 * v2);
+            }
+        }
+        pcv[(size_t)tid * 3 + 0] = cv0; pcv[(size_t)tid * 3 + 1] = cv1; pcv[(size_t)tid * 3 + 2] = cv2;
+        pek[(size_t)tid] = ek;
+    });
+    if (fix_com && total_mass > 0.0) {
+        double cv[3] = {0.0, 0.0, 0.0};
+        for (int tid = 0; tid < n_thr; ++tid)
+            for (int c = 0; c < 3; ++c) cv[c] += pcv[(size_t)tid * 3 + c];
+        cv[0] /= total_mass; cv[1] /= total_mass; cv[2] /= total_mass;
+        std::fill(pek.begin(), pek.end(), 0.0);
+        host_pool().parallel_for(n_thr, [&](int tid) {
+            const int64_t a0 = (int64_t)n * tid / n_thr;
+            const int64_t a1 = (int64_t)n * (tid + 1) / n_thr;
+            double ek = 0.0;
+            for (int64_t i = a0; i < a1; ++i) {
+                const int64_t b = i * 3;
+                const double v0 = (v[b + 0] -= cv[0]);
+                const double v1 = (v[b + 1] -= cv[1]);
+                const double v2 = (v[b + 2] -= cv[2]);
+                if (out_ekin) ek += 0.5 * m[i] * (v0 * v0 + v1 * v1 + v2 * v2);
+            }
+            pek[(size_t)tid] = ek;
+        });
+    }
+    if (out_ekin) {
+        double tot = 0.0;
+        for (double e : pek) tot += e;
+        *out_ekin = tot;
+    }
+    return 0;
+}
+
+int loup_host_verlet_half1(long long n, double* x, double* v, const double* f, const double* m,
+                           const unsigned char* fixed, double dt, double* out_max_disp) {
+    if (n <= 0 || !x || !v || !f || !m) return -1;
+    const double hdt = 0.5 * dt;
+    const int n_thr = (n >= 200000) ? std::min(16, host_pool().size()) : 1;
+    std::vector<double> md2((size_t)n_thr, 0.0);
+    host_pool().parallel_for(n_thr, [&](int tid) {
+        const int64_t a0 = (int64_t)n * tid / n_thr;
+        const int64_t a1 = (int64_t)n * (tid + 1) / n_thr;
+        double loc_d2 = 0.0;
+        for (int64_t i = a0; i < a1; ++i) {
+            const int64_t b = i * 3;
+            if (fixed && fixed[i]) continue;
+            const double fac = hdt / m[i];
+            const double v0 = (v[b + 0] += fac * f[b + 0]);
+            const double v1 = (v[b + 1] += fac * f[b + 1]);
+            const double v2 = (v[b + 2] += fac * f[b + 2]);
+            const double dx0 = dt * v0, dx1 = dt * v1, dx2 = dt * v2;
+            x[b + 0] += dx0; x[b + 1] += dx1; x[b + 2] += dx2;
+            const double d2 = dx0 * dx0 + dx1 * dx1 + dx2 * dx2;
+            if (d2 > loc_d2) loc_d2 = d2;
+        }
+        md2[(size_t)tid] = loc_d2;
+    });
+    double best = 0.0;
+    for (double v2 : md2) if (v2 > best) best = v2;
+    if (out_max_disp) *out_max_disp = std::sqrt(best);
+    return 0;
+}
+
+int loup_host_verlet_half2(long long n, double* v, const double* f, const double* m,
+                           const unsigned char* fixed, double dt, double* out_ekin) {
+    if (n <= 0 || !v || !f || !m) return -1;
+    const double hdt = 0.5 * dt;
+    const int n_thr = (n >= 200000) ? std::min(16, host_pool().size()) : 1;
+    std::vector<double> pek((size_t)n_thr, 0.0);
+    host_pool().parallel_for(n_thr, [&](int tid) {
+        const int64_t a0 = (int64_t)n * tid / n_thr;
+        const int64_t a1 = (int64_t)n * (tid + 1) / n_thr;
+        double ek = 0.0;
+        for (int64_t i = a0; i < a1; ++i) {
+            const int64_t b = i * 3;
+            if (fixed && fixed[i]) continue;
+            const double mi = m[i];
+            const double fac = hdt / mi;
+            const double v0 = (v[b + 0] += fac * f[b + 0]);
+            const double v1 = (v[b + 1] += fac * f[b + 1]);
+            const double v2 = (v[b + 2] += fac * f[b + 2]);
+            if (out_ekin) ek += 0.5 * mi * (v0 * v0 + v1 * v1 + v2 * v2);
+        }
+        pek[(size_t)tid] = ek;
+    });
+    if (out_ekin) {
+        double tot = 0.0;
+        for (double e : pek) tot += e;
+        *out_ekin = tot;
+    }
+    return 0;
 }
 
 }  // extern "C"

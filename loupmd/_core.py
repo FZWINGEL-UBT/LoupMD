@@ -788,7 +788,7 @@ class LoupEngine:
         return (float(e.value) if energy else None), (np.array(v[:]) if virial else None)
 
     def evaluate_tiled(self, atomic_numbers, positions, cell, receivers: int, skin: float = 0.5,
-                       compute_stress: bool = True):
+                       compute_stress: bool = True, out_forces=None):
         """``loup_evaluate_tiled``: energy, forces and stress of a periodic system evaluated tile by tile (plan
         task S5-T03): at most ``receivers`` local atoms per tile, 0 for the cap of the memory plan. Returns
         ``(energy, forces, stress, tiles)``; stress is ``None`` without ``compute_stress`` (the sweeps then skip the
@@ -804,11 +804,85 @@ class LoupEngine:
         pos = _array(positions, (n, 3), "positions")
         cel = _array(cell, (3, 3), "cell")
         energy, tiles = ctypes.c_double(), ctypes.c_longlong()
-        forces = np.empty((n, 3), dtype=np.float64)
+        if (out_forces is not None and isinstance(out_forces, np.ndarray)
+                and out_forces.shape == (n, 3) and out_forces.dtype == np.float64
+                and out_forces.flags["C_CONTIGUOUS"]):
+            forces = out_forces
+        else:
+            forces = np.empty((n, 3), dtype=np.float64)
         stress = np.empty((3, 3), dtype=np.float64) if compute_stress else None
         self._check(call(self._h, n, z.ctypes.data_as(_c_int_p), _ptr(pos), _ptr(cel), int(receivers), float(skin),
                          ctypes.byref(energy), _ptr(forces), _ptr(stress), ctypes.byref(tiles)), name)
         return float(energy.value), forces, stress, int(tiles.value)
+
+    def has_host_integrator(self) -> bool:
+        return hasattr(self._lib, "loup_host_langevin_half1")
+
+    def host_langevin_half1(self, x, v, f, m, fixed, dt, c1, c2, c3_fac, c5_fac, fr, kbt2fr,
+                            fix_com, total_mass, seed, noise_step):
+        fn = self._lib.loup_host_langevin_half1
+        fn.argtypes = [ctypes.c_longlong, _c_double_p, _c_double_p, _c_double_p, _c_double_p,
+                       ctypes.POINTER(ctypes.c_ubyte), ctypes.c_double, ctypes.c_double, ctypes.c_double,
+                       ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_int,
+                       ctypes.c_double, ctypes.c_longlong, ctypes.c_longlong, _c_double_p, _c_double_p]
+        fn.restype = ctypes.c_int
+        fx_p = (np.ascontiguousarray(fixed, dtype=np.uint8).ctypes.data_as(ctypes.POINTER(ctypes.c_ubyte))
+                if fixed is not None else ctypes.POINTER(ctypes.c_ubyte)())
+        com_rv = np.zeros(3, dtype=np.float64)
+        max_disp = ctypes.c_double(0.0)
+        rc = fn(len(m), _ptr(x), _ptr(v), _ptr(f), _ptr(m), fx_p,
+                float(dt), float(c1), float(c2), float(c3_fac), float(c5_fac), float(fr), float(kbt2fr),
+                1 if fix_com else 0, float(total_mass), int(seed), int(noise_step),
+                _ptr(com_rv), ctypes.byref(max_disp))
+        if rc != 0:
+            raise BackendError("loup_host_langevin_half1 failed", call="loup_host_langevin_half1")
+        return com_rv, float(max_disp.value)
+
+    def host_langevin_half2(self, v, f, m, fixed, c1, c2, c3_fac, c5_fac, fr, kbt2fr,
+                            fix_com, total_mass, com_rv, seed, noise_step, need_ekin=True):
+        fn = self._lib.loup_host_langevin_half2
+        fn.argtypes = [ctypes.c_longlong, _c_double_p, _c_double_p, _c_double_p,
+                       ctypes.POINTER(ctypes.c_ubyte), ctypes.c_double, ctypes.c_double, ctypes.c_double,
+                       ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_double,
+                       _c_double_p, ctypes.c_longlong, ctypes.c_longlong, _c_double_p]
+        fn.restype = ctypes.c_int
+        fx_p = (np.ascontiguousarray(fixed, dtype=np.uint8).ctypes.data_as(ctypes.POINTER(ctypes.c_ubyte))
+                if fixed is not None else ctypes.POINTER(ctypes.c_ubyte)())
+        ekin = ctypes.c_double(0.0)
+        rc = fn(len(m), _ptr(v), _ptr(f), _ptr(m), fx_p,
+                float(c1), float(c2), float(c3_fac), float(c5_fac), float(fr), float(kbt2fr),
+                1 if fix_com else 0, float(total_mass), _ptr(com_rv), int(seed), int(noise_step),
+                ctypes.byref(ekin) if need_ekin else _c_double_p())
+        if rc != 0:
+            raise BackendError("loup_host_langevin_half2 failed", call="loup_host_langevin_half2")
+        return float(ekin.value)
+
+    def host_verlet_half1(self, x, v, f, m, fixed, dt):
+        fn = self._lib.loup_host_verlet_half1
+        fn.argtypes = [ctypes.c_longlong, _c_double_p, _c_double_p, _c_double_p, _c_double_p,
+                       ctypes.POINTER(ctypes.c_ubyte), ctypes.c_double, _c_double_p]
+        fn.restype = ctypes.c_int
+        fx_p = (np.ascontiguousarray(fixed, dtype=np.uint8).ctypes.data_as(ctypes.POINTER(ctypes.c_ubyte))
+                if fixed is not None else ctypes.POINTER(ctypes.c_ubyte)())
+        max_disp = ctypes.c_double(0.0)
+        rc = fn(len(m), _ptr(x), _ptr(v), _ptr(f), _ptr(m), fx_p, float(dt), ctypes.byref(max_disp))
+        if rc != 0:
+            raise BackendError("loup_host_verlet_half1 failed", call="loup_host_verlet_half1")
+        return float(max_disp.value)
+
+    def host_verlet_half2(self, v, f, m, fixed, dt, need_ekin=True):
+        fn = self._lib.loup_host_verlet_half2
+        fn.argtypes = [ctypes.c_longlong, _c_double_p, _c_double_p, _c_double_p,
+                       ctypes.POINTER(ctypes.c_ubyte), ctypes.c_double, _c_double_p]
+        fn.restype = ctypes.c_int
+        fx_p = (np.ascontiguousarray(fixed, dtype=np.uint8).ctypes.data_as(ctypes.POINTER(ctypes.c_ubyte))
+                if fixed is not None else ctypes.POINTER(ctypes.c_ubyte)())
+        ekin = ctypes.c_double(0.0)
+        rc = fn(len(m), _ptr(v), _ptr(f), _ptr(m), fx_p, float(dt),
+                ctypes.byref(ekin) if need_ekin else _c_double_p())
+        if rc != 0:
+            raise BackendError("loup_host_verlet_half2 failed", call="loup_host_verlet_half2")
+        return float(ekin.value)
 
     def born_charges(self, positions, cell, atomic_numbers=None, receivers: int | None = None, skin: float = 0.5,
                      atoms=None, frame: str = "given", asr: str = "none"):

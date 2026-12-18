@@ -60,9 +60,12 @@ private:
     int k_[3] = {0, 0, 0};
     double J_[9] = {}, kb_[9] = {}, vol_ = 0.0;
     double* bmod_[3] = {nullptr, nullptr, nullptr};
-    void* grid_ = nullptr;                               // double, or float with fp32_
-    void *F_ = nullptr, *G0_ = nullptr, *G1_ = nullptr;  // cufftDoubleComplex / hipfftDoubleComplex (cufftComplex / hipfftComplex with fp32_) half-spectra
+    void* grid_ = nullptr;                               // double, or float with fp32_ (up to 4 contiguous grids when batch_on_)
+    void *F_ = nullptr, *G0_ = nullptr, *G1_ = nullptr;  // half-spectra (up to 2/4/2 contiguous spectra when batch_on_)
     GpuFftHandle plan_f_ = kNullFftHandle, plan_b_ = kNullFftHandle;
+    GpuFftHandle plan_f2_ = kNullFftHandle, plan_b2_ = kNullFftHandle;
+    GpuFftHandle plan_f4_ = kNullFftHandle;
+    bool batch_on_ = false;
     bool plans_ = false;
     size_t bytes_ = 0;
 };

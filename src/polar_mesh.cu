@@ -332,7 +332,7 @@ __global__ LOUP_HIP_BOUNDS(128) void pm_kenergy_kernel(PmeP p, const double* b0,
 template <class C>
 __global__ LOUP_HIP_BOUNDS(128) void pm_kbwd_kernel(PmeP p, const double* b0, const double* b1, const double* b2,
                                const C* __restrict__ F, C* __restrict__ G0, const C* __restrict__ G1,
-                               double* __restrict__ virial) {
+                               double* __restrict__ virial, C* __restrict__ out = nullptr) {
     const long long t = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     const long long total = (long long)p.d.k[0] * p.d.k[1] * (p.d.k[2] / 2 + 1);
     double v[6] = {0, 0, 0, 0, 0, 0};
@@ -351,7 +351,7 @@ __global__ LOUP_HIP_BOUNDS(128) void pm_kbwd_kernel(PmeP p, const double* b0, co
                 radial_virial(w * K1 * (f.x * g1.x + f.y * g1.y), p.sd2 + p.sf2[1], k, k2, v);
             }
         }
-        G0[t] = cpx<C>(K0 * g0.x + K1 * g1.x, K0 * g0.y + K1 * g1.y);
+        (out ? out : G0)[t] = cpx<C>(K0 * g0.x + K1 * g1.x, K0 * g0.y + K1 * g1.y);
     }
     if (virial) flush6(v, virial);
 }
@@ -427,8 +427,11 @@ void PolarMesh::destroy() {
         const pme::CufftApi& api = pme::cufft_api();
         api.destroy(plan_f_);
         api.destroy(plan_b_);
-        plan_f_ = kNullFftHandle;
-        plan_b_ = kNullFftHandle;
+        if (plan_f2_ != kNullFftHandle) api.destroy(plan_f2_);
+        if (plan_b2_ != kNullFftHandle) api.destroy(plan_b2_);
+        if (plan_f4_ != kNullFftHandle) api.destroy(plan_f4_);
+        plan_f_ = plan_b_ = kNullFftHandle;
+        plan_f2_ = plan_b2_ = plan_f4_ = kNullFftHandle;
         plans_ = false;
     }
     for (void* q : {(void*)grid_, (void*)bmod_[0], (void*)bmod_[1], (void*)bmod_[2], F_, G0_, G1_})
@@ -458,25 +461,43 @@ void PolarMesh::set_cell(const double* cell, const double* inv, double vol, cons
     for (int a = 0; a < 3; ++a) k_[a] = k[a];
     const size_t pts = (size_t)k[0] * k[1] * k[2], half = (size_t)k[0] * k[1] * (k[2] / 2 + 1);
     const size_t rb = fp32_ ? sizeof(float) : sizeof(double);  // a real; a complex is two
-    CUDA_CHECK_THROW(device_malloc(&grid_, pts * rb));
-    void** spec[3] = {&F_, &G0_, &G1_};
-    for (void** s : spec) CUDA_CHECK_THROW(device_malloc(s, half * 2 * rb));
-    bytes_ = pts * rb + 3 * half * 2 * rb;
+    const pme::CufftApi& api = pme::cufft_api();
+    // Default ON: zero-copy cufftPlanMany/hipfftPlanMany batching cuts POLAR-1-S/M water_648 by -4.66%/-1.92%
+    // (FP64) and -1.33%/-0.63% (FP32) on RTX 4000 Ada (8/8 ABBA wins, murphy 2026-12-18). Override with =0.
+    const char* batch_env = std::getenv("LOUP_POLAR_MESH_BATCH");
+    batch_on_ = !(batch_env && batch_env[0] == '0') && api.plan_many != nullptr;
+    const size_t g_mult = batch_on_ ? 4 : 1;
+    CUDA_CHECK_THROW(device_malloc(&grid_, pts * g_mult * rb));
+    CUDA_CHECK_THROW(device_malloc(&F_, half * (batch_on_ ? 2 : 1) * 2 * rb));
+    CUDA_CHECK_THROW(device_malloc(&G0_, half * (batch_on_ ? 4 : 1) * 2 * rb));
+    CUDA_CHECK_THROW(device_malloc(&G1_, half * (batch_on_ ? 2 : 1) * 2 * rb));
+    bytes_ = pts * g_mult * rb + (batch_on_ ? 8 : 3) * half * 2 * rb;
     for (int a = 0; a < 3; ++a) {
         const std::vector<double> b = pme::pme_moduli(k[a], order_);
         CUDA_CHECK_THROW(device_malloc(&bmod_[a], b.size() * sizeof(double)));
         CUDA_CHECK_THROW(cudaMemcpy(bmod_[a], b.data(), b.size() * sizeof(double), cudaMemcpyHostToDevice));
         bytes_ += b.size() * sizeof(double);
     }
-    const pme::CufftApi& api = pme::cufft_api();
     cufftHandle pf = kNullFftHandle, pb = kNullFftHandle;
-    PCF(api.plan3d(&pf, k[0], k[1], k[2], fp32_ ? Prec<float>::kFwd : Prec<double>::kFwd));
-    if (api.plan3d(&pb, k[0], k[1], k[2], fp32_ ? Prec<float>::kInv : Prec<double>::kInv) != CUFFT_SUCCESS) {
+    const cufftType t_fwd = fp32_ ? Prec<float>::kFwd : Prec<double>::kFwd;
+    const cufftType t_inv = fp32_ ? Prec<float>::kInv : Prec<double>::kInv;
+    PCF(api.plan3d(&pf, k[0], k[1], k[2], t_fwd));
+    if (api.plan3d(&pb, k[0], k[1], k[2], t_inv) != CUFFT_SUCCESS) {
         api.destroy(pf);
         throw std::runtime_error("POLAR mesh: cuFFT could not plan the inverse transform");
     }
     plan_f_ = pf;
     plan_b_ = pb;
+    if (batch_on_) {
+        int n3[3] = {k[0], k[1], k[2]};
+        int r_embed[3] = {k[0], k[1], k[2]};
+        int c_embed[3] = {k[0], k[1], k[2] / 2 + 1};
+        const int idist_r = (int)pts, odist_c = (int)half;
+        PCF(api.plan_many(&plan_f2_, 3, n3, r_embed, 1, idist_r, c_embed, 1, odist_c, t_fwd, 2));
+        PCF(api.plan_many(&plan_b2_, 3, n3, c_embed, 1, odist_c, r_embed, 1, idist_r, t_inv, 2));
+        PCF(api.plan_many(&plan_f4_, 3, n3, r_embed, 1, idist_r, c_embed, 1, odist_c, t_fwd, 4));
+        bytes_ += 2 * 3 * pts * rb;
+    }
     plans_ = true;
     bytes_ += 2 * pts * rb;  // about what the two plans' work areas hold (as the D3 mesh counts them)
 }
@@ -528,26 +549,55 @@ void PolarMesh::features(cudaStream_t st, int N, const unsigned* fracu, const fl
         dispatch_order(order_, [&](auto PO) {
             constexpr int P = decltype(PO)::value;
             using O = Ops<P, R>;
-            for (int ch = 0; ch < 2; ++ch) {
-                O::spread(st, N, p, fracu, q, 8, 4 * ch, c_.d0, c_.d1, grid);
-                PCF(PR::fwd(api, plan_f_, grid, F));
-                pm_kfwd_kernel<C><<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F, G0);
-                PCF(PR::inv(api, plan_b_, G0, grid));
-                double* d0 = deriv ? deriv + (size_t)(2 * ch) * 9 * N : nullptr;  // [ch][s][9][N]
-                if (d0) {
-                    O::template gather<3>(st, N, p, fracu, grid, nullptr, 0, 0, c_.c0[0], c_.c1[0], f16, 16, ch * 8,
-                                          nullptr, nullptr, d0);
-                } else {
-                    O::template gather<0>(st, N, p, fracu, grid, nullptr, 0, 0, c_.c0[0], c_.c1[0], f16, 16, ch * 8,
-                                          nullptr, nullptr);
+            if (batch_on_) {
+                PCF(api.set_stream(plan_f2_, st));
+                PCF(api.set_stream(plan_b2_, st));
+                const size_t pts = (size_t)k_[0] * k_[1] * k_[2];
+                CUDA_CHECK_THROW(cudaMemsetAsync(grid, 0, 2 * pts * sizeof(R), st));
+                pm_spread_kernel<P, R><<<nblk(N), 128, 0, st>>>(N, p, fracu, q, 8, 0, c_.d0, c_.d1, grid);
+                pm_spread_kernel<P, R><<<nblk(N), 128, 0, st>>>(N, p, fracu, q, 8, 4, c_.d0, c_.d1, grid + pts);
+                PCF(PR::fwd(api, plan_f2_, grid, F));
+                auto* G1 = static_cast<C*>(G1_);
+                pm_kfwd_kernel<C><<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F, G1);
+                pm_kfwd_kernel<C><<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F + half, G1 + half);
+                PCF(PR::inv(api, plan_b2_, G1, grid));
+                PCF(PR::inv(api, plan_b2_, F, grid + 2 * pts));
+                for (int ch = 0; ch < 2; ++ch) {
+                    double* d0 = deriv ? deriv + (size_t)(2 * ch) * 9 * N : nullptr;
+                    if (d0) {
+                        O::template gather<3>(st, N, p, fracu, grid + (size_t)ch * pts, nullptr, 0, 0, c_.c0[0], c_.c1[0],
+                                              f16, 16, ch * 8, nullptr, nullptr, d0);
+                        O::template gather<3>(st, N, p, fracu, grid + (size_t)(2 + ch) * pts, nullptr, 0, 0, c_.c0[1], c_.c1[1],
+                                              f16, 16, ch * 8 + 4, nullptr, nullptr, d0 + (size_t)9 * N);
+                    } else {
+                        O::template gather<0>(st, N, p, fracu, grid + (size_t)ch * pts, nullptr, 0, 0, c_.c0[0], c_.c1[0],
+                                              f16, 16, ch * 8, nullptr, nullptr);
+                        O::template gather<0>(st, N, p, fracu, grid + (size_t)(2 + ch) * pts, nullptr, 0, 0, c_.c0[1], c_.c1[1],
+                                              f16, 16, ch * 8 + 4, nullptr, nullptr);
+                    }
                 }
-                PCF(PR::inv(api, plan_b_, F, grid));
-                if (d0) {
-                    O::template gather<3>(st, N, p, fracu, grid, nullptr, 0, 0, c_.c0[1], c_.c1[1], f16, 16,
-                                          ch * 8 + 4, nullptr, nullptr, d0 + (size_t)9 * N);
-                } else {
-                    O::template gather<0>(st, N, p, fracu, grid, nullptr, 0, 0, c_.c0[1], c_.c1[1], f16, 16,
-                                          ch * 8 + 4, nullptr, nullptr);
+            } else {
+                for (int ch = 0; ch < 2; ++ch) {
+                    O::spread(st, N, p, fracu, q, 8, 4 * ch, c_.d0, c_.d1, grid);
+                    PCF(PR::fwd(api, plan_f_, grid, F));
+                    pm_kfwd_kernel<C><<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F, G0);
+                    PCF(PR::inv(api, plan_b_, G0, grid));
+                    double* d0 = deriv ? deriv + (size_t)(2 * ch) * 9 * N : nullptr;  // [ch][s][9][N]
+                    if (d0) {
+                        O::template gather<3>(st, N, p, fracu, grid, nullptr, 0, 0, c_.c0[0], c_.c1[0], f16, 16, ch * 8,
+                                              nullptr, nullptr, d0);
+                    } else {
+                        O::template gather<0>(st, N, p, fracu, grid, nullptr, 0, 0, c_.c0[0], c_.c1[0], f16, 16, ch * 8,
+                                              nullptr, nullptr);
+                    }
+                    PCF(PR::inv(api, plan_b_, F, grid));
+                    if (d0) {
+                        O::template gather<3>(st, N, p, fracu, grid, nullptr, 0, 0, c_.c0[1], c_.c1[1], f16, 16,
+                                              ch * 8 + 4, nullptr, nullptr, d0 + (size_t)9 * N);
+                    } else {
+                        O::template gather<0>(st, N, p, fracu, grid, nullptr, 0, 0, c_.c0[1], c_.c1[1], f16, 16,
+                                              ch * 8 + 4, nullptr, nullptr);
+                    }
                 }
             }
         });
@@ -597,22 +647,52 @@ void PolarMesh::features_bwd(cudaStream_t st, int N, const unsigned* fracu, cons
         dispatch_order(order_, [&](auto PO) {
             constexpr int P = decltype(PO)::value;
             using O = Ops<P, R>;
-            for (int ch = 0; ch < 2; ++ch) {
-                // the charges' spectrum only for the radial virial: the fields' receiver term below needs none
+            if (batch_on_) {
+                PCF(api.set_stream(plan_f2_, st));
+                PCF(api.set_stream(plan_b2_, st));
+                PCF(api.set_stream(plan_f4_, st));
+                const size_t pts = (size_t)k_[0] * k_[1] * k_[2];
                 if (virial) {
-                    O::spread(st, N, p, fracu, q, 8, 4 * ch, c_.d0, c_.d1, grid);
-                    PCF(PR::fwd(api, plan_f_, grid, F));
+                    CUDA_CHECK_THROW(cudaMemsetAsync(grid, 0, 2 * pts * sizeof(R), st));
+                    pm_spread_kernel<P, R><<<nblk(N), 128, 0, st>>>(N, p, fracu, q, 8, 0, c_.d0, c_.d1, grid);
+                    pm_spread_kernel<P, R><<<nblk(N), 128, 0, st>>>(N, p, fracu, q, 8, 4, c_.d0, c_.d1, grid + pts);
+                    PCF(PR::fwd(api, plan_f2_, grid, F));
                 }
-                O::spread(st, N, p, fracu, g16, 16, ch * 8, c_.c0[0], c_.c1[0], grid);
-                PCF(PR::fwd(api, plan_f_, grid, G0));
-                O::spread(st, N, p, fracu, g16, 16, ch * 8 + 4, c_.c0[1], c_.c1[1], grid);
-                PCF(PR::fwd(api, plan_f_, grid, G1));
-                pm_kbwd_kernel<C><<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F, G0, G1, virial);
-                PCF(PR::inv(api, plan_b_, G0, grid));
-                O::template gather<1>(st, N, p, fracu, grid, q, 8, 4 * ch, c_.d0, c_.d1, dq, 8, 4 * ch, forces,
-                                      virial);
-                pm_recv_kernel<<<nblk(N), 128, 0, st>>>(N, p, deriv + (size_t)(2 * ch) * 9 * N, g16, ch * 8,
-                                                        c_.c0[0], c_.c1[0], c_.c0[1], c_.c1[1], forces, virial);
+                CUDA_CHECK_THROW(cudaMemsetAsync(grid, 0, 4 * pts * sizeof(R), st));
+                for (int ch = 0; ch < 2; ++ch) {
+                    pm_spread_kernel<P, R><<<nblk(N), 128, 0, st>>>(N, p, fracu, g16, 16, ch * 8, c_.c0[0], c_.c1[0],
+                                                                    grid + (size_t)(2 * ch) * pts);
+                    pm_spread_kernel<P, R><<<nblk(N), 128, 0, st>>>(N, p, fracu, g16, 16, ch * 8 + 4, c_.c0[1], c_.c1[1],
+                                                                    grid + (size_t)(2 * ch + 1) * pts);
+                }
+                PCF(PR::fwd(api, plan_f4_, grid, G0));
+                pm_kbwd_kernel<C><<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F, G0, G0 + half, virial, G1);
+                pm_kbwd_kernel<C><<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F + half, G0 + 2 * half, G0 + 3 * half, virial, G1 + half);
+                PCF(PR::inv(api, plan_b2_, G1, grid));
+                for (int ch = 0; ch < 2; ++ch) {
+                    O::template gather<1>(st, N, p, fracu, grid + (size_t)ch * pts, q, 8, 4 * ch, c_.d0, c_.d1,
+                                          dq, 8, 4 * ch, forces, virial);
+                    pm_recv_kernel<<<nblk(N), 128, 0, st>>>(N, p, deriv + (size_t)(2 * ch) * 9 * N, g16, ch * 8,
+                                                            c_.c0[0], c_.c1[0], c_.c0[1], c_.c1[1], forces, virial);
+                }
+            } else {
+                for (int ch = 0; ch < 2; ++ch) {
+                    // the charges' spectrum only for the radial virial: the fields' receiver term below needs none
+                    if (virial) {
+                        O::spread(st, N, p, fracu, q, 8, 4 * ch, c_.d0, c_.d1, grid);
+                        PCF(PR::fwd(api, plan_f_, grid, F));
+                    }
+                    O::spread(st, N, p, fracu, g16, 16, ch * 8, c_.c0[0], c_.c1[0], grid);
+                    PCF(PR::fwd(api, plan_f_, grid, G0));
+                    O::spread(st, N, p, fracu, g16, 16, ch * 8 + 4, c_.c0[1], c_.c1[1], grid);
+                    PCF(PR::fwd(api, plan_f_, grid, G1));
+                    pm_kbwd_kernel<C><<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F, G0, G1, virial);
+                    PCF(PR::inv(api, plan_b_, G0, grid));
+                    O::template gather<1>(st, N, p, fracu, grid, q, 8, 4 * ch, c_.d0, c_.d1, dq, 8, 4 * ch, forces,
+                                          virial);
+                    pm_recv_kernel<<<nblk(N), 128, 0, st>>>(N, p, deriv + (size_t)(2 * ch) * 9 * N, g16, ch * 8,
+                                                            c_.c0[0], c_.c1[0], c_.c0[1], c_.c1[1], forces, virial);
+                }
             }
         });
     });

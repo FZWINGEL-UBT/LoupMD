@@ -1608,13 +1608,11 @@ bool hgemm2_tiles_try_f32a(int M, int N, int K, const float* A, float sA, const 
         return launch_hp_64x64(M, N, K, A, sA, b, oscale, C, beta, ga, deg_arg, stream);
     }
     if (cc == 89) {
-        // Ada / L4 sm_89 (58 SMs): 64x128_256S on huge M (OMAT 20k), 64x64_128C on small-mid MH-1 / non-128-N, 64x128_128C on OMAT/35k
+        // Ada / L4 sm_89: 64x128_256S on huge M; 64x128_128C where eligible, else stock
+        // (64x64 regresses MH-1 5k by +1.71% mirrored ABBA on leto & +1.72% on murphy, 2026-12-18).
         if (M >= 40000 && N % 128 == 0 && launch_hp_64x128_256s(M, N, K, A, sA, b, oscale, C, beta, ga, deg_arg, stream))
             return true;
-        if (N % 128 != 0 || M < 5000 || (M <= 25000 && (N >= 256 || K >= 512)) || K % 32 != 0)
-            return launch_hp_64x64(M, N, K, A, sA, b, oscale, C, beta, ga, deg_arg, stream);
-        if (launch_hp_64x128_128c(M, N, K, A, sA, b, oscale, C, beta, deg_arg, stream)) return true;
-        return launch_hp_64x64(M, N, K, A, sA, b, oscale, C, beta, ga, deg_arg, stream);
+        return launch_hp_64x128_128c(M, N, K, A, sA, b, oscale, C, beta, deg_arg, stream);
     }
     if (cc == 80 || cc == 90) {
         // A100 sm_80 / H100 sm_90:

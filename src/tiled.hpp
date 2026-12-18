@@ -47,7 +47,8 @@ inline bool wavefront_eligible(const TilePlan& plan, bool forced = false) {
 //
 // Throws std::runtime_error with the reason when nothing can be planned.
 TilePlan plan_tiles(const double* positions, int64_t n, const double* cell, int receivers, int64_t edges,
-                    const int32_t* degree, double reach, const int* shape, double boundary_skin = 0.0);
+                    const int32_t* degree, double reach, const int* shape, double boundary_skin = 0.0,
+                    double wave_thin = 0.0);
 
 // What the wavefront schedule needs of a plan with ghost candidates: needs[needs_ptr[t] .. needs_ptr[t + 1]) the
 // tiles that own a local or candidate of tile t, ascending (t among them); ready[u] the last tile that has one of

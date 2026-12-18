@@ -12,7 +12,7 @@ typedef struct LoupHandle LoupHandle;
 // caller built against another value must not use the library (loupmd/_core.py refuses it).
 #define LOUP_ABI_VERSION 1
 // The release this source belongs to (the same string as loupmd.__version__).
-#define LOUP_VERSION "0.0.13"
+#define LOUP_VERSION "0.0.14"
 
 int loup_abi_version(void);     // LOUP_ABI_VERSION of the loaded library
 const char* loup_version(void); // LOUP_VERSION "+" 16 hex digits: a hash of the library file (the one in the
@@ -764,6 +764,20 @@ int loup_compute_device(LoupHandle* h, const LoupDeviceIO* io, const double* cel
 //                   and are refused above it, as when the card is full (tests/gpu/test_engine.py). Without it, a
 //                   request of 4 MiB or more beyond the card's free memory (NVML's figure) fails with "out of
 //                   memory", also under WSL 2, where the driver would page it out to system memory instead.
+
+// Multithreaded host-side integrators for very large host-resident MD systems (>= 2M atoms).
+int loup_host_langevin_half1(long long n, double* x, double* v, const double* f, const double* m,
+                             const unsigned char* fixed, double dt, double c1, double c2, double c3_fac,
+                             double c5_fac, double fr, double kbt2fr, int fix_com, double total_mass,
+                             long long seed, long long noise_step, double* out_com_rv, double* out_max_disp);
+int loup_host_langevin_half2(long long n, double* v, const double* f, const double* m,
+                             const unsigned char* fixed, double c1, double c2, double c3_fac,
+                             double c5_fac, double fr, double kbt2fr, int fix_com, double total_mass,
+                             const double* com_rv, long long seed, long long noise_step, double* out_ekin);
+int loup_host_verlet_half1(long long n, double* x, double* v, const double* f, const double* m,
+                           const unsigned char* fixed, double dt, double* out_max_disp);
+int loup_host_verlet_half2(long long n, double* v, const double* f, const double* m,
+                           const unsigned char* fixed, double dt, double* out_ekin);
 
 #ifdef __cplusplus
 }
