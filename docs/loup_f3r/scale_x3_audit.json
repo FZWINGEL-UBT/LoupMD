@@ -1,0 +1,80 @@
+{
+  "G_omat_elements": 83,
+  "G_omat_formulas": 1203158,
+  "G_omat_ordered_copresence": 6277,
+  "G_omat_parents": 1698543,
+  "G_sha256": "f2cf0d1194cf9d3374ade023fe4165eacf3827223748984fc6191577c7490bf6",
+  "active_repeat_parents": 908527,
+  "added": 980839,
+  "boundary_sha256": "670bdbbcdec803feb0224dcb5407b76598813792a90c9aed0598e6ea41b82456",
+  "dynamic_audit_sha256": "fbbf8a2958bc1b6f972daa955ff5d8c503cb6a75abbef86e146fe269478767b1",
+  "dynamic_release_sha256": "a5d608eead0ff1c10373c15b688551283455a0bcde1a43fede22fd1e7aa61912",
+  "end_exclusive": 2455399,
+  "inserted": {
+    "above64": 9936,
+    "atoms": 1929439,
+    "downweighted": 31,
+    "frames": 83971,
+    "high_sites": 12316,
+    "low_sites": 669020
+  },
+  "lost_formulas": 0,
+  "lost_parents": 0,
+  "manifest_sha256": "5616580e35f42fc32c7b96458a58e2412764d632c0dc18a18b5970cd4e68d0af",
+  "matpes": {
+    "bytes": 332175986,
+    "frames": 315276,
+    "path": "/mnt/homes/zwingel/loup-f3r-curated-v1/G/matpes.xyz",
+    "sha256": "000f5bd30eb5454905b49857f3c0f1196c6b6976c576952f7f60d49cb6900e95",
+    "weight_f32le_sha256": "a51104a9e145b3e807af8961266c020c648d62bbb5fb0ae219a571c8750a43af"
+  },
+  "new_formulas": 50696,
+  "new_formulas_sha256": "2f816bb439766ede092fb99e0d36795573218655e83dfbf2a219694c3519ce8f",
+  "new_long120_formulas": 0,
+  "new_ordered_copresence": 0,
+  "new_parents": 51374,
+  "omat24_G": {
+    "frames": 1703885,
+    "uid_lines_sha256": "06e0b2f823aa6ab1331acfe23b5695e8c57d9aa9341d9b78b95cf2c8b9fd6468",
+    "weight_f32le_sha256": "d18a40d9ffe8985bc7ffc65e76a54e2d95d202978f53efc7ddd46e5b2ed75cee"
+  },
+  "omat24_M3": {
+    "frames": 2684724,
+    "uid_lines_sha256": "a1dfe70b67a1d1e340b5cd7b1c4a8126a769baa73979cc202f2205f5deda2e6f",
+    "weight_f32le_sha256": "d9633d3fcc632fe0cfb4e5bafd5d9f854a82cba70a4f76b19787194baedd5696"
+  },
+  "omat24_X3": {
+    "frames": 2684724,
+    "uid_lines_sha256": "0b54a67b53377f31cf7a536fdea8f6ab9ead4a8196e0954b1f514123fd660c9f",
+    "weight_f32le_sha256": "7e2c6025d8a1d16e4f4c74bf844bd25d5924dc75549f5a51b36f11a8fa4dbce2"
+  },
+  "overlay_sha256": "3e9a5a7623232b9b1a74cba08dad20c09adda86becde883cfc3d6ecfea83cae6",
+  "primary_audit_sha256": "e776976469976af3a42fbfeae012f2a54732255ec933a6aa4f91871747c2582a",
+  "primary_manifest_sha256": "cf9e3c0c78883fbf68079a4d7107e57500901b1b7148a6bb4cc48c2d79e3c7a4",
+  "removed": {
+    "above64": 0,
+    "atoms": 1156974,
+    "downweighted": 1220,
+    "frames": 83971,
+    "high_sites": 252246,
+    "low_sites": 79700
+  },
+  "retained_additions": {
+    "above64": 0,
+    "atoms": 12351141,
+    "downweighted": 13180,
+    "frames": 896868,
+    "high_sites": 2691744,
+    "low_sites": 852894
+  },
+  "scope": "X3: matched frame count and G order, not matched site mass or chemistry.",
+  "script_sha256": "5b58ed1edd4415f78d99e9a8b3684b824f1b13bb7908791fa1e6f6a6e39a9d7d",
+  "start": 2371428,
+  "substituted": 83971,
+  "totals": {
+    "atoms": 40803508,
+    "frames": 3000000,
+    "high_sites": 7750815,
+    "low_sites": 4898730
+  }
+}

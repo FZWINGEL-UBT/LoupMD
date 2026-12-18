@@ -59,3 +59,19 @@ g++ -std=c++17 -O3 -ffp-contract=off -fPIC -shared "$D/scale_dynamic.cpp" -lcryp
 "$P" -B "$D/scale_dynamic.test.py"
 "$P" -B "$D/scale_dynamic_audit.py" "$DYNAMIC_RELEASE_SHA" "$PRIMARY_PROOF_SHA"
 ```
+
+## X3: exactly which positions changed?
+
+The separate [X3 proof](scale_x3_audit.json) composes the two signed inputs. In zero-based OMat24 order it replaces only `[2,371,428, 2,455,399)`: the final 83,971 hashed-parent positions of M3's `add3.xyz`, not the final positions of OMat24. It retains all 896,868 earlier static additions, then inserts the entire approved dynamic tranche in signed order. Ordinary and protected G blocks, the MatPES head and all retained weights are byte-identical. The receipt gives ordered OMat24 UID commitments (one UID plus LF per record) and little-endian float32 weight commitments for native readback.
+
+| At 3,000,000 frames | M3 | X3 | Change |
+|---|---:|---:|---:|
+| Sites | 40,031,043 | 40,803,508 | +772,465 |
+| Sites below 0.5 eV/Å | 4,309,410 | 4,898,730 | +589,320 |
+| Sites at least 5 eV/Å | 7,990,745 | 7,750,815 | −239,930 |
+
+Compared with G and M3, X3 adds 51,374 parents and 50,696 reduced formulas, losing none. The denominator for pair coverage is **the 83 elements present in G's OMat24 head**, not all elements in the periodic table, a union with MatPES or just the incoming tranche. The proof records `G_omat_elements=83`, `G_omat_ordered_copresence=6277` and `new_ordered_copresence=0`. Both M3 and X3 therefore cover 6,277 of 83² = 6,889 possible ordered combinations. This is the union of each formula's element set crossed with itself, including diagonal combinations. **Zero gain in co-presence does not imply zero gain in local environments:** no distances, coordination, multiplicity or temperature enter this count.
+
+No X3 addition shares a formula with the 3,584 long120 panel identities. This says nothing about overlap inherited through G. The private `new_formulas.txt` lists only newly represented TRAIN formulas, not panel IDs.
+
+This compares equal frame counts, not equal sites, force populations, chemistry, or processing time. It does not isolate a causal dynamics effect or establish novelty beyond the stated comparison. To repeat the X3 check against a fresh destination use `"$P" -B "$D/scale_x3.test.py"` then `"$P" -B "$D/scale_x3_audit.py" "$X3_MANIFEST_SHA"` after both parent proofs. None of these checks changes either primary arm.
