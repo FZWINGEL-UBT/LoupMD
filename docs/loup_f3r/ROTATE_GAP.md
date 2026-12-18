@@ -27,6 +27,33 @@ The separate **TRAIN-only** panel compares each configuration with itself. Rotat
 
 The 12 terminal fits matched all 288 signed draw and parent hashes. Against the signed long120 predictions on the same 27,721 matched DEV sites per fit, maximum absolute component difference was 1.15 × 10⁻⁵ eV/Å or less. All raw component sums were independently cross-checked with decimal-point parsing. The probes did not enter the primary decision.
 
+## H72 exposure check: V44 only
+
+[H72 paired estimates](rotate_gap.score72.json) · [Prediction hashes](rotate_gap.predictions72.json) · [Parity checks](rotate_gap.errors72.json)
+
+**Equal visits do not give equal errors.** On each sampled +2 parent, BT72 presents each of its three configurations as often as BF24 presents the original one. Yet BT72 lowers error on that same original row by **4.12 [2.29, 6.05] meV/Å** relative to BF24. On the two additions, which BF24 never presents, the reduction is 7.51 [6.04, 9.09]. The latter is not an exposure-matched comparison. BT72 also has three times as many updates, a different learning-rate history and more companion examples. Visits alone do not explain the error, and this result cannot separate those mechanisms.
+
+On the unchanged matched probe, BF72 reaches DEV / TRAIN 198.87 / 200.39, BT72 198.44 / 199.37. Both improve on E24. The smaller DEV difference between samplers at H72 is unresolved.
+
+| Contrast | ΔDEV | ΔTRAIN | Δgap |
+|---|---:|---:|---:|
+| BF72−BF24 | −4.57 [−5.50, −3.65] | −4.99 [−5.79, −4.20] | +0.41 [−0.83, +1.64] |
+| BT72−BT24 | −4.18 [−5.13, −3.17] | −5.42 [−6.28, −4.57] | +1.25 [−0.04, +2.54] |
+| BT72−BF72 | −0.42 [−1.10, +0.26] | −1.02 [−1.73, −0.31] | +0.59 [−0.37, +1.57] |
+
+At the **same H72 budget** the supplementary TRAIN tradeoff persists in every stratum. Rotation fits the added configurations better but the old rows less closely.
+
+| Additions | Row | BF72 | BT72 | BT72−BF72 |
+|---|---|---:|---:|---:|
+| +1 | Old | 435.70 | 446.39 | +10.69 [+7.24, +14.54] |
+| +1 | Added | 420.00 | 402.02 | −17.98 [−24.53, −12.44] |
+| +2 | Old | 200.76 | 202.90 | +2.13 [+0.77, +3.53] |
+| +2 | Added | 207.78 | 204.02 | −3.76 [−5.51, −2.23] |
+| +3 | Old | 214.18 | 219.38 | +5.20 [+0.98, +10.40] |
+| +3 | Added | 199.55 | 197.56 | −1.99 [−3.26, −0.81] |
+
+The six H72 terminals matched 432 draw and parent hashes, the same native build and the same frozen inputs. Maximum absolute component difference from signed long120 predictions was below 1.15 × 10⁻⁵ eV/Å; independent raw sums confirmed all H72 point estimates.
+
 ## Fixed diagnostic before prediction
 
 These probes **cannot choose a backbone, a schedule, data, or any checkpoint**. They are separate from the primary experiment. Both E24 modes load identical M5 bytes. F (`base`) cycles through the G configurations of an ordinary anchor parent; T (`rotate`) cycles through its eligible G and added configurations. Both retain the five-row G exception. Protected-tail exposures are separate. A parent represented only in the protected G tail is not an ordinary anchor, even when M5 contains additional ordinary configurations for it. No data admission or change to a fit.

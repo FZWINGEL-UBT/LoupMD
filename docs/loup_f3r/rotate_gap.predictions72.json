@@ -1,0 +1,21 @@
+{
+  "dose": "62aa9f49b09064641cd23bb5986ad4e0d25f2e537aa13f6be6b5e3012c7bf876",
+  "driver": "ecacd2eda14a8f618b8348d66736c79f0cda9f4be9ff054ae887d5e107b5645b",
+  "files": {
+    "BF-42.families.csv": "947acffd282f4d7f0cc48d4902dd768354f01e8d89d6fc3bc36d6ba920fef66a",
+    "BF-42.matched.csv": "0ce86c09f71fd7034b1d40e2df926d4c941e89490c159f6b63488faf4a6eea77",
+    "BF-43.families.csv": "57cfc1366bc58f3bd7a7fad02175b17cdee4e3d71d3278b65fc08efa31c55335",
+    "BF-43.matched.csv": "59d320f3d1bbebd49c14609d13851d881108bd2ecec8fb0b26b4bf972287d87d",
+    "BF-44.families.csv": "4dbe8d0cd8227a8977718728f801ea407f1104b0e57457eceb70542ef35a73f7",
+    "BF-44.matched.csv": "cd77a7c4e3d59e98df63e71d49d5542745c703b3581946d130df25000dfa6414",
+    "BT-42.families.csv": "64af3e49e59f2774ec593608846af0660cb3173712dd331b5767d0f2119b1c25",
+    "BT-42.matched.csv": "f3e34b74a7f9ce10548207e6ce4c9b82fd2b6b13a09f4ae3746bd22dd165175a",
+    "BT-43.families.csv": "2c6e4d725d5d286e60380db8df42841bedce5a2037732f4425d0cf7cbefea814",
+    "BT-43.matched.csv": "35e583603197e642e1ff25365714b7d8b83fcdd6af91ced3b432b65c32acb3b7",
+    "BT-44.families.csv": "2b84dc2e7422f99ca800414de290c25f751e80258a8411559cbaf3860117319b",
+    "BT-44.matched.csv": "3e1bff0365da5c8efec1dbdb823275e160a25ac22a3092cd753b2a15c6c2af4a"
+  },
+  "host": "leto",
+  "script": "390221f236a9bc7c9b99b4f00cd32e1ca55afd185575606c14be61fff254bd39",
+  "training": "d8ccabe99587733bafa4ed5e77a774c88839d50b279fb3845209499d2b90753b"
+}

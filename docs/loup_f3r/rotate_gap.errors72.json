@@ -1,0 +1,60 @@
+{
+  "arms": [
+    "BF",
+    "BT"
+  ],
+  "checks": {
+    "BF-42": {
+      "general": 199.16212158309034,
+      "inference": "65910b8dac3b233880e6432b30101a08f07433a19c6bfc66041503476dde198a",
+      "max_abs_eVA": 1.1444091796875e-05,
+      "rms_eVA": 4.534096735656401e-07
+    },
+    "BF-43": {
+      "general": 199.35976218723258,
+      "inference": "544ad3eda637534ce2c134f6a36acb7c90896964270b5f72b31873dbf5370b7d",
+      "max_abs_eVA": 9.5367431640625e-06,
+      "rms_eVA": 4.704210633467574e-07
+    },
+    "BF-44": {
+      "general": 197.7184805210979,
+      "inference": "a13178e89b8a26f2672dd8c1f160fbfd04395b5535f3c91d3b374b7618211055",
+      "max_abs_eVA": 8.58306884765625e-06,
+      "rms_eVA": 4.2571826200448935e-07
+    },
+    "BT-42": {
+      "general": 198.50455787276317,
+      "inference": "662bb99798a95fcb76bf0efc4f39f0b1286a8275d47ca1fb3e1631e0204434f9",
+      "max_abs_eVA": 7.62939453125e-06,
+      "rms_eVA": 4.4978238228390946e-07
+    },
+    "BT-43": {
+      "general": 198.24514267495067,
+      "inference": "4ff1ac1de25b470292e02a3380c19b71f73f974d6548141614e4ee9599e90a40",
+      "max_abs_eVA": 9.5367431640625e-06,
+      "rms_eVA": 4.746233459342669e-07
+    },
+    "BT-44": {
+      "general": 198.22582239356632,
+      "inference": "0dade230b2a95195d1a0bf3c5aa77ef0b7bfb6834c6b3a431f1a12e5a428367f",
+      "max_abs_eVA": 9.5367431640625e-06,
+      "rms_eVA": 4.171190552700039e-07
+    }
+  },
+  "development": "58d7e33ec53bff34340388563e600bebafa57e27f56810eea60c167030df7f24",
+  "diagnostic": null,
+  "dose": "62aa9f49b09064641cd23bb5986ad4e0d25f2e537aa13f6be6b5e3012c7bf876",
+  "driver": "ecacd2eda14a8f618b8348d66736c79f0cda9f4be9ff054ae887d5e107b5645b",
+  "e24": "6166d369a4e7256813ad55fedab4982688f4d82dd81e3adc709b09f52d455460",
+  "families": "338a8e9f86fd7a9e0bd05e787eed199bec98515ab8ba5e5279ca087fa871738c",
+  "pool": "d000cf66a4b3f675879a90829f65b85b26cd5c3bb4126c894e942861ec666b39",
+  "predictions": "5473fc52f6ab76ff60d9bdfc4fdc6d59b14ac5bcb050887c4c14782059384f49",
+  "script": "390221f236a9bc7c9b99b4f00cd32e1ca55afd185575606c14be61fff254bd39",
+  "seeds": [
+    42,
+    43,
+    44
+  ],
+  "sse": "66bb043f654f2f23e17d7ccc428198658abb4edcf169d872dedab810e4553159",
+  "training": "d8ccabe99587733bafa4ed5e77a774c88839d50b279fb3845209499d2b90753b"
+}
