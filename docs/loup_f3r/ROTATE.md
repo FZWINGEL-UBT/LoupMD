@@ -42,6 +42,30 @@ T replaces G presentations with sibling configurations. Although total atoms mat
 
 The T arms present about 0.64–0.67% fewer rare sites. Changes in held-out error cannot be attributed to diversity alone. The architecture comparison **within** a mode keeps those presentations identical.
 
+## H72 exposure diagnostic — 18 December 2026
+
+[Signed report](rotate_e72.json) `d8ccabe99587733bafa4ed5e77a774c88839d50b279fb3845209499d2b90753b` · [432 epoch rows](rotate_e72.csv) · [commands and prior](rotate_e72_prepared.json) · [input order](rotate_e72_frozen.json). The original [E24 DEV decision](DATA.md) yielded no numeric winner. The predeclared default B was used, not selected as a qualified model. No R fit was added at H72.
+
+All six uninterrupted fits started from their corresponding E24 **epoch-zero** checkpoint values. They used the same `fee3e1710f` builds, hosts, GPU identities and per-seed F/T schedules, with 72 epochs of annealing instead of 24. Across six fits: **1,769,472 updates, 452,984,832 presentations**. The guarded stations completed on leto at 15:17:54, leeloo at 15:22:09 and trillian at 15:28:44 CET. All exited successfully; the full audit signed at 15:29:35.
+
+Every one of the 144 E1–24 rows matched the E24 counterpart on data order and work. Every E25–72 row matched the corresponding E1–24 parent, mandatory-slot and low order. After the first cycle, the frame order differed from its E1–24 counterpart in **144/144** BT epochs and **38/144** BF epochs. Even F advances the one five-row G family's cursor. Neither arm restarts the configuration cursor. The signed hashes and work counters therefore realize the [triplet result below](#why-exposure-matches-only-the-triplets), not equal per-configuration exposure for every family.
+
+| Seed | BF train / wall (s) | BT train / wall (s) | Native budget (s) | BF attained epoch / s | BT attained epoch / s |
+|---|---:|---:|---:|---:|---:|
+| 42 | 1812.794 / 1877.764 | 1812.663 / 1879.416 | 1812.663344 | 71 / 1787.580 | 72 / 1812.663 |
+| 43 | 1476.092 / 1542.568 | 1476.414 / 1542.619 | 1476.092261 | 72 / 1476.092 | 71 / 1455.909 |
+| 44 | 1455.503 / 1525.899 | 1456.588 / 1521.703 | 1455.502641 | 72 / 1455.503 | 71 / 1436.355 |
+
+The slower terminal fit exceeded its seed's common budget by just **0.131, 0.322 and 1.086 s**, respectively. Rounding down by one full epoch removes 4,096 updates; it is not evidence of a meaningful training-speed difference. The primary horizon contrast uses both complete cycles. Compare BT − BF at 72 and 24, then their difference. Do not mix intermediate E24 checkpoints from the longer schedule with the completed short fits.
+
+| Seed | Atoms per fit | T sibling presentations | Δ low sites | Δ high sites | Δ rare sites | Δ edges per list |
+|---|---:|---:|---:|---:|---:|---:|
+| 42 | 912,030,372 | 18,120,798 | +625 | −242,842 | −118,563 | −1,931,782 |
+| 43 | 912,009,213 | 18,120,440 | +3,604 | −244,991 | −119,276 | −2,075,726 |
+| 44 | 912,042,078 | 18,120,516 | +2,312 | −241,999 | −119,817 | −2,007,110 |
+
+Here Δ is BT minus BF over 72 epochs and siblings are the admitted M5 additions. Despite exact atom counts, exposure to force and contact regimes differs. Training completion and the internal validation curves are not a DEV, physics or further-scaling decision.
+
 ## Fixed experiments
 
 **E24** is a fresh 2×2 factorial. R is V42 and B is V44 with the additional ACE backbone. F cycles the ordinary G examples; T rotates through the eligible ordinary examples of the same parents. Compare **BT − RT** at the full update budget first. BF − RF, RT − RF, BT − BF and the architecture-by-rotation interaction are controls. Each fit uses 24 uninterrupted epochs = 98,304 optimizer updates = 25,165,824 frame presentations. Do not select a best epoch. Score the final EMA and, separately, the most recent saved epoch of each arm no later than its seed's **shortest terminal native train time across all four**.
