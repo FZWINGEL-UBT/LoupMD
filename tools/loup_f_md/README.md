@@ -65,6 +65,29 @@ This does not predict where a trajectory integrated in FP64 would go.
 No energy correction, qualification credit or timing from this tool.
 Exit 2 still means the regular 10 ps peak check failed.
 
+LOUPFV45 prints `[S1] ACE high=1`, `[S1] ACE backbone=1` and
+`[S1] Site joint=1`. Its [additional density products](../loup_f_gate1/README.md#octupole-and-hexadecapole-orientations-experimental-loupfv45)
+use 64 more FP32 values (256 bytes) per atom than V44, with no added
+edge work or graph inputs. Forward and adjoint respect each center's
+degree limit even if the reverse edge has a higher-order environment.
+The same `check` and trajectory flags apply. For mixed-degree testing
+the signed G vocabulary has Sr/Ti/O at degrees 2/4/3; Si/O are both 3.
+A material containing no degree-four centers cannot test `HHH`.
+
+V45 sm86 execution control: signed G-42 after 32 start32 updates
+(`ac24032d5a1c`), STO-40 and Si12O4 nominal and at 0.8 Å. Maximum
+FP32 vs FP64 force RMSE `3.433e-7` eV/Å, stress difference `1.715e-8`
+eV/Å³; energy differences gave maxima `5.246e-7` eV/Å for the probed
+force and `1.716e-8` eV/Å³ over the six strains. Both O(3) signs
+passed. The production sm89 binary passed the same four static checks,
+including the mixed-degree contacts. On sm86, STO-40 graph and eager
+had identical printed NVE step rows
+through step 32 (300 K initial velocities, 1 fs Verlet, seed 42);
+deleting the last atom for a partial CTA passed memcheck, racecheck
+and synccheck. Raw logs and arguments:
+`/mnt/homes/zwingel/loup-f3r-kernel/backbone45/qa/`. This checks
+execution and derivatives, not a trajectory or accuracy qualification.
+
 LOUPFV44 prints `[S1] ACE backbone=1` **and** `[S1] Site joint=1`.
 It mixes [128 angular density products](../loup_f_gate1/README.md#learned-angular-density-products-before-site-communication-experimental-loupfv44)
 into the 80 V42 site inputs before neighbor communication. The same

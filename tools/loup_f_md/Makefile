@@ -24,6 +24,6 @@ $(BIN) $(TEST) $(HARMONIC) $(ORACLE) $(PANEL) $(WORK): %: %.o
 	$(NVCC) -arch=$(ARCH) $< -ldl -o $@
 
 census: $(BIN)
-	$(dir $(NVCC))cuobjdump --dump-resource-usage $< | grep -A1 -E 'k_b2p_simt|k_s1_dual|k_g1_s1_atom|message_gather|site_joint|angular|3ace'
+	$(dir $(NVCC))cuobjdump --dump-resource-usage $< | grep -A1 -E 'k_b2p_simt|k_s1_dual|k_g1_s1_atom|message_gather|site_joint|angular|3ace|ace_high'
 
 -include $(BIN).d $(TEST).d $(HARMONIC).d $(ORACLE).d $(PANEL).d $(WORK).d

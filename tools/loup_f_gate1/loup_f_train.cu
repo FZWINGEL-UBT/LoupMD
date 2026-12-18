@@ -480,6 +480,7 @@ struct GradCheckCase {
     int site_joint = 0;
     int angular_transport = 0;
     int ace_backbone = 0;
+    int ace_high = 0;
 };
 
 // Compare production-width FP32 gradients against independent generic FP64
@@ -511,12 +512,15 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     fast.init(cfg, vocab, 12469);
     if (cfg.ace_backbone) {
         // An identically zero lift cannot test the inner FP32 gradients.
-        std::vector<float> rows(ace::channels*ace::outputs);
-        for(int i=0;i<int(rows.size());++i)rows[i]=float(0.03*std::sin(double(i+1)));
-        std::vector<double> oracle(rows.begin(),rows.end());
-        const int offset=ref.cfg.ace_offset(ref.cfg.S);
-        LFG1_CUDA_CHECK(cudaMemcpy(ref.d_P+offset,oracle.data(),oracle.size()*sizeof(double),cudaMemcpyHostToDevice));
-        LFG1_CUDA_CHECK(cudaMemcpy(fast.d_P+offset,rows.data(),rows.size()*sizeof(float),cudaMemcpyHostToDevice));
+        auto activate=[&](int offset,int channels) {
+            std::vector<float> rows(channels*ace::outputs);
+            for(int i=0;i<int(rows.size());++i)rows[i]=float(0.03*std::sin(double(i+1)));
+            std::vector<double> oracle(rows.begin(),rows.end());
+            LFG1_CUDA_CHECK(cudaMemcpy(ref.d_P+offset,oracle.data(),oracle.size()*sizeof(double),cudaMemcpyHostToDevice));
+            LFG1_CUDA_CHECK(cudaMemcpy(fast.d_P+offset,rows.data(),rows.size()*sizeof(float),cudaMemcpyHostToDevice));
+        };
+        activate(ref.cfg.ace_offset(ref.cfg.S),ace::channels);
+        if(cfg.ace_high)activate(ref.cfg.high_offset(ref.cfg.S),ace::high_channels);
     }
     if (cfg.free_pairs()) {
         // Probe nonzero, distinct directed rows (a cold start hides a
@@ -607,6 +611,10 @@ static bool check_fp32_edge_gradients(LoupFConfig cfg, const Vocab& vocab,
     if (c.ace_backbone) {
         compare("ace_roles",c.ace_offset(),c.S*ace::K*ace::width);
         compare("ace_mixer",c.ace_offset(c.S),ace::channels*ace::outputs);
+        if(c.ace_high) {
+            compare("high_roles",c.high_offset(),c.S*ace_high::K*ace_high::width);
+            compare("high_mixer",c.high_offset(c.S),ace::high_channels*ace::outputs);
+        }
     }
     if (c.tensor_rank) compare("pooled", c.pooled_offset(0), c.S*c.pooled_stride());
     if (c.angular_transport) {
@@ -716,7 +724,6 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     int s0 = vocab.get_or_add_z(8,  2); // O:  lmax=2
     int s1 = vocab.get_or_add_z(14, 3); // Si: lmax=3
     int s2 = vocab.get_or_add_z(22, 4); // Ti: lmax=4
-    (void)s0; (void)s1; (void)s2;
     int h0 = vocab.get_or_add_head("crystal");
     int h1 = vocab.get_or_add_head("molecule");
     vocab.e0.assign(vocab.n_heads * vocab.S, 0.0);
@@ -795,6 +802,7 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     cfg.site_joint = tc.site_joint;
     cfg.angular_transport = tc.angular_transport;
     cfg.ace_backbone = tc.ace_backbone;
+    cfg.ace_high = tc.ace_high;
     cfg.pair_context = tc.pair_context;
     cfg.message_pass = tc.message_pass;
     const ZblTable core(cfg.zbl_on,vocab);
@@ -828,10 +836,13 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
     if(cfg.ace_backbone) {
         // The paired lift deliberately has zero inner gradients. Probe
         // through a nonzero mixer here so the role and gate VJPs are live.
-        std::vector<double> matrix(ace::channels*ace::outputs);
-        for(double& v : matrix)v=0.025*rng.normal();
-        LFG1_CUDA_CHECK(cudaMemcpy(model.d_P+model.cfg.ace_offset(model.cfg.S),matrix.data(),
-                                   matrix.size()*sizeof(double),cudaMemcpyHostToDevice));
+        auto activate=[&](int offset,int channels) {
+            std::vector<double> matrix(channels*ace::outputs);
+            for(double& v : matrix)v=0.025*rng.normal();
+            LFG1_CUDA_CHECK(cudaMemcpy(model.d_P+offset,matrix.data(),matrix.size()*sizeof(double),cudaMemcpyHostToDevice));
+        };
+        activate(model.cfg.ace_offset(model.cfg.S),ace::channels);
+        if(cfg.ace_high)activate(model.cfg.high_offset(model.cfg.S),ace::high_channels);
     }
     if (tc.site_loss) { model.force_sites = 12; model.force_huber = 0.5; }
     if (tc.robust_pressure) model.pressure_huber = 0.05;
@@ -1062,6 +1073,28 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
             groups.push_back({"ace_mixer",C.ace_offset(C.S)+r*ace::features*ace::outputs,ace::features*ace::outputs});
         }
     }
+    if(C.ace_high) {
+        for(int r=0;r<ace_high::K;++r) {
+            // Only the lmax=4 central species can exercise all six roles.
+            const int start=r*ace_high::width;
+            int k=0;
+            for(int n : {6,6,6,4,2,10}) {
+                for(int sp : {s0,s1,s2}) {
+                    int off=C.high_offset(sp)+start+k;
+                    bool active=false;
+                    for(int j=0;j<n;++j)active|=hG[off+j]!=0;
+                    if(active!=(sp!=s0 && (sp!=s1 || k!=22))) {
+                        std::fprintf(stderr,"[FAIL] ACE high role %d rank %d unexpected activity for lmax=%d\n",
+                                     k,r,C.sp_lmax[sp]);
+                        return false;
+                    }
+                    if(active)groups.push_back({"high_role",off,n});
+                }
+                k+=n;
+            }
+            groups.push_back({"high_mixer",C.high_offset(C.S)+r*ace_high::features*ace::outputs,ace_high::features*ace::outputs});
+        }
+    }
     if (C.tensor_rank) groups.push_back({"pooled", C.pooled_offset(0), C.S*C.pooled_stride()});
     if (C.angular_transport) {
         for(int r=0;r<2;++r) {
@@ -1242,6 +1275,7 @@ static int run_all_gradchecks() {
         {"S1-D site joint P14",       3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 0, 3, 0, 0, 0, 1},
         {"S1-D angular transport",    3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 0, 3, 0, 0, 0, 0, 1},
         {"S1-D ACE backbone",         3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 0, 3, 0, 0, 0, 1, 0, 1},
+        {"S1-D ACE high",             3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 0, 3, 0, 0, 0, 1, 0, 1, 1},
         {"S1-D spline adaptive",      3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16},
         {"S1-D copy gates P14",       3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 0, 0, 1, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 1},
         {"S1-D copy gates adaptive",  3, 1, 14, SW_ARITH, 0, 0, 1, 2, 0, 0, 0, 16, 0, 9, 0, 2, false, false, 4, 2, false, 0, 0, 0, 0, 0, 4, 16, 0, 16, 1},
@@ -1399,6 +1433,7 @@ static void print_usage(FILE* out) {
         "  --load-ckpt   PATH                Load checkpoint BEFORE reading datasets (its vocab+geometry govern).\n"
         "                                    Eval-only unless --epochs N>0 explicit (then resume training)\n"
         "  --ace-backbone 1                 Grow V42 epoch-zero on training load only; use the matching --seed.\n"
+        "  --ace-high 1                     With --ace-backbone 1, add the V45 degree-3/4 product bank.\n"
         "  --init-trunk  PATH                Transfer by Z/head-name into dataset-defined target vocab\n"
         "  --save-ckpt   PATH                Save final (live+EMA) checkpoint at end of training\n"
         "  --save-epochs PREFIX              With --eval-every 1, save PREFIX<epoch>.loupf incl. 0\n"
@@ -1616,6 +1651,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--site-joint") { if (!mark("site-joint") || !take_int(opt.cfg.site_joint)) return false; }
         else if (a == "--angular-transport") { if (!mark("angular-transport") || !take_int(opt.cfg.angular_transport)) return false; }
         else if (a == "--ace-backbone") { if (!mark("ace-backbone") || !take_int(opt.cfg.ace_backbone)) return false; }
+        else if (a == "--ace-high") { if (!mark("ace-high") || !take_int(opt.cfg.ace_high)) return false; }
         else if (a == "--spline-knots") { if (!mark("spline-knots") || !take_int(opt.cfg.spline_knots)) return false; }
         else if (a == "--spline-degree") { if (!mark("spline-degree") || !take_int(opt.cfg.spline_degree)) return false; }
         else if (a == "--packet-gates") { if (!mark("packet-gates") || !take_int(opt.cfg.packet_gates)) return false; }
@@ -1823,6 +1859,8 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (has("ace-backbone") && (c.ace_backbone!=1 || opt.load_ckpt.empty() ||
                                  !has("epochs") || opt.epochs<=0 || c.freeze_s1))
         return fail("--ace-backbone 1 requires a V42 epoch-zero training load with --epochs N>0 and unfrozen S1");
+    if (has("ace-high") && (c.ace_high!=1 || c.ace_backbone!=1))
+        return fail("--ace-high 1 requires --ace-backbone 1 on the same V42 epoch-zero growth");
     if (has("scale") && !(std::isfinite(opt.scale_override) && opt.scale_override > 0.0))
         return fail("--scale must be finite and > 0");
     if (opt.pair_basis<0 || opt.pair_basis>2)
@@ -3138,6 +3176,7 @@ static bool smoke_same_state(const LoupFModel<TrainReal>& a, const LoupFModel<Tr
         a.cfg.site_joint != b.cfg.site_joint ||
         a.cfg.angular_transport != b.cfg.angular_transport ||
         a.cfg.ace_backbone != b.cfg.ace_backbone ||
+        a.cfg.ace_high != b.cfg.ace_high ||
         a.cfg.message_pass != b.cfg.message_pass || a.cfg.refine != b.cfg.refine || a.cfg.ordered != b.cfg.ordered ||
         !std::equal(a.cfg.route, a.cfg.route + a.cfg.S, b.cfg.route) ||
         !std::equal(a.cfg.sp_z, a.cfg.sp_z + a.cfg.S, b.cfg.sp_z) ||
@@ -3272,7 +3311,7 @@ int main(int argc, char** argv) {
     Vocab vocab;
     LoupFConfig geom = opt.cfg; // fresh/smoke geometry; overwritten by checkpoint in load modes
     if (!opt.load_ckpt.empty()) {
-        if (!model.load_ckpt(opt.load_ckpt, &err, opt.cfg.ace_backbone ? &opt.seed : nullptr)) {
+        if (!model.load_ckpt(opt.load_ckpt, &err, opt.cfg.ace_backbone ? &opt.seed : nullptr, opt.cfg.ace_high)) {
             std::fprintf(stderr, "error: failed to load checkpoint '%s': %s\n", opt.load_ckpt.c_str(), err.c_str());
             return 1;
         }
@@ -3462,6 +3501,7 @@ int main(int argc, char** argv) {
     std::printf("[S1] Site joint=%d\n",model.cfg.site_joint);
     std::printf("[S1] Angular transport=%d\n",model.cfg.angular_transport);
     std::printf("[S1] ACE backbone=%d\n",model.cfg.ace_backbone);
+    std::printf("[S1] ACE high=%d\n",model.cfg.ace_high);
     std::printf("[S2] Bond joint=%d\n",model.cfg.bond_joint);
     std::printf("[S2] Scalar joint=%d\n",model.cfg.scalar_joint);
     if (model.cfg.matrix_depth)

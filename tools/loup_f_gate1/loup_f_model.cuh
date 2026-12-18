@@ -204,9 +204,14 @@ struct LoupFConfig {
     alignas(double) int site_joint = 0; // V42: residual on normalized invariants, before W1
     alignas(double) int angular_transport = 0; // V43: polar and STF transport before Gram/Gaunt
     alignas(double) int ace_backbone = 0; // V44: dense products before V42 joint exchange
+    alignas(double) int ace_high = 0; // V45: mixed octupole and hexadecapole orientations
     static constexpr int ace_ranks=16, ace_width=34, ace_features=ace_ranks*8;
+    static constexpr int high_ranks=8, high_width=34, high_features=high_ranks*8;
+    __host__ __device__ int high_size() const { return ace_high ? S*high_ranks*high_width+high_features*80 : 0; }
+    __host__ __device__ int high_offset(int sp=0) const { return off.total-high_size()+sp*high_ranks*high_width; }
     __host__ __device__ int ace_size() const { return ace_backbone ? S*ace_ranks*ace_width+ace_features*80 : 0; }
-    __host__ __device__ int ace_offset(int sp=0) const { return off.total-ace_size()+sp*ace_ranks*ace_width; }
+    __host__ __device__ int ace_offset(int sp=0) const { return high_offset()-ace_size()+sp*ace_ranks*ace_width; }
+    int ace_scratch() const { return ace_features+(ace_high ? high_features : 0); }
     bool joint_base() const {
         return s1_kind==3 && p_dim==14 && sw_mode==SW_ARITH &&
                !message_pass && ordered==1 && site_rank==16 && !matrix_depth &&
@@ -487,6 +492,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (ace_high) return "LOUPFV45";
         if (ace_backbone) return "LOUPFV44";
         if (angular_transport) return "LOUPFV43";
         if (site_joint) return "LOUPFV42";
@@ -523,7 +529,8 @@ struct LoupFConfig {
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version >= 44 ? sizeof(LoupFConfig) : version >= 43 ? offsetof(LoupFConfig,ace_backbone) :
+        return version >= 45 ? sizeof(LoupFConfig) : version >= 44 ? offsetof(LoupFConfig,ace_high) :
+               version >= 43 ? offsetof(LoupFConfig,ace_backbone) :
                version >= 42 ? offsetof(LoupFConfig,angular_transport) :
                version >= 41 ? offsetof(LoupFConfig,site_joint) :
                version >= 40 ? offsetof(LoupFConfig,scalar_joint) :
@@ -663,6 +670,7 @@ struct LoupFConfig {
         if (site_joint) alloc(SITE_JOINT_PARAMS);
         if (angular_transport) alloc(angular_size());
         if (ace_backbone) alloc(ace_size());
+        if (ace_high) alloc(high_size());
         off.total = cur;
 
         for (int k = 0; k < G1_MAX_IN1; ++k) { mu1[k] = 0.0; istd1[k] = 1.0; }
@@ -1843,6 +1851,7 @@ struct SiteTape {
 
 #include "site_joint.cuh"
 #include "ace.cuh"
+#include "ace_high.cuh"
 #include "ace_mix.cuh"
 
 inline bool warp_site_shape(const LoupFConfig& c) {
@@ -4063,7 +4072,7 @@ public:
             LFG1_CUDA_CHECK(cudaMalloc(&d_site, (size_t)cap_N * sizeof(*t)));
         });
         if (cfg.angular_transport) al(d_angular,size_t(cap_N)*angular::K);
-        if (cfg.ace_backbone) al(d_ace,size_t(cap_N)*ace::channels);
+        if (cfg.ace_backbone) al(d_ace,size_t(cap_N)*cfg.ace_scratch());
         if (cfg.site_joint) {
             al(d_joint,cap_N);
             al(d_joint_input,size_t(cap_N)*site_joint::D);
@@ -4381,6 +4390,13 @@ public:
             for(int r=0;r<ace::K;++r)
                 for(int k=0;k<ace::width;++k)
                     *row++=Real(rng.normal()/std::sqrt(k<24 ? 6.0 : 10.0));
+            if(cfg.ace_high) {
+                Rng64 high(seed ^ (0x94d049bb133111ebULL*cfg.sp_z[sp]));
+                row=p+cfg.high_offset(sp);
+                for(int r=0;r<ace_high::K;++r)
+                    for(int n : {6,6,6,4,2,10})
+                        for(int k=0;k<n;++k)*row++=Real(high.normal()/std::sqrt(double(n)));
+            }
         }
     }
 
@@ -4439,6 +4455,10 @@ public:
             if (cfg.ace_backbone) {
                 reg_soap(cfg.ace_offset(),cfg.S,ace::K,ace::width);
                 reg_soap(cfg.ace_offset(cfg.S),1,ace::channels,ace::outputs);
+                if(cfg.ace_high) {
+                    reg_soap(cfg.high_offset(),cfg.S,ace_high::K,ace_high::width);
+                    reg_soap(cfg.high_offset(cfg.S),1,ace::high_channels,ace::outputs);
+                }
             }
             reg_soap(cfg.off.W1, cfg.overlap_bank ? 2 : 1, cfg.D_in1, shared);
             reg_soap(cfg.off.W1 + cfg.D_in1*shared, cfg.S, cfg.D_in1, cfg.private_width);
@@ -5019,7 +5039,8 @@ public:
               (ver == 41 && std::memcmp(magic, "LOUPFV41", 8) == 0) ||
               (ver == 42 && std::memcmp(magic, "LOUPFV42", 8) == 0) ||
               (ver == 43 && std::memcmp(magic, "LOUPFV43", 8) == 0) ||
-              (ver == 44 && std::memcmp(magic, "LOUPFV44", 8) == 0)))
+              (ver == 44 && std::memcmp(magic, "LOUPFV44", 8) == 0) ||
+              (ver == 45 && std::memcmp(magic, "LOUPFV45", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -5030,7 +5051,7 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
-        if (ver == 44 && (lc.ace_backbone!=1 || !lc.valid_site_joint()))
+        if (ver >= 44 && (lc.ace_backbone!=1 || lc.ace_high!=(ver==45) || !lc.valid_site_joint()))
             return close_fail("ckpt: invalid ACE backbone layout in " + path);
         if (ver == 43 && !lc.valid_angular())
             return close_fail("ckpt: invalid pre-Gram angular layout in " + path);
@@ -5196,7 +5217,8 @@ public:
         return ok;
     }
 
-    bool load_ckpt(const std::string& path, std::string* err_out = nullptr, const uint64_t* grow_ace_seed = nullptr) {
+    bool load_ckpt(const std::string& path, std::string* err_out = nullptr, const uint64_t* grow_ace_seed = nullptr,
+                   bool grow_high = false) {
         CkptData ck;
         if (!read_ckpt_file(path, ck, err_out)) return false;
         if (grow_ace_seed) {
@@ -5212,7 +5234,8 @@ public:
                 return false;
             }
             ck.cfg.ace_backbone=1;
-            ck.cfg.off.total+=ck.cfg.ace_size();
+            ck.cfg.ace_high=grow_high;
+            ck.cfg.off.total+=ck.cfg.ace_size()+ck.cfg.high_size();
         }
         allocate_model(ck.cfg,ck.vocab);
         cfg = ck.cfg; // restore exact mu1/istd1/scale
@@ -5221,7 +5244,7 @@ public:
         std::copy(ck.dE.begin(),ck.dE.end(),hE.begin());
         if (grow_ace_seed) {
             init_ace_roles(cfg,hP.data(),*grow_ace_seed);
-            // Value-initialization leaves the global mixer exactly zero.
+            // Value-initialization leaves both global mixers exactly zero.
             std::copy(hP.begin()+cfg.ace_offset(),hP.end(),hE.begin()+cfg.ace_offset());
         }
         LFG1_CUDA_CHECK(cudaMemcpy(d_P,   hP.data(), (size_t)cfg.off.total * sizeof(Real), cudaMemcpyHostToDevice));

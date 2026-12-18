@@ -300,7 +300,7 @@ struct Potential {
         if(c.site_joint) {
             require(warp_site_enabled && c.valid_site_joint(),"unsupported site joint");
             joint.reserve(N);
-            if(c.ace_backbone)ace_products.reserve(size_t(N)*ace::channels);
+            if(c.ace_backbone)ace_products.reserve(size_t(N)*c.ace_scratch());
         }
         if(c.angular_transport) {
             require(warp_site_enabled && c.valid_angular(),"unsupported angular transport");

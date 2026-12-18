@@ -155,6 +155,62 @@ shared one) via `--init-trunk`. This applies to shared elements; the
 target E0 is still refit. The frozen gate-0 kernel probes only the reciprocal pair
 branch; use `loup_f_md --mode check` for end-to-end force and stress parity.
 
+### Octupole and hexadecapole orientations (experimental LOUPFV45)
+
+Use `--ace-backbone 1 --ace-high 1` with the signed V42 G initialization,
+matching `--seed` and positive `--epochs` as for V44. Omit **both**
+switches to evaluate or resume V45. This is a separate hypothesis about
+relative orientations missing from V44's learned products, not a change
+to the S1 radial basis, cutoff or P14. All 778,123 V44 parameters,
+including the original low-degree ACE branch, are retained.
+
+Each of eight additional ranks learns independent species-conditioned
+projections of the raw S1-D vector `x`, quadrupoles `Q,R`, octupole `O`
+and hexadecapole `H`. Apply V44's `z/sqrt(1/16 + z:z)` to each one
+independently, and use the same scalar gate formula with a new scalar
+projection. The Cartesian representations are Frobenius-isometric in
+the original real harmonic basis. For symmetric traceless projection
+`STF`, repeated Cartesian indices summed:
+
+```
+T_ij = O_ijk x_k
+D_ij = H_ijkl Q_kl
+M    = STF((QR+RQ)/2)
+P_ij = STF(2 H_iabc H_jabc + sqrt(75/28) O_iab O_jab)
+HHH  = 2 H_ijkl H_klmn H_mnij
+phi  = g * [T:Q, D:R, P:Q, HHH, T:D, D:M, P:M, P:D]
+```
+
+The two contributions to `P` each have expected squared norm 5/21 for
+isotropic unit input in the respective irrep; they are not fitted scales.
+The pure degree-four cubic `HHH` is odd in `H`, unlike the Gram matrix.
+The center's checkpoint `sp_lmax` applies before projection **and**
+in reverse. For 2 no new products are supported; for 3 only slots
+0, 2 and 6 are supported (including `P:M`); for 4 all eight are
+supported. An unlike neighbor cannot raise the center's degree limit.
+
+V45 appends `[species,8,34]` in the order `x6,Q6,R6,O4,H2,s10`, then a
+row-major `[64,80]` mixer; G has 805,819 parameters. Each role uses
+inverse square-root fan-in Gaussian initialization, with a new species
+stream seeded by seed XOR `(0x94d049bb133111eb * Z)`. The mixer starts
+at zero, preserving the original G lift. Both blocks train via blocked
+SOAP. The mixer adds its output to the same standardized site input
+as V44, before the V42 exchange; there is no second standardization.
+See [Drautz (2019)](https://doi.org/10.1103/PhysRevB.99.014104) for
+density products and [Batatia et al. (2022)](https://arxiv.org/abs/2206.07697)
+for equivariant products; the eight contractions and normalization here
+are specific to this experiment.
+
+The signed G-42/43/44 growth controls kept the V44 live and EMA prefixes,
+E0 and normalization byte-identical. Seeds 43 and 44 each changed all
+5,120 high mixer entries and none of the 22,576 added species coefficients
+on update one; all six projection families moved by update two. V45
+reload preserved the trained checkpoint byte for byte. The mixed-degree
+synthetic gradcheck excites every supported role, checks inactive role
+gradients are exactly zero, and measured high role/mixer FP32 vs FP64
+relative L2 errors of `2.33e-6` and `1.80e-6`. These are derivative
+controls only, not a measured improvement over V44.
+
 ### Learned angular density products before site communication (experimental LOUPFV44)
 
 For a matched G control use `--load-ckpt G-42/epoch-0.loupf --seed 42 --epochs N`
