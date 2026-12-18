@@ -12,9 +12,18 @@ echo "nvcc $(nvcc --version | grep -o 'V[0-9][0-9.]*'), g++ $(g++ -dumpfullversi
 # the Makefile's list and nvcc would compile for its own default architecture.
 archs=()
 if [ -n "${WHEEL_ARCHS:-}" ]; then archs=("WHEEL_ARCHS=$WHEEL_ARCHS"); else unset WHEEL_ARCHS; fi
+threads=()
+if [ -n "${LOUPMD_WHEEL_THREADS:-}" ]; then threads=("WHEEL_THREADS=$LOUPMD_WHEEL_THREADS"); fi
+cache_salt="cuda|$(nvcc --version | grep -o 'V[0-9][0-9.]*')|archs=${WHEEL_ARCHS:-default}"
+if [ -d /obj_cache ] && [ -f tools/release/obj_cache.py ]; then
+    python3.11 tools/release/obj_cache.py restore /obj_cache build/wheel "$cache_salt"
+fi
 start=$(date +%s)
-make -j"${LOUPMD_WHEEL_JOBS:-6}" wheel-lib "${archs[@]}" > build-lib.log 2>&1 || { tail -30 build-lib.log; exit 1; }
+make -j"${LOUPMD_WHEEL_JOBS:-6}" wheel-lib "${archs[@]}" "${threads[@]}" > build-lib.log 2>&1 || { tail -30 build-lib.log; exit 1; }
 echo "CUDA library built in $(( $(date +%s) - start )) s"
+if [ -d /obj_cache ] && [ -f tools/release/obj_cache.py ]; then
+    python3.11 tools/release/obj_cache.py save /obj_cache build/wheel "$cache_salt"
+fi
 
 # What the package ships beside its modules (pyproject.toml, package-data): the CUDA library, the optional AMD
 # ROCm/HIP library (_lib/hip/), the tensor-core kernel files, the kernel manifest, and what `loupmd build-kernels`
@@ -27,6 +36,16 @@ cp src/generated_generic_manifest.json "$lib/"
 cp src/kernel_plugin.h src/generated_generic.cuh src/generated_sh16.cuh \
    src/gpu_compat.cuh src/gpu_api.hpp src/hip_cub_compat.cuh \
    src/kernels_common.cuh codegen/gen_generic.py "$lib/kernel-src/"
+
+# When HIP runs in parallel with CUDA, wait for its sentinel before staging libloupmd.so.
+if [ "${WAIT_FOR_HIP:-0}" = "1" ]; then
+    echo "waiting for parallel ROCm/HIP build..."
+    while [ ! -f /hip_libs/.done ] && [ ! -f /hip_libs/.fail ]; do sleep 1; done
+    if [ -f /hip_libs/.fail ]; then
+        echo "error: parallel ROCm/HIP build failed"
+        exit 1
+    fi
+fi
 
 hip_libs=()
 if [ -f /hip_libs/libloupmd.so ]; then
