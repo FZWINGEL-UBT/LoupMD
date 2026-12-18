@@ -4,6 +4,30 @@ This conditional experiment admits **one new treatment only**, CT. It does not r
 
 **CPU admission:** [commands](ct_e24_prepared.json) `b6e2b71060679ddc055490a6cfcf195f1431f82504f474bbbf9e9565a00a3e19` · [input order](ct_e24_frozen.json) · [binary identities](ct_e24_build.json) · [independent numerical checks](HIGH_CHECKS.md). The [CT reader](../../tools/loup_f3r_screen/ct.py) verified the six old T controls, the initial live/EMA prefix of all three C smokes, every high-role group and mixer row active after fitting, and 18/18 independent lift cases at source pin `7f46f5007c9b6231160b0e00c54768690d79ae02`. These are admission checks, not E24 training results.
 
+## Training result — 18 December 2026
+
+[Signed CT report](ct_e24.json) `75d038d5737ae6912d6b8259a2f436a6565ccd99c4905291d998db92d6afffe0` · [72 epoch rows](ct_e24.csv) · [original RT/BT rows](rotate_e24.csv).
+
+**Three completed CT fits, no replacement controls.** All three had the exact commissioned V45 epoch-zero identity, including both BT prefixes. All six high-role groups changed in live and EMA, and all 64 high-mixer rows became active in both. The `ACE backbone=1` and `ACE high=1` paths engaged. For every CT epoch, the seed, device, head schedule, structure count, parent and frame hashes, atom and edge counts matched the archived T arms. All terminal files were byte-identical to their saved epoch 24. Across CT: 294,912 optimizer updates, 75,497,472 presentations, 72 retained checkpoints plus three initial states. No restart or checkpoint selection.
+
+| Seed | Host | Atoms | Edges per list | CT native / wall (s) | CT / BT native | CT / RT native |
+|---|---|---:|---:|---:|---:|---:|
+| 42 | trillian | 304,010,124 | 7,859,288,362 | 638.104 / 696.563 | 1.056 | 1.185 |
+| 43 | leto | 304,003,071 | 7,858,925,554 | 516.612 / 577.137 | 1.051 | 1.171 |
+| 44 | leeloo | 304,014,026 | 7,859,217,718 | 507.326 / 564.631 | 1.046 | 1.173 |
+
+The three independent guards started between 15:32:41 and 15:32:43 CET after H72 evaluation handbacks. All exited successfully by 15:44:27. The complete CPU audit signed at 15:44:56. Peak trainer RSS was 132,205,296 KiB. Timings are trainer measurements, **not** MD costs. They span separate builds and separate runs on matching devices.
+
+At the three-way minimum clock, all seeds use **RT24 / BT21 / CT20**. The first column below is the clock limit and also the time attained by RT. The other columns are the latest whole checkpoint times not exceeding it.
+
+| Seed | RT24 (s) | BT21 (s) | CT20 (s) |
+|---|---:|---:|---:|
+| 42 | 538.420068 | 528.789878 | 531.238439 |
+| 43 | 441.356456 | 429.875848 | 430.381556 |
+| 44 | 432.615219 | 424.568720 | 422.691122 |
+
+At this cutoff, RT has completed the learning-rate schedule and BT and CT have not. The **primary** comparison remains RT24 / BT24 / CT24. Training evidence cannot determine held-out accuracy, qualification or whether an early physical failure has been resolved.
+
 ## Fixed controls
 
 * Reuse the [signed original 24-epoch training](rotate_e24.json) (`02a1b04972cdffcd209fea6d06418ed5a5f9a63f4d1bd5acccc3150d404900b5`) and the [unchanged draw proof](rotate_proof.json). Keep the original BT and RT commands, models and times. The independent [development decision](DATA.md) and physical checks remain separate. No locked examples or new labels are admitted.
