@@ -1,0 +1,5 @@
+path,frames,atoms,edges,max_sites,frame_bytes,heap_bytes,csr_bytes
+/mnt/homes/zwingel/loup-f3r-curated-v1/G/matpes.xyz,315276,2598559,93548354,120,824,272046932,7577315552
+/mnt/homes/zwingel/loup-f3r-curated-v1/G/omat24.xyz,1703885,23924369,537141904,64,824,2186171707,43989153072
+/mnt/homes/zwingel/loup-f3r-scale-v1/add3.xyz,980839,13508115,298550036,64,824,1236858337,24479257872
+/mnt/homes/zwingel/loup-f3r-dynamics-v1/dynamic.xyz,83971,1929439,47502580,120,824,167504741,3865046000

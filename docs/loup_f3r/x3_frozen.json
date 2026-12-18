@@ -1,0 +1,28 @@
+{
+  "X3": [
+    "--train-head",
+    "matpes=/mnt/homes/zwingel/loup-f3r-x3-v1/matpes.xyz",
+    "--train-head",
+    "omat24=/mnt/homes/zwingel/loup-f3r-x3-v1/ordinary.xyz",
+    "--train-head",
+    "omat24=/mnt/homes/zwingel/loup-f3r-x3-v1/add3_prefix.xyz",
+    "--train-head",
+    "omat24=/mnt/homes/zwingel/loup-f3r-x3-v1/dynamic.xyz",
+    "--train-head",
+    "omat24=/mnt/homes/zwingel/loup-f3r-x3-v1/protected.xyz",
+    "--valid-head",
+    "matpes=/mnt/homes/zwingel/loup-f-large/matpes128k/valid512.xyz",
+    "--valid-head",
+    "omat24=/mnt/homes/zwingel/loup-f-large/omat24_128k/validation.xyz",
+    "--epoch-samples",
+    "1048576",
+    "--balance-low",
+    "matpes=65536",
+    "--protect-tail",
+    "omat24=229325",
+    "--batch",
+    "256",
+    "--epochs",
+    "24"
+  ]
+}
