@@ -48,6 +48,24 @@ Native replay over the three seeds, mean ± sample SD, rounded to counts. A site
 
 The larger pools expose many more configurations but **fewer distinct parents** at fixed update count. Across seeds, G touched 1,782,390–1,782,443 parents; M3 1,777,228–1,777,396; M5 1,763,209–1,763,357. All touched the same 65,536 trajectories and protected 14,811,456 low sites and 2,343,024 rare endpoints. E2–24 MatPES low-replay intersections with G were 32,078–32,585 (M3) and 32,154–32,614 (M5) out of 65,536. Additional static draws therefore change diversity and dose, not just row count.
 
+### Completed primary fits
+
+[Signed report](scale_e24.json) `2735f2d5190b51e2f8f0ed580a93505cd7787af6b539fdefb0f2b4a9d897e107` · [216 epoch records](scale_e24.csv) `94a82390aecec35cbc428b76c1543d3e32621630a40710e158ee3a8e386cf869`. The six new processes exited successfully under the guard. All 144 new work records matched the independent native replay. Live/EMA initialization, saved terminal identity, source, device and policy checks passed. Maximum measured trainer RSS: 79,770,408 KiB (M3), 132,107,384 KiB (M5). Private logs, plans, model files and digests: `/mnt/homes/zwingel/loup-f3r-scale-e24/runs/{M3,M5}-{42,43,44}/`; archived G under `loup-f3r-curated-e24/runs/G-SEED/`.
+
+| Seed | Arm | Terminal train s | Trainer wall s | Common-cut epoch | Attained train s | Terminal loss | VALID F MatPES / OMat (meV/Å) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 42 | G | 535.684404 | 570.631 | 23 | 513.310173 | 1.0111 | 265.34 / 212.13 |
+| 42 | M3 | 532.051452 | 568.757 | 23 | 509.840663 | 1.0086 | 288.42 / 208.70 |
+| 42 | M5 | 530.308045 | 588.441 | 24 | 530.308045 | 0.9922 | 263.86 / 211.49 |
+| 43 | G | 439.833841 | 474.453 | 23 | 421.485316 | 1.0135 | 269.56 / 211.83 |
+| 43 | M3 | 440.260931 | 477.463 | 23 | 421.893268 | 1.0083 | 264.87 / 212.02 |
+| 43 | M5 | 438.790267 | 500.071 | 24 | 438.790267 | 0.9914 | 264.39 / 210.61 |
+| 44 | G | 433.263131 | 467.194 | 23 | 415.182843 | 1.0101 | 280.28 / 214.30 |
+| 44 | M3 | 431.598343 | 467.735 | 23 | 413.585120 | 1.0117 | 271.84 / 209.37 |
+| 44 | M5 | 431.093598 | 489.261 | 24 | 431.093598 | 0.9878 | 264.99 / 209.40 |
+
+The shortest terminal train time was M5 in every pair despite a longer trainer wall time. The common cut grants M5 an entire extra epoch (4,096 updates), although M3-44 missed by only 0.505 s. At the supplemental G clock all fits reach E24 except M3-43, which reaches E23. Neither timing cut replaces the primary equal-update endpoint. Wall time excludes the guard and input checksum phase. Training losses reflect different sampled rows. The internal 512+512 VALID heads are diagnostics, **not** external DEV evidence or a promotion decision.
+
 ### Execution contract
 
 All paths under `/mnt/homes/zwingel`; use a fresh sibling of the signed `loup-f3r-curated-e24` and `loup-f3r-angular-e24` archives. Link `src86`, `src89`, `build.json` and `source.tar` to the angular archive. Use the reviewed runner checkout and create `runs`, per-host temp and cache directories under the study root. Only the CPU preparation reads the independent admission proof to authorize a fresh draw census. Each fit and the report recheck pinned inputs and manifests. Never submit to an occupied device or bypass a guard exit.
