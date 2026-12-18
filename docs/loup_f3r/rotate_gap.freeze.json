@@ -1,0 +1,40 @@
+{
+  "eligible": {
+    "1": 7948,
+    "2": 1070675,
+    "3": 169048
+  },
+  "frames": 4608,
+  "index": "774541e51211da67969503d30fc04c01b4f4ea9f173b53456f6150bdb455b9a2",
+  "ordinary_parent_sizes": {
+    "1": 223844,
+    "2": 8090,
+    "3": 1073202,
+    "4": 169419,
+    "5": 1
+  },
+  "protected_only_parent_additions": 318088,
+  "release": "cf9e3c0c78883fbf68079a4d7107e57500901b1b7148a6bb4cc48c2d79e3c7a4",
+  "script": "75a85a72b2ce2a0c1f9c3a0d7170b1745d8571b7c1b457e31f005efd4295261f",
+  "selected": {
+    "1": 512,
+    "2": 512,
+    "3": 512
+  },
+  "selection": "1b3f5125f401ce9b64f9588b698120aa54162d901fd1b0b9b172c060555354a3",
+  "sites": {
+    "1": {
+      "added": 9179,
+      "old": 9179
+    },
+    "2": {
+      "added": 14266,
+      "old": 7133
+    },
+    "3": {
+      "added": 21345,
+      "old": 7115
+    }
+  },
+  "uids": "dbbfe5d26d2ab36a5dc3216c306b64768d9d9f0919c98e0581a998c083b21ed1"
+}
