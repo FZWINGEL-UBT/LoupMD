@@ -1,0 +1,835 @@
+{
+  "scope": "Moving STO-5000 deployment cost on distinct trajectories of E24 BT-42 and CT-42. NOT_10PS. Not an accuracy or stability qualification, isolated high-product overhead, or cross-device estimate. CT did not clear the separate scale physics gate.",
+  "measurement_date_CET": "2026-12-18",
+  "source": "7f46f5007c9b6231160b0e00c54768690d79ae02",
+  "build": "NativeEngine production loup_f_md, sm_89. One pinned binary for both architectures and orders.",
+  "device": "leeloo; NVIDIA RTX 4000 Ada Generation, 595.99.02, 130.00 W",
+  "model_order": [
+    "LOUPFV44",
+    "LOUPFV45"
+  ],
+  "trained_pair": [
+    "BT-42",
+    "CT-42"
+  ],
+  "exposure": "E24 terminal EMA equals epoch-24 bytes, 98304 updates and 25165824 presentations each. All 24 draw, UID, parent, low and slot hashes, atom and both edge counts agree with the signed T/42 M5 rotation schedule. Same training arguments except CT adds --ace-high 1.",
+  "training_sha256": {
+    "BT-42": {
+      "command.json": "d7887e22836926c8075f8b8301bde6541d53e6cf8ba2dba0dc7a8bc930daa65b",
+      "fit.json": "d4425c52cc1f2f95cb032be53c2441bfa9a443b21c192515d97b3cf511479a8a",
+      "plan.json": "12854a76d2032fd44cac4ffc3e37804c335bc308ccda575cbc212447343abba3",
+      "final.loupf": "e64ee85990bb2a7e5a40ec8186f86df87d27d49dc78e677142799514dad1d15d",
+      "epoch-24.loupf": "e64ee85990bb2a7e5a40ec8186f86df87d27d49dc78e677142799514dad1d15d"
+    },
+    "CT-42": {
+      "command.json": "35e534a757e20b7f1f133af21b4b9ccd1bd7e0245c87bf09014887ae6fc649f9",
+      "fit.json": "e13e29e76fea81d2d239c9390fd284a9359fe4a215dbcf137961300dc1e98461",
+      "plan.json": "5db2c53eaf99f84631b686381ae516b7785eba935707e9a54c9d9a25f69f3ec1",
+      "final.loupf": "cc1ab19fa2b550093f68843a5d70b690f8194208548bf71dafc2c2f4de3e3566",
+      "epoch-24.loupf": "cc1ab19fa2b550093f68843a5d70b690f8194208548bf71dafc2c2f4de3e3566"
+    }
+  },
+  "inputs_sha256": {
+    "/mnt/homes/zwingel/loup-f3r-kernel/backbone45/src89/build/loup_f_md/sm_89/loup_f_md": "17889dc82310ba9a86272c4250625f1cb90a93c3d5548c5e7f6ea93e74a15821",
+    "/mnt/homes/zwingel/loup-f-experts/exp1/sto-5000.xyz": "a51ac871438a31e44f0c6d51e9a2e7e4bcf06800809c37e49791b8e55f7b8f6d",
+    "/mnt/homes/zwingel/loup-f-experts/exp1/sto-40.xyz": "c0dfe67a42de4157464fd7f14c83511bfa84bf3de3db088a3330bc1738a5f451",
+    "/mnt/homes/zwingel/loup-f-tensor/sy1/panel/Si12O4.xyz": "aa61b2446b117c86dcea7107756dd76b8ea43df8d2798d66810219976b81dfbf",
+    "/mnt/homes/zwingel/loup-f3r-kernel/backbone45/sha256sums": "07dea0b84340f25f9454fcbd1885790bda117fc690eb3d66028d5becf41270dc",
+    "/mnt/homes/zwingel/loup-f3r-rotate-e24/rotate_draw.csv": "20e56b4ae2c54f064585b53c5ca3565934fc2f81f51826193a34331c0ab04425",
+    "/mnt/homes/zwingel/loup-f3r-rotate-e24/prepared.json": "1fb339551643c7ed2e8515a134d209023dc6f62a4329414023378f82a4bfed94",
+    "/mnt/homes/zwingel/loup-f3r-rotate-e24/results/rotate_e24.json": "02a1b04972cdffcd209fea6d06418ed5a5f9a63f4d1bd5acccc3150d404900b5",
+    "/mnt/homes/zwingel/loup-f3r-rotate-e24/results/rotate_e24.csv": "a6934d591255f0c393d7c51bdb53e30f1bbf123052720c6c29f8db953b24b391",
+    "/mnt/homes/zwingel/loup-f3r-ct-e24/prepared.json": "b6e2b71060679ddc055490a6cfcf195f1431f82504f474bbbf9e9565a00a3e19",
+    "/mnt/homes/zwingel/loup-f3r-ct-e24/results/ct_e24.json": "75d038d5737ae6912d6b8259a2f436a6565ccd99c4905291d998db92d6afffe0",
+    "/mnt/homes/zwingel/loup-f3r-ct-e24/results/ct_e24.csv": "7368c8fc335812190a041ddaf86088e67310951a7aa03ce499d4282b79d491ae",
+    "/mnt/homes/zwingel/loup-f3r-md/ct-e24/receipt.sha256": "43d2752c19b98634d9d7b3a165180d0f5380bf5f1aec1bad5b6968f0b9a0ceb3",
+    "/mnt/homes/zwingel/loup-f3r-md/ct-e24/manifest.json": "c17db4ace20edc900918bde8a3a3cc024700f460f45218f1a89b5942e649cb36",
+    "/mnt/homes/zwingel/loup-f3r-md/ct-e24/physics.json": "4acd21c40dd7b7cd32dd12a0400e131cd0a77b0da6f808e0d06fa1c69689a2cc"
+  },
+  "SASS": {
+    "kernel": "FP32 ACE products, ACE high products, SiteTape mixer and native site joint. Static slots incl. padding; not dynamic cost.",
+    "resources_sha256": "40d75d56eb65eade415a8047548c167a38ffe263e48f077835e2030f5c0c8143",
+    "uncompressed_sha256": "6011b34a3e2abde3b04d55098451d778d9e2628abe78613dede6b9986e6b80cd",
+    "columns": [
+      "kernel",
+      "REG",
+      "SASS_slots",
+      "LDL_STL",
+      "STACK_bytes",
+      "LOCAL_bytes",
+      "SHARED_bytes"
+    ],
+    "resources": [
+      [
+        "ace::k_products<false>",
+        40,
+        600,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "ace::k_products<true>",
+        64,
+        1224,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "ace_high::k_products<false>",
+        56,
+        1008,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "ace_high::k_products<true>",
+        96,
+        2344,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "mix<false>",
+        38,
+        96,
+        0,
+        0,
+        0,
+        2112
+      ],
+      [
+        "mix<true>",
+        37,
+        96,
+        0,
+        0,
+        0,
+        2112
+      ],
+      [
+        "k_site_joint_md<false>",
+        34,
+        680,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "k_site_joint_md<true>",
+        48,
+        704,
+        0,
+        0,
+        0,
+        0
+      ]
+    ]
+  },
+  "prequalification": "Signed Dynamics CT-42 and fresh V45-binary BT-42 nominal and separate 0.8 Å derivative and covariance controls passed on STO-40 and Si12O4. Before timing: moving STO-5000 --steps 200 --every 1, all 201 samples finite, closest >0.8 Å, peak absolute drift <=0.020 meV/atom.",
+  "BT_technical": {
+    "guard": "[guard] util=0/0 apps=0 mem=2MiB 15:47:07 CET",
+    "raw_sha256": {
+      "evidence/checks.log": "a37bebe4c368d4e035f4aa47a1d0f4f8cc487798f5fd7d8df174129bafdfdd5d",
+      "evidence/checks-gpu.csv": "4903664df32f3af0fb627bcc87d2c633ab9cc7bd4af3d63ff7d664276ca28c13"
+    },
+    "checks": [
+      "technical /mnt/homes/zwingel/loup-f-experts/exp1/sto-40.xyz nominal",
+      "vs_fp64 E_eV_at=4.0783e-08 F_RMSE_eV_A=7.7883e-07 S_max_eV_A3=6.7533e-08 F_signed=-5.3306e-08 net_F_at=2.2579e-08 limits=1e-05,1e-05,2.2782e-07 PASS",
+      "fp64_energy_FD component=95 abs_dF=1.67499e-06 max_dS6=6.75848e-08 frame=0 PASS",
+      "O3 det=-1 E_eV_at=7.16624e-08 F_RMSE_eV_A=8.64485e-07 S_max_eV_A3=3.42536e-08 PASS",
+      "O3 det=1 E_eV_at=7.16624e-08 F_RMSE_eV_A=8.64485e-07 S_max_eV_A3=3.42536e-08 PASS",
+      "technical /mnt/homes/zwingel/loup-f-experts/exp1/sto-40.xyz perturbed",
+      "vs_fp64 E_eV_at=4.5345e-08 F_RMSE_eV_A=8.0185e-06 S_max_eV_A3=1.318e-07 F_signed=-9.3257e-07 net_F_at=3.1907e-07 limits=1e-05,2.064e-05,3.4489e-07 PASS",
+      "fp64_energy_FD component=53 abs_dF=5.30748e-05 max_dS6=1.31785e-07 frame=0 PASS",
+      "O3 det=-1 E_eV_at=2.49545e-07 F_RMSE_eV_A=9.41342e-06 S_max_eV_A3=8.38212e-08 PASS",
+      "O3 det=1 E_eV_at=2.49545e-07 F_RMSE_eV_A=9.41342e-06 S_max_eV_A3=8.38212e-08 PASS",
+      "technical /mnt/homes/zwingel/loup-f-tensor/sy1/panel/Si12O4.xyz nominal",
+      "vs_fp64 E_eV_at=2.0443e-07 F_RMSE_eV_A=9.8246e-07 S_max_eV_A3=3.4627e-08 F_signed=1.0367e-07 net_F_at=7.3003e-08 limits=1e-05,1e-05,1.1955e-07 PASS",
+      "fp64_energy_FD component=6 abs_dF=1.85784e-06 max_dS6=3.46114e-08 frame=0 PASS",
+      "O3 det=-1 E_eV_at=1.15921e-07 F_RMSE_eV_A=1.12394e-06 S_max_eV_A3=9.41548e-09 PASS",
+      "O3 det=1 E_eV_at=1.15921e-07 F_RMSE_eV_A=1.12394e-06 S_max_eV_A3=9.41548e-09 PASS",
+      "technical /mnt/homes/zwingel/loup-f-tensor/sy1/panel/Si12O4.xyz perturbed",
+      "vs_fp64 E_eV_at=6.1285e-07 F_RMSE_eV_A=8.3708e-06 S_max_eV_A3=8.9489e-08 F_signed=2.4987e-06 net_F_at=5.0095e-07 limits=1e-05,2.2748e-05,1.7954e-07 PASS",
+      "fp64_energy_FD component=31 abs_dF=3.2081e-05 max_dS6=8.94559e-08 frame=0 PASS",
+      "O3 det=-1 E_eV_at=2.2359e-07 F_RMSE_eV_A=1.35878e-05 S_max_eV_A3=1.32237e-07 PASS",
+      "O3 det=1 E_eV_at=2.2359e-07 F_RMSE_eV_A=1.35878e-05 S_max_eV_A3=1.32237e-07 PASS"
+    ]
+  },
+  "CT_technical": {
+    "CT-42/sto": {
+      "check": [
+        "vs_fp64 E_eV_at=1.423e-07 F_RMSE_eV_A=7.2484e-07 S_max_eV_A3=1.9116e-08 F_signed=1.9799e-08 net_F_at=1.6858e-08 limits=1e-05,1e-05,2.7342e-07 PASS",
+        "fp64_energy_FD component=95 abs_dF=1.07886e-06 max_dS6=1.8982e-08 frame=0 PASS",
+        "O3 det=-1 E_eV_at=9.574e-08 F_RMSE_eV_A=7.47059e-07 S_max_eV_A3=1.80684e-08 PASS",
+        "O3 det=1 E_eV_at=9.574e-08 F_RMSE_eV_A=7.47059e-07 S_max_eV_A3=1.80684e-08 PASS"
+      ],
+      "contact": [
+        "vs_fp64 E_eV_at=2.7774e-07 F_RMSE_eV_A=1.2294e-05 S_max_eV_A3=2.0314e-07 F_signed=-1.2174e-06 net_F_at=1.2665e-08 limits=1e-05,1.8403e-05,3.8941e-07 PASS",
+        "fp64_energy_FD component=53 abs_dF=9.05287e-05 max_dS6=2.03136e-07 frame=0 PASS",
+        "O3 det=-1 E_eV_at=1.71934e-07 F_RMSE_eV_A=4.2786e-06 S_max_eV_A3=1.98997e-08 PASS",
+        "O3 det=1 E_eV_at=1.71934e-07 F_RMSE_eV_A=4.2786e-06 S_max_eV_A3=1.98997e-08 PASS"
+      ]
+    },
+    "CT-42/si": {
+      "check": [
+        "vs_fp64 E_eV_at=7.4772e-08 F_RMSE_eV_A=8.4812e-07 S_max_eV_A3=9.2529e-09 F_signed=1.1201e-07 net_F_at=1.5378e-08 limits=1e-05,1e-05,1e-07 PASS",
+        "fp64_energy_FD component=6 abs_dF=5.77968e-07 max_dS6=9.23741e-09 frame=0 PASS",
+        "O3 det=-1 E_eV_at=1.94414e-08 F_RMSE_eV_A=1.18135e-06 S_max_eV_A3=1.83699e-08 PASS",
+        "O3 det=1 E_eV_at=1.94414e-08 F_RMSE_eV_A=1.18135e-06 S_max_eV_A3=1.83699e-08 PASS"
+      ],
+      "contact": [
+        "vs_fp64 E_eV_at=2.8001e-07 F_RMSE_eV_A=1.4662e-06 S_max_eV_A3=1.8893e-08 F_signed=3.1747e-07 net_F_at=1.1069e-07 limits=1e-05,1e-05,2.2969e-07 PASS",
+        "fp64_energy_FD component=31 abs_dF=3.20561e-06 max_dS6=1.88145e-08 frame=0 PASS",
+        "O3 det=-1 E_eV_at=5.61122e-08 F_RMSE_eV_A=1.42419e-06 S_max_eV_A3=2.32923e-08 PASS",
+        "O3 det=1 E_eV_at=5.61122e-08 F_RMSE_eV_A=1.42419e-06 S_max_eV_A3=2.32923e-08 PASS"
+      ]
+    }
+  },
+  "moving_200fs_before_timing": [
+    {
+      "closest_A": 1.68026,
+      "max_abs_meV_at": 0.0068677558,
+      "final_meV_at": 0.0034358474,
+      "final_K": 278.9698,
+      "T_K_range": [
+        231.3614,
+        300.0
+      ],
+      "final_MSD_A2": 0.04739483,
+      "final_fraction_gt_1A": 0.0,
+      "rebuilds": 12,
+      "step_at_peak": 132,
+      "signed_peak": 0.0068677558,
+      "first_over_0_020": null
+    },
+    {
+      "closest_A": 1.68164,
+      "max_abs_meV_at": 0.0059184686,
+      "final_meV_at": -0.00028154737,
+      "final_K": 298.5204,
+      "T_K_range": [
+        249.9313,
+        303.3372
+      ],
+      "final_MSD_A2": 0.0715313,
+      "final_fraction_gt_1A": 0.0,
+      "rebuilds": 12,
+      "step_at_peak": 129,
+      "signed_peak": 0.0059184686,
+      "first_over_0_020": null
+    }
+  ],
+  "protocol": "One process per order with fresh LOUP_CACHE_DIR and CUDA cache. Restart every arm from identical frame and seeded velocities. Whole-step synchronized host wall includes Verlet, force graph, list maintenance, reporting and memory samples. Memory is sampled device-wide, not peak allocation.",
+  "command": "loup_f_md --mode nve --ckpt A --compare-ckpt B --xyz sto-5000.xyz --head matpes --frame 0 --integrator verlet --dt-fs 1 --temp 300 --seed 42 --skin 0.5 --steps 5000 --every 250",
+  "per_arm": {
+    "warm_steps": 250,
+    "timed_steps": 4750,
+    "total_forces": 5001,
+    "timed_forces": 4750,
+    "timed_graph_launches": 4750,
+    "memory_samples": 20
+  },
+  "observations": "Each runtime banner verified ordered=1, graph=1, analytic P14-SIMT8 FP32, site joint=1; angular transport, bond and scalar joint off. ACE backbone=1 on both, ACE high=0 on BT, 1 on CT. Initial energy/stress and first sample matched respective preflight, distinct paths between fits.",
+  "CT_ema_high_mixer_max": 2.859083414077759,
+  "ratio_definition": "Mean V45 wall / mean V44 wall. Each process runs ABBA then BAAB, first A=V44 then A=V45. Ratios normalized to V45/V44 regardless of order. All 16 arms included.",
+  "timing": {
+    "wall_ratio": 1.075395118,
+    "process_ratios": [
+      1.075301088,
+      1.075488924
+    ],
+    "quartet_ratios": [
+      1.075527985,
+      1.075074596,
+      1.07585429,
+      1.075124555
+    ],
+    "mean_ns_atom_step": [
+      195.1810205,
+      209.8967165
+    ],
+    "mean_ms_step": [
+      0.975905103,
+      1.049483583
+    ],
+    "mean_SM_MHz": [
+      2372.4671,
+      2372.0625
+    ],
+    "mean_sampled_util_pct": [
+      97.052625,
+      97.2375
+    ],
+    "mean_rebuild_duty_pct": [
+      6.042105,
+      6.126316
+    ],
+    "timed_s_range": [
+      4.62331834,
+      4.99907118
+    ]
+  },
+  "strict_replay": "PASS",
+  "exceptions": [],
+  "per_model_replay": [
+    {
+      "model": "LOUPFV44",
+      "count": 8,
+      "reported_states": 1,
+      "timed_rebuilds": [
+        287
+      ],
+      "trajectory_sha256": [
+        "3459af3a469e6bff55a5d53ef37e5e1eab9c4fb419c35f23d3035f4dddf85bbf",
+        "3459af3a469e6bff55a5d53ef37e5e1eab9c4fb419c35f23d3035f4dddf85bbf",
+        "3459af3a469e6bff55a5d53ef37e5e1eab9c4fb419c35f23d3035f4dddf85bbf",
+        "3459af3a469e6bff55a5d53ef37e5e1eab9c4fb419c35f23d3035f4dddf85bbf",
+        "3459af3a469e6bff55a5d53ef37e5e1eab9c4fb419c35f23d3035f4dddf85bbf",
+        "3459af3a469e6bff55a5d53ef37e5e1eab9c4fb419c35f23d3035f4dddf85bbf",
+        "3459af3a469e6bff55a5d53ef37e5e1eab9c4fb419c35f23d3035f4dddf85bbf",
+        "3459af3a469e6bff55a5d53ef37e5e1eab9c4fb419c35f23d3035f4dddf85bbf"
+      ],
+      "final_MSD_A2": [
+        0.05181182,
+        0.05181182,
+        0.05181182,
+        0.05181182,
+        0.05181182,
+        0.05181182,
+        0.05181182,
+        0.05181182
+      ],
+      "final_meV_at": [
+        0.0040386292,
+        0.0040386292,
+        0.0040386292,
+        0.0040386292,
+        0.0040386292,
+        0.0040386292,
+        0.0040386292,
+        0.0040386292
+      ]
+    },
+    {
+      "model": "LOUPFV45",
+      "count": 8,
+      "reported_states": 1,
+      "timed_rebuilds": [
+        291
+      ],
+      "trajectory_sha256": [
+        "cd00f016be074bafa6f67e9c6825f2d1703d5207c5839d7d496f971dde16ef90",
+        "cd00f016be074bafa6f67e9c6825f2d1703d5207c5839d7d496f971dde16ef90",
+        "cd00f016be074bafa6f67e9c6825f2d1703d5207c5839d7d496f971dde16ef90",
+        "cd00f016be074bafa6f67e9c6825f2d1703d5207c5839d7d496f971dde16ef90",
+        "cd00f016be074bafa6f67e9c6825f2d1703d5207c5839d7d496f971dde16ef90",
+        "cd00f016be074bafa6f67e9c6825f2d1703d5207c5839d7d496f971dde16ef90",
+        "cd00f016be074bafa6f67e9c6825f2d1703d5207c5839d7d496f971dde16ef90",
+        "cd00f016be074bafa6f67e9c6825f2d1703d5207c5839d7d496f971dde16ef90"
+      ],
+      "final_MSD_A2": [
+        0.05096534,
+        0.05096534,
+        0.05096534,
+        0.05096534,
+        0.05096534,
+        0.05096534,
+        0.05096534,
+        0.05096534
+      ],
+      "final_meV_at": [
+        0.0036387787,
+        0.0036387787,
+        0.0036387787,
+        0.0036387787,
+        0.0036387787,
+        0.0036387787,
+        0.0036387787,
+        0.0036387787
+      ]
+    }
+  ],
+  "replay_metric": "Distinct printed trajectories within a model: initial energy/stress, all 21 nve reports, rebuild and energy summaries; no claim below print resolution.",
+  "movement_first_of_each_model": [
+    {
+      "closest_A": 1.68026,
+      "max_abs_meV_at": 0.0076568522,
+      "final_meV_at": 0.0040386292,
+      "final_K": 263.3046,
+      "T_K_range": [
+        245.7412,
+        300.0
+      ],
+      "final_MSD_A2": 0.05181182,
+      "final_fraction_gt_1A": 0.0,
+      "rebuilds": 302
+    },
+    {
+      "closest_A": 1.67893,
+      "max_abs_meV_at": 0.0064390928,
+      "final_meV_at": 0.0036387787,
+      "final_K": 276.2977,
+      "T_K_range": [
+        256.3297,
+        300.0
+      ],
+      "final_MSD_A2": 0.05096534,
+      "final_fraction_gt_1A": 0.0,
+      "rebuilds": 306
+    }
+  ],
+  "binary_ids": [
+    {
+      "order": "ABBABAAB",
+      "build_id": "9fafba39dfbe022f",
+      "A_id": "f3fa9533ccd3a502",
+      "B_id": "9959a575152cafc8",
+      "xyz_id": "a4143e7b57ebc353",
+      "device": "0",
+      "sm": "89",
+      "driver": "13020",
+      "runtime": "13020",
+      "gpu": "NVIDIA RTX 4000 Ada Generation"
+    },
+    {
+      "order": "ABBABAAB",
+      "build_id": "9fafba39dfbe022f",
+      "A_id": "9959a575152cafc8",
+      "B_id": "f3fa9533ccd3a502",
+      "xyz_id": "a4143e7b57ebc353",
+      "device": "0",
+      "sm": "89",
+      "driver": "13020",
+      "runtime": "13020",
+      "gpu": "NVIDIA RTX 4000 Ada Generation"
+    }
+  ],
+  "diagnostics": "Exclusive gpu_guard.py and two idle samples before each launch. nvidia-smi sampled every 250 ms, approximate windows ending at nve_clock timestamps. Duty is rebuilds/timed steps; sampled GPU utilization reported separately. No clock or power adjustment.",
+  "evidence_directory": "/mnt/homes/zwingel/loup-f3r-check/ace-inference-7f46f5007c",
+  "preflight": {
+    "guard": "[guard] util=0/0 apps=0 mem=2MiB 15:47:20 CET",
+    "raw_sha256": {
+      "evidence/pre.log": "112961ae4937fc8e57e27536421b452dc41e3ba2c70db711ffde49e07d8a70b4",
+      "evidence/pre-gpu.csv": "d9cd0e974a6b5e72c9503d56d7819d2c36ee300beebb68324f3788e0bbfa2602"
+    }
+  },
+  "processes": [
+    {
+      "guard": "[guard] util=0/0 apps=0 mem=2MiB 15:48:05 CET",
+      "raw_sha256": {
+        "evidence/fwd.log": "ce88283bdb57ee50bc8c7d17b9703166e9c5747eddfb56963f5d9887292945d4",
+        "evidence/fwd-gpu.csv": "802313b3f5a3427da461d376630136ad20e0a22c34a947b3ebb154930c582441"
+      }
+    },
+    {
+      "guard": "[guard] util=0/0 apps=0 mem=2MiB 15:49:03 CET",
+      "raw_sha256": {
+        "evidence/rev.log": "7318679dd21dce34d49d13972ae3e272307cddfd38aaf2732cddaa649e758d53",
+        "evidence/rev-gpu.csv": "1777939f0dee521a1464fc5dff72caa48f62128b441c2d22266550ed33440a13"
+      }
+    }
+  ],
+  "columns": [
+    "model",
+    "wall_s",
+    "ns_atom_step",
+    "timed_rebuilds",
+    "max_sampled_used_bytes",
+    "n_gpu",
+    "SM_mean_MHz",
+    "SM_min_MHz",
+    "SM_max_MHz",
+    "memory_min_MHz",
+    "memory_max_MHz",
+    "util_min_pct",
+    "util_max_pct",
+    "power_min_W",
+    "power_max_W",
+    "min_C",
+    "max_C",
+    "util_mean_pct",
+    "rebuild_duty_pct",
+    "ms_step"
+  ],
+  "rows": [
+    [
+      "LOUPFV44",
+      4.62331834,
+      194.666035,
+      287,
+      225509376,
+      19,
+      2284.7368,
+      210.0,
+      2400.0,
+      405.0,
+      8551.0,
+      0.0,
+      98.0,
+      11.22,
+      96.5,
+      37.0,
+      50.0,
+      92.8421,
+      6.042105,
+      0.973330177
+    ],
+    [
+      "LOUPFV45",
+      4.97149915,
+      209.32628,
+      291,
+      225509376,
+      20,
+      2390.25,
+      2385.0,
+      2400.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      96.27,
+      99.11,
+      50.0,
+      53.0,
+      98.0,
+      6.126316,
+      1.0466314
+    ],
+    [
+      "LOUPFV45",
+      4.97904695,
+      209.644082,
+      291,
+      225509376,
+      20,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      98.17,
+      99.72,
+      54.0,
+      56.0,
+      98.0,
+      6.126316,
+      1.048220411
+    ],
+    [
+      "LOUPFV44",
+      4.62845961,
+      194.88251,
+      287,
+      225509376,
+      18,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      97.22,
+      99.0,
+      56.0,
+      58.0,
+      98.0,
+      6.042105,
+      0.974412549
+    ],
+    [
+      "LOUPFV45",
+      4.98172641,
+      209.756901,
+      291,
+      225509376,
+      20,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      86.0,
+      98.0,
+      98.08,
+      100.93,
+      58.0,
+      61.0,
+      96.8,
+      6.126316,
+      1.048784507
+    ],
+    [
+      "LOUPFV44",
+      4.63047032,
+      194.967171,
+      287,
+      225509376,
+      19,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      98.76,
+      101.04,
+      61.0,
+      63.0,
+      98.0,
+      6.042105,
+      0.974835857
+    ],
+    [
+      "LOUPFV44",
+      4.63785658,
+      195.278172,
+      287,
+      225509376,
+      18,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      98.97,
+      100.36,
+      63.0,
+      64.0,
+      98.0,
+      6.042105,
+      0.976390859
+    ],
+    [
+      "LOUPFV45",
+      4.98241639,
+      209.785953,
+      291,
+      225509376,
+      20,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      99.72,
+      102.53,
+      64.0,
+      66.0,
+      98.0,
+      6.126316,
+      1.048929766
+    ],
+    [
+      "LOUPFV45",
+      4.98222729,
+      209.777991,
+      291,
+      225509376,
+      20,
+      2276.25,
+      210.0,
+      2385.0,
+      405.0,
+      8551.0,
+      0.0,
+      98.0,
+      12.23,
+      101.2,
+      49.0,
+      62.0,
+      93.1,
+      6.126316,
+      1.048889956
+    ],
+    [
+      "LOUPFV44",
+      4.63164055,
+      195.016444,
+      287,
+      225509376,
+      19,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      99.35,
+      100.22,
+      61.0,
+      64.0,
+      98.0,
+      6.042105,
+      0.975082221
+    ],
+    [
+      "LOUPFV44",
+      4.63781225,
+      195.276305,
+      287,
+      225509376,
+      18,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      99.33,
+      100.75,
+      64.0,
+      66.0,
+      98.0,
+      6.042105,
+      0.976381526
+    ],
+    [
+      "LOUPFV45",
+      4.99035327,
+      210.120138,
+      291,
+      225509376,
+      20,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      100.51,
+      102.98,
+      66.0,
+      67.0,
+      98.0,
+      6.126316,
+      1.050600688
+    ],
+    [
+      "LOUPFV44",
+      4.64943684,
+      195.765762,
+      287,
+      225509376,
+      19,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      87.0,
+      98.0,
+      100.37,
+      102.19,
+      68.0,
+      69.0,
+      96.8421,
+      6.042105,
+      0.978828808
+    ],
+    [
+      "LOUPFV45",
+      4.99403551,
+      210.275179,
+      291,
+      225509376,
+      20,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      101.06,
+      103.89,
+      68.0,
+      70.0,
+      98.0,
+      6.126316,
+      1.051375897
+    ],
+    [
+      "LOUPFV45",
+      4.99907118,
+      210.487208,
+      291,
+      225509376,
+      20,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      102.98,
+      104.38,
+      70.0,
+      71.0,
+      98.0,
+      6.126316,
+      1.052436038
+    ],
+    [
+      "LOUPFV44",
+      4.64539941,
+      195.595765,
+      287,
+      225509376,
+      19,
+      2385.0,
+      2385.0,
+      2385.0,
+      8551.0,
+      8551.0,
+      86.0,
+      98.0,
+      101.72,
+      103.5,
+      69.0,
+      71.0,
+      96.7368,
+      6.042105,
+      0.977978823
+    ]
+  ],
+  "paired_terminal_counts": {
+    "atoms": "304010124",
+    "s1_edges": "7859288362",
+    "s2_edges": "7859288362",
+    "draw": "ee4e3225091d757f",
+    "uid_fnv": "59009f2b4842a211",
+    "parent_fnv": "6a924d0ec472bd93",
+    "low_fnv": "2c3b1176bb32424f",
+    "slot_fnv": "7fad2c618fecab15"
+  },
+  "activation_energies_eV": [
+    -39313.7582395717,
+    -39368.9669290407
+  ],
+  "device_sample_range_MHz": [
+    210.0,
+    2400.0
+  ]
+}
