@@ -31,3 +31,19 @@ Score old and added configurations for both F and T, including configurations in
 Bind native replay to the signed input order and every logged epoch hash. Count presentations and first global update (one-based; 0 means no presentation) for the exact configuration and its parent. Require equal slots and low replays across F/T and backbones. Keep the protected tail separate from ordinary rotation. Frame visits are not force-site gradients. For all predictions check the signed model, native executable and head, core correction, frame/site order, atomic numbers, finite outputs and original reference components. Require agreement with corresponding signed long120 predictions on matched DEV sites before interpreting either probe.
 
 Pool squared residual components over sites and all three seeds, then take the square root (meV/Å). Use 10,000 paired multinomial draws (NumPy `default_rng(20261217)`, 50 blocks of 200), restarting per population. Keep each DEV pair together and each TRAIN-only parent’s configurations together across seeds, arms and epochs. Resample whole parents within each addition count. Compute paired contrasts within draws, reporting 2.5% and 97.5% quantiles, conditional on the fits. These exploratory intervals are unadjusted. Label distributions, other configurations, interference between updates and optimization history can all alter error; observed visit counts do not identify a causal dose response.
+
+## Signed order audit
+
+[Presentation counts](rotate_gap.dose.json) · [TRAIN payload commitment](rotate_gap.families.json) · [Private ordinal join](../../tools/loup_f3r_data/rotate_gap.replay.py)
+
+The CPU proof describes the planned orders, not completed training. It binds 72 epochs × two modes × three seeds. **All 2,046 matched TRAIN parents have exactly one ordinary G row and no additions.** Eight also have one protected sibling. Exact visits in F24 and T24 are identical: 14,582 / 14,604 / 14,606 by seed; the eight siblings account for another 192 visits per seed. First update is unchanged for every matched row. There are 5,312 frame–fit combinations with seven visits and 826 with eight, none unseen. Common thus equals full, unlike historical flat M5 (169 / 188 / 171 unseen in the same three seeds).
+
+Mean presentations per eligible configuration per seed, independent of backbone. Added rows in F are ineligible, not sampled zeros. All eligible supplement rows are seen by E24. The exact triplet equality holds separately for each configuration, parent and seed, not only for the means.
+
+| Additions | F24 old | T24 old | T24 added | F72 old | T72 old | T72 added |
+|---|---:|---:|---:|---:|---:|---:|
+| +1 | 7.148 | 4.000 | 3.148 | 21.445 | 11.148 | 10.297 |
+| +2 | 7.130 | 2.400 | 2.365 | 21.391 | 7.130 | 7.130 |
+| +3 | 7.143 | 1.803 | 1.780 | 21.430 | 5.367 | 5.354 |
+
+The first pass starts on the old row. Median first update for added rows in +1 / +2 / +3 is 20,472 / 27,545 / 34,469, compared with 6,982 / 6,516.5 / 6,959 on old rows. Exposure bins therefore also reflect when training first encounters a configuration.

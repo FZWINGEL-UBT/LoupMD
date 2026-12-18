@@ -1,0 +1,925 @@
+{
+  "common": 2046,
+  "draw": "20e56b4ae2c54f064585b53c5ca3565934fc2f81f51826193a34331c0ab04425",
+  "freeze": "24c9a570cede7d1d794390033cac67b63101c4447fc9ce2b7768261b303ea1c8",
+  "historical_flat": {
+    "G": {
+      "total": [
+        14410,
+        14731,
+        14447
+      ],
+      "unseen": [
+        1,
+        0,
+        1
+      ]
+    },
+    "M5": {
+      "total": [
+        4786,
+        4800,
+        4847
+      ],
+      "unseen": [
+        169,
+        188,
+        171
+      ]
+    }
+  },
+  "history": "7f5041bbcdbd9d92373db77565518d55944010ae1ecb24efa376c6adfecc7fef",
+  "pairs": "c6f2ec8e4ee4997b48e99665747b2ace272a9ed4d29843cd970a6b377e7f0860",
+  "pool": "d000cf66a4b3f675879a90829f65b85b26cd5c3bb4126c894e942861ec666b39",
+  "proof": "c452fdd243c3c8a7a89e182a4a86b2d296d940f1103c810d265804ec077b0071",
+  "script": "9ea177efc7716cc34bcc433ceebb3f59dcfd7001cf4d99e4bcb5ab414f1b0762",
+  "support": {
+    "added": {
+      "0": 2046
+    },
+    "ordinary_G": {
+      "1": 2046
+    },
+    "protected": {
+      "0": 2038,
+      "1": 8
+    }
+  },
+  "terminal": {
+    "F24": {
+      "+1_added": {
+        "eligible": false,
+        "first_update_median": null,
+        "frames": 512,
+        "parent_first_update_median": 6982.0,
+        "parent_visits": [
+          3664,
+          3661,
+          3655
+        ],
+        "total": [
+          0,
+          0,
+          0
+        ],
+        "unseen": null,
+        "visits_histogram": null
+      },
+      "+1_old": {
+        "eligible": true,
+        "first_update_median": 6982.0,
+        "frames": 512,
+        "parent_first_update_median": 6982.0,
+        "parent_visits": [
+          3664,
+          3661,
+          3655
+        ],
+        "total": [
+          3664,
+          3661,
+          3655
+        ],
+        "unseen": [
+          0,
+          0,
+          0
+        ],
+        "visits_histogram": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1308,
+          228
+        ]
+      },
+      "+2_added": {
+        "eligible": false,
+        "first_update_median": null,
+        "frames": 1024,
+        "parent_first_update_median": 6516.5,
+        "parent_visits": [
+          3649,
+          3649,
+          3654
+        ],
+        "total": [
+          0,
+          0,
+          0
+        ],
+        "unseen": null,
+        "visits_histogram": null
+      },
+      "+2_old": {
+        "eligible": true,
+        "first_update_median": 6516.5,
+        "frames": 512,
+        "parent_first_update_median": 6516.5,
+        "parent_visits": [
+          3649,
+          3649,
+          3654
+        ],
+        "total": [
+          3649,
+          3649,
+          3654
+        ],
+        "unseen": [
+          0,
+          0,
+          0
+        ],
+        "visits_histogram": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1336,
+          200
+        ]
+      },
+      "+3_added": {
+        "eligible": false,
+        "first_update_median": null,
+        "frames": 1536,
+        "parent_first_update_median": 6959.0,
+        "parent_visits": [
+          3654,
+          3657,
+          3661
+        ],
+        "total": [
+          0,
+          0,
+          0
+        ],
+        "unseen": null,
+        "visits_histogram": null
+      },
+      "+3_old": {
+        "eligible": true,
+        "first_update_median": 6959.0,
+        "frames": 512,
+        "parent_first_update_median": 6959.0,
+        "parent_visits": [
+          3654,
+          3657,
+          3661
+        ],
+        "total": [
+          3654,
+          3657,
+          3661
+        ],
+        "unseen": [
+          0,
+          0,
+          0
+        ],
+        "visits_histogram": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1316,
+          220
+        ]
+      },
+      "matched": {
+        "eligible": true,
+        "first_update_median": 6952.5,
+        "frames": 2046,
+        "parent_first_update_median": 6930.0,
+        "parent_visits": [
+          14774,
+          14796,
+          14798
+        ],
+        "total": [
+          14582,
+          14604,
+          14606
+        ],
+        "unseen": [
+          0,
+          0,
+          0
+        ],
+        "visits_histogram": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          5312,
+          826
+        ]
+      }
+    },
+    "F72": {
+      "+1_added": {
+        "eligible": false,
+        "first_update_median": null,
+        "frames": 512,
+        "parent_first_update_median": 6982.0,
+        "parent_visits": [
+          10992,
+          10983,
+          10965
+        ],
+        "total": [
+          0,
+          0,
+          0
+        ],
+        "unseen": null,
+        "visits_histogram": null
+      },
+      "+1_old": {
+        "eligible": true,
+        "first_update_median": 6982.0,
+        "frames": 512,
+        "parent_first_update_median": 6982.0,
+        "parent_visits": [
+          10992,
+          10983,
+          10965
+        ],
+        "total": [
+          10992,
+          10983,
+          10965
+        ],
+        "unseen": [
+          0,
+          0,
+          0
+        ],
+        "visits_histogram": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1308,
+          0,
+          0,
+          228
+        ]
+      },
+      "+2_added": {
+        "eligible": false,
+        "first_update_median": null,
+        "frames": 1024,
+        "parent_first_update_median": 6516.5,
+        "parent_visits": [
+          10947,
+          10947,
+          10962
+        ],
+        "total": [
+          0,
+          0,
+          0
+        ],
+        "unseen": null,
+        "visits_histogram": null
+      },
+      "+2_old": {
+        "eligible": true,
+        "first_update_median": 6516.5,
+        "frames": 512,
+        "parent_first_update_median": 6516.5,
+        "parent_visits": [
+          10947,
+          10947,
+          10962
+        ],
+        "total": [
+          10947,
+          10947,
+          10962
+        ],
+        "unseen": [
+          0,
+          0,
+          0
+        ],
+        "visits_histogram": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1336,
+          0,
+          0,
+          200
+        ]
+      },
+      "+3_added": {
+        "eligible": false,
+        "first_update_median": null,
+        "frames": 1536,
+        "parent_first_update_median": 6959.0,
+        "parent_visits": [
+          10962,
+          10971,
+          10983
+        ],
+        "total": [
+          0,
+          0,
+          0
+        ],
+        "unseen": null,
+        "visits_histogram": null
+      },
+      "+3_old": {
+        "eligible": true,
+        "first_update_median": 6959.0,
+        "frames": 512,
+        "parent_first_update_median": 6959.0,
+        "parent_visits": [
+          10962,
+          10971,
+          10983
+        ],
+        "total": [
+          10962,
+          10971,
+          10983
+        ],
+        "unseen": [
+          0,
+          0,
+          0
+        ],
+        "visits_histogram": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1316,
+          0,
+          0,
+          220
+        ]
+      },
+      "matched": {
+        "eligible": true,
+        "first_update_median": 6952.5,
+        "frames": 2046,
+        "parent_first_update_median": 6930.0,
+        "parent_visits": [
+          44322,
+          44388,
+          44394
+        ],
+        "total": [
+          43746,
+          43812,
+          43818
+        ],
+        "unseen": [
+          0,
+          0,
+          0
+        ],
+        "visits_histogram": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          5312,
+          0,
+          0,
+          826
+        ]
+      }
+    },
+    "T24": {
+      "+1_added": {
+        "eligible": true,
+        "first_update_median": 20472.0,
+        "frames": 512,
+        "parent_first_update_median": 6982.0,
+        "parent_visits": [
+          3664,
+          3661,
+          3655
+        ],
+        "total": [
+          1616,
+          1613,
+          1607
+        ],
+        "unseen": [
+          0,
+          0,
+          0
+        ],
+        "visits_histogram": [
+          0,
+          0,
+          0,
+          1308,
+          228
+        ]
+      },
+      "+1_old": {
+        "eligible": true,
+        "first_update_median": 6982.0,
+        "frames": 512,
+        "parent_first_update_median": 6982.0,
+        "parent_visits": [
+          3664,
+          3661,
+          3655
+        ],
+        "total": [
+          2048,
+          2048,
+          2048
+        ],
+        "unseen": [
+          0,
+          0,
+          0
+        ],
+        "visits_histogram": [
+          0,
+          0,
+          0,
+          0,
+          1536
+        ]
+      },
+      "+2_added": {
+        "eligible": true,
+        "first_update_median": 27545.0,
+        "frames": 1024,
+        "parent_first_update_median": 6516.5,
+        "parent_visits": [
+          3649,
+          3649,
+          3654
+        ],
+        "total": [
+          2396,
+          2421,
+          2449
+        ],
+        "unseen": [
+          0,
+          0,
+          0
+        ],
+        "visits_histogram": [
+          0,
+          0,
+          1950,
+          1122
+        ]
+      },
+      "+2_old": {
+        "eligible": true,
+        "first_update_median": 6516.5,
+        "frames": 512,
+        "parent_first_update_median": 6516.5,
+        "parent_visits": [
+          3649,
+          3649,
+          3654
+        ],
+        "total": [
+          1253,
+          1228,
+          1205
+        ],
+        "unseen": [
+          0,
+          0,
+          0
+        ],
+        "visits_histogram": [
+          0,
+          0,
+          922,
+          614
+        ]
+      },
+      "+3_added": {
+        "eligible": true,
+        "first_update_median": 34469.0,
+        "frames": 1536,
+        "parent_first_update_median": 6959.0,
+        "parent_visits": [
+          3654,
+          3657,
+          3661
+        ],
+        "total": [
+          2727,
+          2739,
+          2737
+        ],
+        "unseen": [
+          0,
+          0,
+          0
+        ],
+        "visits_histogram": [
+          0,
+          1013,
+          3595
+        ]
+      },
+      "+3_old": {
+        "eligible": true,
+        "first_update_median": 6959.0,
+        "frames": 512,
+        "parent_first_update_median": 6959.0,
+        "parent_visits": [
+          3654,
+          3657,
+          3661
+        ],
+        "total": [
+          927,
+          918,
+          924
+        ],
+        "unseen": [
+          0,
+          0,
+          0
+        ],
+        "visits_histogram": [
+          0,
+          303,
+          1233
+        ]
+      },
+      "matched": {
+        "eligible": true,
+        "first_update_median": 6952.5,
+        "frames": 2046,
+        "parent_first_update_median": 6930.0,
+        "parent_visits": [
+          14774,
+          14796,
+          14798
+        ],
+        "total": [
+          14582,
+          14604,
+          14606
+        ],
+        "unseen": [
+          0,
+          0,
+          0
+        ],
+        "visits_histogram": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          5312,
+          826
+        ]
+      }
+    },
+    "T72": {
+      "+1_added": {
+        "eligible": true,
+        "first_update_median": 20472.0,
+        "frames": 512,
+        "parent_first_update_median": 6982.0,
+        "parent_visits": [
+          10992,
+          10983,
+          10965
+        ],
+        "total": [
+          5280,
+          5274,
+          5262
+        ],
+        "unseen": [
+          0,
+          0,
+          0
+        ],
+        "visits_histogram": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1308,
+          0,
+          228
+        ]
+      },
+      "+1_old": {
+        "eligible": true,
+        "first_update_median": 6982.0,
+        "frames": 512,
+        "parent_first_update_median": 6982.0,
+        "parent_visits": [
+          10992,
+          10983,
+          10965
+        ],
+        "total": [
+          5712,
+          5709,
+          5703
+        ],
+        "unseen": [
+          0,
+          0,
+          0
+        ],
+        "visits_histogram": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1308,
+          228
+        ]
+      },
+      "+2_added": {
+        "eligible": true,
+        "first_update_median": 27545.0,
+        "frames": 1024,
+        "parent_first_update_median": 6516.5,
+        "parent_visits": [
+          10947,
+          10947,
+          10962
+        ],
+        "total": [
+          7298,
+          7298,
+          7308
+        ],
+        "unseen": [
+          0,
+          0,
+          0
+        ],
+        "visits_histogram": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          2672,
+          400
+        ]
+      },
+      "+2_old": {
+        "eligible": true,
+        "first_update_median": 6516.5,
+        "frames": 512,
+        "parent_first_update_median": 6516.5,
+        "parent_visits": [
+          10947,
+          10947,
+          10962
+        ],
+        "total": [
+          3649,
+          3649,
+          3654
+        ],
+        "unseen": [
+          0,
+          0,
+          0
+        ],
+        "visits_histogram": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1336,
+          200
+        ]
+      },
+      "+3_added": {
+        "eligible": true,
+        "first_update_median": 34469.0,
+        "frames": 1536,
+        "parent_first_update_median": 6959.0,
+        "parent_visits": [
+          10962,
+          10971,
+          10983
+        ],
+        "total": [
+          8223,
+          8224,
+          8226
+        ],
+        "unseen": [
+          0,
+          0,
+          0
+        ],
+        "visits_histogram": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          2975,
+          1633
+        ]
+      },
+      "+3_old": {
+        "eligible": true,
+        "first_update_median": 6959.0,
+        "frames": 512,
+        "parent_first_update_median": 6959.0,
+        "parent_visits": [
+          10962,
+          10971,
+          10983
+        ],
+        "total": [
+          2739,
+          2747,
+          2757
+        ],
+        "unseen": [
+          0,
+          0,
+          0
+        ],
+        "visits_histogram": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          973,
+          563
+        ]
+      },
+      "matched": {
+        "eligible": true,
+        "first_update_median": 6952.5,
+        "frames": 2046,
+        "parent_first_update_median": 6930.0,
+        "parent_visits": [
+          44322,
+          44388,
+          44394
+        ],
+        "total": [
+          43746,
+          43812,
+          43818
+        ],
+        "unseen": [
+          0,
+          0,
+          0
+        ],
+        "visits_histogram": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          5312,
+          0,
+          0,
+          826
+        ]
+      }
+    }
+  },
+  "visits": "1bd9210bfd36da0b4c95ebcaecb5d335112b62689ff2ad927667d18633a36686"
+}
