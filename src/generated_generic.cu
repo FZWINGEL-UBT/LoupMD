@@ -1495,7 +1495,18 @@ __global__ void __launch_bounds__(256, 3) gconv_bwd_planes_comb_h2(
 #if !defined(LOUP_HIP)
 static int parse_msgf_h16_fmt(float& inv_sM) {
     const char* e = std::getenv("LOUP_LP_MSGF_H16");
-    if (!e || !e[0] || e[0] == '0') { inv_sM = 1.0f; return 0; }
+    if (!e || !e[0]) {
+        const char* lp = std::getenv("LOUP_LOW_PRECISION");
+        if (lp && (std::strcmp(lp, "1") == 0 || std::strcmp(lp, "fp16") == 0)) {
+            const char* xe = std::getenv("LOUP_MSGF_EXP");
+            const int ex = (xe && xe[0]) ? std::atoi(xe) : 2;
+            inv_sM = ldexpf(1.0f, -ex);
+            return 1;
+        }
+        inv_sM = 1.0f;
+        return 0;
+    }
+    if (e[0] == '0') { inv_sM = 1.0f; return 0; }
     if (std::strcmp(e, "fp16") == 0 || std::strcmp(e, "1") == 0) {
         const char* xe = std::getenv("LOUP_MSGF_EXP");
         const int ex = (xe && xe[0]) ? std::atoi(xe) : 2;

@@ -3598,7 +3598,14 @@ void GenericModel::record(const GenericPassInputs& in) {
                     const char* me = std::getenv("LOUP_LP_MSGF_H16");
                     int msgf_fmt = 0;
                     float msgf_sM = 1.0f;
-                    if (me && me[0] && me[0] != '0') {
+                    if (!me || !me[0]) {
+                        const char* lp = std::getenv("LOUP_LOW_PRECISION");
+                        if (lp && (std::strcmp(lp, "1") == 0 || std::strcmp(lp, "fp16") == 0)) {
+                            const char* xe = std::getenv("LOUP_MSGF_EXP");
+                            msgf_fmt = 1;
+                            msgf_sM = std::ldexp(1.0f, (xe && xe[0]) ? std::atoi(xe) : 2);
+                        }
+                    } else if (me[0] != '0') {
                         if (std::strcmp(me, "fp16") == 0 || std::strcmp(me, "1") == 0) {
                             const char* xe = std::getenv("LOUP_MSGF_EXP");
                             msgf_fmt = 1;
