@@ -17,6 +17,7 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "model.hpp"
@@ -149,34 +150,37 @@ __global__ LOUP_HIP_BOUNDS(128) void pm_gather_kernel(int N, PmeP p, const unsig
         int base[3];
         float m[3][P], dm[3][P], d2m[3][P];
         stencil<P, H>(frac, i, p.d, base, m, dm, d2m);
-        double f0 = 0.0, g[3] = {0, 0, 0}, h[6] = {0, 0, 0, 0, 0, 0};  // h: uu 00 01 02 11 12 22
+        using A = typename std::conditional<std::is_same<R, float>::value, float, double>::type;
+        A f0 = A(0), ga[3] = {A(0), A(0), A(0)}, ha[6] = {A(0), A(0), A(0), A(0), A(0), A(0)};  // h: uu 00 01 02 11 12 22
         for (int x = 0; x < P; ++x) {
             const int gx = (base[0] + x) % p.d.k[0];
             for (int y = 0; y < P; ++y) {
                 const int gy = (base[1] + y) % p.d.k[1];
                 const size_t row = ((size_t)gx * p.d.k[1] + gy) * p.d.k[2];
-                double sz = 0.0, sdz = 0.0, sd2z = 0.0;
+                A sz = A(0), sdz = A(0), sd2z = A(0);
                 for (int z = 0; z < P; ++z) {
-                    const double q = (double)phi[row + (base[2] + z) % p.d.k[2]];
-                    sz += q * m[2][z];
-                    sdz += q * dm[2][z];
-                    if (H) sd2z += q * d2m[2][z];
+                    const A q = (A)phi[row + (base[2] + z) % p.d.k[2]];
+                    sz += q * (A)m[2][z];
+                    sdz += q * (A)dm[2][z];
+                    if (H) sd2z += q * (A)d2m[2][z];
                 }
-                const double mxy = (double)m[0][x] * m[1][y];
+                const A mxy = (A)m[0][x] * (A)m[1][y];
                 f0 += mxy * sz;
-                g[0] += (double)dm[0][x] * m[1][y] * sz;
-                g[1] += (double)m[0][x] * dm[1][y] * sz;
-                g[2] += mxy * sdz;
+                ga[0] += (A)dm[0][x] * (A)m[1][y] * sz;
+                ga[1] += (A)m[0][x] * (A)dm[1][y] * sz;
+                ga[2] += mxy * sdz;
                 if (H) {
-                    h[0] += (double)d2m[0][x] * m[1][y] * sz;
-                    h[1] += (double)dm[0][x] * dm[1][y] * sz;
-                    h[2] += (double)dm[0][x] * m[1][y] * sdz;
-                    h[3] += (double)m[0][x] * d2m[1][y] * sz;
-                    h[4] += (double)m[0][x] * dm[1][y] * sdz;
-                    h[5] += mxy * sd2z;
+                    ha[0] += (A)d2m[0][x] * (A)m[1][y] * sz;
+                    ha[1] += (A)dm[0][x] * (A)dm[1][y] * sz;
+                    ha[2] += (A)dm[0][x] * (A)m[1][y] * sdz;
+                    ha[3] += (A)m[0][x] * (A)d2m[1][y] * sz;
+                    ha[4] += (A)m[0][x] * (A)dm[1][y] * sdz;
+                    ha[5] += mxy * sd2z;
                 }
             }
         }
+        const double g[3] = {(double)ga[0], (double)ga[1], (double)ga[2]};
+        const double h[6] = {(double)ha[0], (double)ha[1], (double)ha[2], (double)ha[3], (double)ha[4], (double)ha[5]};
         if (MODE != 2) {
             double gc[3];
 #pragma unroll
