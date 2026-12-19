@@ -58,6 +58,11 @@ struct GateArgs {
     // (hgemm2_f32a_gate with lin_l), so res_l is never stored: res_l holds the saved gout_l = g (lin_l s + res_l), the
     // gate logit's reverse taken through it (d gp = (1 - sg) sum dgout gout_l)
     int rform = 0;
+    // Opt-in LOUP_LP_GOUT_H16 (auto under LOUP_LOW_PRECISION=1|fp16 for MH-1 vform degrees):
+    // forward gated store writes gout_l as __half scaled by h16_scale (= w2f_sA[l]);
+    // W_2 forward reads __half via cp.async; gate_bwd_tile_128 reads __half * h16_inv_scale.
+    float h16_scale = 0.0f;
+    float h16_inv_scale = 0.0f;
 };
 // Runs the projection fused with degree l's gate (M = natoms (2l + 1), N = C) when the GEMM's plan and shape allow;
 // false: nothing launched (the caller runs the plain GEMM and the gate kernel for l). Backward: dgout_l = A[M, K] @
@@ -91,7 +96,7 @@ void hgemm2_f32a(int M, int N, int K, const float* A, float sA, const void* B, f
                  cudaStream_t stream, float beta = 0.0f, float* ws = nullptr, size_t ws_bytes = 0);
 // Opt-in LOUP_LP_MSGF_H16=fp16|bf16: write C as scaled __half (fmt=1) or __nv_bfloat16 (fmt=2).
 void hgemm2_lp_f32a_h16(int M, int N, int K, const float* A, float sA, const void* B, float os, void* C_h16,
-                        int fmt, cudaStream_t stream);
+                        int fmt, cudaStream_t stream, bool a_h16 = false);
 void hgemm2_f32a_variant(int v, int M, int N, int K, const float* A, float sA, const void* B, float oscale, float* C,
                          cudaStream_t stream, float beta = 0.0f, float* ws = nullptr, size_t ws_bytes = 0);
 void hgemm2_split_t(int R, int Cc, const float* w, int e, void* out, cudaStream_t stream);

@@ -108,6 +108,11 @@ __device__ __forceinline__ void h2f_tile_epilogue(unsigned char* hsm, int M, int
                         *reinterpret_cast<float2*>(ga.out + (int64_t)r * N + n0 + cl) =
                             make_float2(gg.x * fmaf(v.x, s, acc[i][j][2 * h] * oscale),
                                         gg.y * fmaf(v.y, s, acc[i][j][2 * h + 1] * oscale));
+                    } else if (ga.h16_scale != 0.0f) {
+                        const float v0 = gg.x * ((acc[i][j][2 * h] * oscale) * s);
+                        const float v1 = gg.y * ((acc[i][j][2 * h + 1] * oscale) * s);
+                        *reinterpret_cast<__half2*>(reinterpret_cast<__half*>(ga.out) + (int64_t)r * N + n0 + cl) =
+                            __floats2half2_rn(v0 * ga.h16_scale, v1 * ga.h16_scale);
                     } else {
                         *reinterpret_cast<float2*>(ga.out + (int64_t)r * N + n0 + cl) = make_float2(
                             gg.x * ((acc[i][j][2 * h] * oscale) * s), gg.y * ((acc[i][j][2 * h + 1] * oscale) * s));
@@ -608,7 +613,10 @@ hgemm2_64x128_kernel(int M, int N, int K, const __half* __restrict__ A, const __
             if constexpr (DEG > 1) {
                 for (int li = tid; li < 4 * rows; li += 256) {
                     const int64_t off = (int64_t)(m0 + (li >> 2)) * N + n0 + 32 * (li & 3);
-                    if (g.lin_l) prefetch_l2(g.lin_l + off);
+                    if (g.lin_l) {
+                        if (g.h16_inv_scale != 0.0f) prefetch_l2(reinterpret_cast<const __half*>(g.lin_l) + off);
+                        else prefetch_l2(g.lin_l + off);
+                    }
                     if (g.res_l) prefetch_l2(g.res_l + off);
                 }
             }
@@ -1242,7 +1250,10 @@ hgemm2_lp_64x128_kernel(int M, int N, int K, const __half* __restrict__ A, const
             if constexpr (DEG > 1) {
                 for (int li = tid; li < 4 * rows; li += 256) {
                     const int64_t off = (int64_t)(m0 + (li >> 2)) * N + n0 + 32 * (li & 3);
-                    if (g.lin_l) prefetch_l2(g.lin_l + off);
+                    if (g.lin_l) {
+                        if (g.h16_inv_scale != 0.0f) prefetch_l2(reinterpret_cast<const __half*>(g.lin_l) + off);
+                        else prefetch_l2(g.lin_l + off);
+                    }
                     if (g.res_l) prefetch_l2(g.res_l + off);
                 }
             }
@@ -1398,7 +1409,7 @@ void h2_debug_log_once(H2LabMode lm, H2LowPrecMode lp, int cc, int sms) {
             kLNames[(int)lm], kPNames[(int)lp], cc, sms);
 }
 
-template <int FMT>
+template <int FMT, bool A_H16 = false>
 __global__ void __launch_bounds__(256, 2)
 hgemm2f_lp_128x128_h16_kernel(int M, int N, int K, const float* __restrict__ A, float sA, const __half* __restrict__ B,
                           float oscale, void* __restrict__ C_raw) {
@@ -1414,6 +1425,8 @@ hgemm2f_lp_128x128_h16_kernel(int M, int N, int K, const float* __restrict__ A, 
     const bool aok0 = m0 + cr < M, aok1 = m0 + cr + 64 < M;
     const float* ag0 = A + (int64_t)(aok0 ? m0 + cr : m0) * K + cj * 8;
     const float* ag1 = A + (int64_t)(aok1 ? m0 + cr + 64 : m0) * K + cj * 8;
+    const __half* ah0 = reinterpret_cast<const __half*>(A) + (int64_t)(aok0 ? m0 + cr : m0) * K + cj * 8;
+    const __half* ah1 = reinterpret_cast<const __half*>(A) + (int64_t)(aok1 ? m0 + cr + 64 : m0) * K + cj * 8;
     const __half* bg0 = B + (int64_t)(n0 + cr) * K + cj * 8;
     const __half* bg1 = B + (int64_t)(n0 + cr + 64) * K + cj * 8;
     const unsigned swz0 = (unsigned)swz(cr, cj), swz1 = (unsigned)swz(cr + 64, cj);
@@ -1422,11 +1435,16 @@ hgemm2f_lp_128x128_h16_kernel(int M, int N, int K, const float* __restrict__ A, 
 
     auto stage_b_step = [&](int st, int kt) {
         const int k0 = kt * BK;
+        if constexpr (A_H16) {
+            cp16(stage_a(st) + swz0, ah0 + k0, aok0);
+            cp16(stage_a(st) + swz1, ah1 + k0, aok1);
+        }
         cp16(stage_b(st) + swz0, bg0 + k0, true);
         cp16(stage_b(st) + swz1, bg1 + k0, true);
         asm volatile("cp.async.commit_group;");
     };
     auto stage_a_step = [&](int st, int kt) {
+        if constexpr (A_H16) return;
         const int k0 = kt * BK;
         auto one = [&](bool ok, const float* ag, unsigned swz_o) {
             const float4 v0 = ok ? __ldg(reinterpret_cast<const float4*>(ag + k0)) : make_float4(0.f, 0.f, 0.f, 0.f);
@@ -1501,7 +1519,7 @@ hgemm2f_lp_128x128_h16_kernel(int M, int N, int K, const float* __restrict__ A, 
         }
 }
 
-template <int FMT>
+template <int FMT, bool A_H16 = false>
 __global__ void __launch_bounds__(256, 3)
 hgemm2f_lp_64x128_h16_kernel(int M, int N, int K, const float* __restrict__ A, float sA, const __half* __restrict__ B,
                          float oscale, void* __restrict__ C_raw) {
@@ -1520,6 +1538,7 @@ hgemm2f_lp_64x128_h16_kernel(int M, int N, int K, const float* __restrict__ A, f
     const int cr = tid >> 2, cj = tid & 3;
     const bool aok = m0 + cr < M;
     const float* ag = A + (int64_t)(aok ? m0 + cr : m0) * K + cj * 8;
+    const __half* ah = reinterpret_cast<const __half*>(A) + (int64_t)(aok ? m0 + cr : m0) * K + cj * 8;
     const bool bok0 = !TAIL || (n0 + cr < Np);
     const bool bok1 = !TAIL || (n0 + cr + 64 < Np);
     const __half* bg0 = B + (int64_t)(bok0 ? n0 + cr : 0) * Kp + cj * 8;
@@ -1550,6 +1569,7 @@ hgemm2f_lp_64x128_h16_kernel(int M, int N, int K, const float* __restrict__ A, f
             cvt_b(bg0, bok0, swz0);
             cvt_b(bg1, bok1, swz1);
         } else {
+            if constexpr (A_H16) cp16(stage_a(st, 0) + swz0, ah + k0, aok);
             cp16(stage_b(st) + swz0, bg0 + k0, bok0);
             cp16(stage_b(st) + swz1, bg1 + k0, bok1);
             asm volatile("cp.async.commit_group;");
@@ -1557,6 +1577,7 @@ hgemm2f_lp_64x128_h16_kernel(int M, int N, int K, const float* __restrict__ A, f
     };
 
     auto stage_a_step = [&](int st, int kt) {
+        if constexpr (A_H16) return;
         const int k0 = kt * BK;
         const bool k_lo = !TAIL || (k0 + cj * 8 < K);
         const bool k_hi = !TAIL || (k0 + cj * 8 + 4 < K);
@@ -1711,15 +1732,25 @@ hgemm2f_lp_64x128_h16_kernel(int M, int N, int K, const float* __restrict__ A, f
 
 
 void hgemm2_tiles_f32a_h16(int M, int N, int K, const float* A, float sA, const __half* B, float os, void* C_h16,
-                           int fmt, cudaStream_t stream) {
+                           int fmt, cudaStream_t stream, bool a_h16 = false) {
     if (M >= 20000 && N >= 512) {
         const dim3 g128(N / 128, (M + 127) / 128);
-        if (fmt == 1) hgemm2f_lp_128x128_h16_kernel<1><<<g128, 256, 32768, stream>>>(M, N, K, A, sA, B, os, C_h16);
-        else hgemm2f_lp_128x128_h16_kernel<2><<<g128, 256, 32768, stream>>>(M, N, K, A, sA, B, os, C_h16);
+        if (a_h16) {
+            if (fmt == 1) hgemm2f_lp_128x128_h16_kernel<1, true><<<g128, 256, 32768, stream>>>(M, N, K, A, sA, B, os, C_h16);
+            else hgemm2f_lp_128x128_h16_kernel<2, true><<<g128, 256, 32768, stream>>>(M, N, K, A, sA, B, os, C_h16);
+        } else {
+            if (fmt == 1) hgemm2f_lp_128x128_h16_kernel<1, false><<<g128, 256, 32768, stream>>>(M, N, K, A, sA, B, os, C_h16);
+            else hgemm2f_lp_128x128_h16_kernel<2, false><<<g128, 256, 32768, stream>>>(M, N, K, A, sA, B, os, C_h16);
+        }
     } else {
         const dim3 g((N + 127) / 128, (M + 63) / 64);
-        if (fmt == 1) hgemm2f_lp_64x128_h16_kernel<1><<<g, 256, 24576, stream>>>(M, N, K, A, sA, B, os, C_h16);
-        else hgemm2f_lp_64x128_h16_kernel<2><<<g, 256, 24576, stream>>>(M, N, K, A, sA, B, os, C_h16);
+        if (a_h16) {
+            if (fmt == 1) hgemm2f_lp_64x128_h16_kernel<1, true><<<g, 256, 24576, stream>>>(M, N, K, A, sA, B, os, C_h16);
+            else hgemm2f_lp_64x128_h16_kernel<2, true><<<g, 256, 24576, stream>>>(M, N, K, A, sA, B, os, C_h16);
+        } else {
+            if (fmt == 1) hgemm2f_lp_64x128_h16_kernel<1, false><<<g, 256, 24576, stream>>>(M, N, K, A, sA, B, os, C_h16);
+            else hgemm2f_lp_64x128_h16_kernel<2, false><<<g, 256, 24576, stream>>>(M, N, K, A, sA, B, os, C_h16);
+        }
     }
 }
 
@@ -1754,10 +1785,14 @@ void hgemm2_tiles_init() {
     set(hgemm2_64x128_kernel<5, true>);
     // Opt-in low-precision tiles
     set(hgemm2f_lp_128x128_kernel);
-    set(hgemm2f_lp_128x128_h16_kernel<1>);
-    set(hgemm2f_lp_128x128_h16_kernel<2>);
-    set(hgemm2f_lp_64x128_h16_kernel<1>);
-    set(hgemm2f_lp_64x128_h16_kernel<2>);
+    set(hgemm2f_lp_128x128_h16_kernel<1, false>);
+    set(hgemm2f_lp_128x128_h16_kernel<2, false>);
+    set(hgemm2f_lp_128x128_h16_kernel<1, true>);
+    set(hgemm2f_lp_128x128_h16_kernel<2, true>);
+    set(hgemm2f_lp_64x128_h16_kernel<1, false>);
+    set(hgemm2f_lp_64x128_h16_kernel<2, false>);
+    set(hgemm2f_lp_64x128_h16_kernel<1, true>);
+    set(hgemm2f_lp_64x128_h16_kernel<2, true>);
     auto set_lp = [&](auto lp_tag) {
         constexpr int LP = decltype(lp_tag)::value;
         set(hgemm2f_lp_64x128_kernel<LP, 0, false, false>);

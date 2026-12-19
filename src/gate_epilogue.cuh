@@ -53,7 +53,10 @@ __device__ __forceinline__ void gate_bwd_tile(float* sC, const float* sS, const 
 #pragma unroll
                 for (int m = 0; m < DEG; ++m) {
                     const int64_t idx = ((int64_t)(a0 + aj) * DEG + m) * N + c;
-                    li[j][m] = ok ? g.lin_l[idx] : 0.0f;
+                    li[j][m] = ok ? (g.h16_inv_scale != 0.0f
+                                         ? __half2float(reinterpret_cast<const __half*>(g.lin_l)[idx]) * g.h16_inv_scale
+                                         : g.lin_l[idx])
+                                  : 0.0f;
                     rl[j][m] = ok && !g.vform && g.res_l ? g.res_l[idx] : 0.0f;
                 }
             }
@@ -156,7 +159,10 @@ __device__ __forceinline__ void gate_bwd_tile_128(float* sC, const float* sS, co
 #pragma unroll
                 for (int m = 0; m < DEG; ++m) {
                     const int64_t idx = ((int64_t)(a0 + aj) * DEG + m) * N + c;
-                    li[j][m] = ok ? g.lin_l[idx] : 0.0f;
+                    li[j][m] = ok ? (g.h16_inv_scale != 0.0f
+                                         ? __half2float(reinterpret_cast<const __half*>(g.lin_l)[idx]) * g.h16_inv_scale
+                                         : g.lin_l[idx])
+                                  : 0.0f;
                     rl[j][m] = ok && !g.vform && g.res_l ? g.res_l[idx] : 0.0f;
                 }
             }
