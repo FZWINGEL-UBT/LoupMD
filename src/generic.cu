@@ -3593,9 +3593,34 @@ void GenericModel::record(const GenericPassInputs& in) {
             fork();
             for (int l = 0; l < 4; ++l) {
                 lane(l);
-                if (L->f2 && in.gemm_h2_fwd)  // LOUP_W2F_HALF (setup_w2f_half)
-                    in.gemm_h2_fwd(N * dimL(l), Cm, Cm, L->gout[l], L->w2f_sA[l], L->w2fh[l], L->w2f_oscale[l],
-                                   L->msgf[l], 0.0f);
+                if (L->f2 && in.gemm_h2_fwd) {  // LOUP_W2F_HALF (setup_w2f_half)
+#if !defined(LOUP_HIP)
+                    const char* me = std::getenv("LOUP_LP_MSGF_H16");
+                    int msgf_fmt = 0;
+                    float msgf_sM = 1.0f;
+                    if (me && me[0] && me[0] != '0') {
+                        if (std::strcmp(me, "fp16") == 0 || std::strcmp(me, "1") == 0) {
+                            const char* xe = std::getenv("LOUP_MSGF_EXP");
+                            msgf_fmt = 1;
+                            msgf_sM = std::ldexp(1.0f, (xe && xe[0]) ? std::atoi(xe) : 2);
+                        } else if (std::strcmp(me, "bf16") == 0 || std::strcmp(me, "2") == 0) {
+                            msgf_fmt = 2;
+                        }
+                    }
+                    const bool is_dd66 = L->prod && std::strcmp(L->prod->sig, "dd662f9d3a2b5b2b") == 0;
+                    const bool is_ae0a_ro1 = L->prod && std::strcmp(L->prod->sig, "ae0a447b65f4fcd4") == 0 &&
+                                             L->ro_folded && L->readout == 1 && L->ro_H == 16 &&
+                                             L->prod->ro1_128 != nullptr && L->C_out <= 512 &&
+                                             !in.atom_energy && !in.features && !L->lin_compact;
+                    if (msgf_fmt > 0 && Cm == 512 && L->h2 && in.gemm_h2_gate &&
+                        ((is_dd66 && !in.features && !L->lin_compact) || is_ae0a_ro1))
+                        hgemm2_lp_f32a_h16(N * dimL(l), Cm, Cm, L->gout[l], L->w2f_sA[l], L->w2fh[l],
+                                           L->w2f_oscale[l] * msgf_sM, L->msgf[l], msgf_fmt, st);
+                    else
+#endif
+                        in.gemm_h2_fwd(N * dimL(l), Cm, Cm, L->gout[l], L->w2f_sA[l], L->w2fh[l], L->w2f_oscale[l],
+                                       L->msgf[l], 0.0f);
+                }
                 else
                     run_gemm(false, N * dimL(l), Cm, Cm, 1.0f, L->gout[l], Cm, L->W_2[l], Cm, 0.0f, L->msgf[l], Cm);
             }

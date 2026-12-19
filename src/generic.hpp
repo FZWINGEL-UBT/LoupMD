@@ -89,6 +89,9 @@ bool hgemm2_wants_split_k(int M, int N, int K, size_t ws_bytes);
 // (hgemm2_split_k); null: never split.
 void hgemm2_f32a(int M, int N, int K, const float* A, float sA, const void* B, float oscale, float* C,
                  cudaStream_t stream, float beta = 0.0f, float* ws = nullptr, size_t ws_bytes = 0);
+// Opt-in LOUP_LP_MSGF_H16=fp16|bf16: write C as scaled __half (fmt=1) or __nv_bfloat16 (fmt=2).
+void hgemm2_lp_f32a_h16(int M, int N, int K, const float* A, float sA, const void* B, float os, void* C_h16,
+                        int fmt, cudaStream_t stream);
 void hgemm2_f32a_variant(int v, int M, int N, int K, const float* A, float sA, const void* B, float oscale, float* C,
                          cudaStream_t stream, float beta = 0.0f, float* ws = nullptr, size_t ws_bytes = 0);
 void hgemm2_split_t(int R, int Cc, const float* w, int e, void* out, cudaStream_t stream);

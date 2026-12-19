@@ -985,6 +985,11 @@ void hgemm2_f32a(int M, int N, int K, const float* A, float sA, const void* B, f
     hgemm2_f32a_variant(kHFwdVariant, M, N, K, A, sA, B, oscale, C, stream, beta, ws, ws_bytes);
 }
 
+void hgemm2_lp_f32a_h16(int M, int N, int K, const float* A, float sA, const void* B, float os, void* C_h16,
+                        int fmt, cudaStream_t stream) {
+    hgemm2_tiles_f32a_h16(M, N, K, A, sA, static_cast<const __half*>(B), os, C_h16, fmt, stream);
+}
+
 int64_t hgemm2_pad_elems(int Nr, int Kc) {
     return (int64_t)((Nr + kHN - 1) / kHN * kHN) * ((Kc + kHK - 1) / kHK * kHK);
 }
@@ -6800,6 +6805,10 @@ void hgemm2_f32a_variant(int /*v*/, int M, int N, int K, const float* A, float s
 void hgemm2_f32a(int M, int N, int K, const float* A, float sA, const void* B, float oscale, float* C,
                  cudaStream_t stream, float beta, float* ws, size_t ws_bytes) {
     hgemm2_f32a_variant(1, M, N, K, A, sA, B, oscale, C, stream, beta, ws, ws_bytes);
+}
+
+void hgemm2_lp_f32a_h16(int, int, int, const float*, float, const void*, float, void*, int, cudaStream_t) {
+    throw std::runtime_error("hgemm2_lp_f32a_h16 unavailable in LOUP_HIP build");
 }
 
 void hgemm2_f32a_rows(int M, int N, int K, const float* A, float sA, const void* B, float oscale, float* C,
