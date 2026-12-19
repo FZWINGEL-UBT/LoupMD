@@ -7,6 +7,7 @@
 #include "thermo.hpp"
 #include "cell.hpp"
 #include "tiled.hpp"
+#include "sp_bfp16.hpp"
 #include "dispersion/term.hpp"
 #include <cstddef>
 
@@ -7156,6 +7157,7 @@ struct TiledState {
     bool host_state = false;
     bool hstate_mmap = false;      // SSD-backed mmap exact-FP32 host-wavefront pool (LOUP_TILE_HSTATE_MMAP=<dir>)
     bool hstate_pageable = false;  // anonymous hugepage RAM host-wavefront pool staged via pinned P.in/P.out
+    bool hstate_bfp16 = false;     // opt-in Sp-BFP-16 (1.969x smaller hx/hdx pool, LOUP_TILE_HSTATE_BFP16=1)
     std::vector<HostBufferGuard> hx, hdx;
     struct MmapBuf {
         void* p = nullptr;
@@ -9514,6 +9516,8 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                 st->hstate_pageable = (pg_env == 1) || (pg_env < 0 && (double)pool_tot > 0.55 * avail_ram);
             }
             if (st->hstate_mmap || st->hstate_pageable) {
+                const char* bfp_env = std::getenv("LOUP_TILE_HSTATE_BFP16");
+                st->hstate_bfp16 = (bfp_env && bfp_env[0] == '1');
                 st->hx_mm = std::vector<TiledState::MmapBuf>((size_t)Lh * 4);
                 st->hdx_mm = std::vector<TiledState::MmapBuf>((size_t)Lh * 4);
             } else {
@@ -9550,8 +9554,9 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
         size_t widest_w = 0;
         for (int t = 0; t < Lh; ++t)
             for (int l = 0; l < h->gen->hand_count(t); ++l) {
-                const size_t bytes = (size_t)layer_rows * width(t, l) * sizeof(float);
-                widest_w = std::max(widest_w, (size_t)width(t, l));
+                const size_t w_el = (size_t)width(t, l);
+                const size_t bytes = (size_t)layer_rows * (st->hstate_bfp16 ? loup::sp_bfp16::row_bytes(w_el) : w_el * sizeof(float));
+                widest_w = std::max(widest_w, w_el);
                 if (st->host_state) {
                     if (st->hstate_mmap) {
                         const char* dir = tile_hstate_mmap_dir();
@@ -10653,17 +10658,35 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                         const float* src = hxp(0, l);
                         if (host_staged && tt.n_local > 0) {
                             float* dst_l = sg + o;
-                            const float* src_l = src + tt.hbase * w;
-                            par_rows(tt.n_local, w, [&](int64_t a0, int64_t a1) {
-                                std::memcpy(dst_l + a0 * w, src_l + a0 * w, (size_t)(a1 - a0) * w * 4);
-                            });
+                            if (st->hstate_bfp16) {
+                                const size_t rb = loup::sp_bfp16::row_bytes((size_t)w);
+                                const uint8_t* src_b = reinterpret_cast<const uint8_t*>(src) + (size_t)tt.hbase * rb;
+                                par_rows(tt.n_local, w, [&](int64_t a0, int64_t a1) {
+                                    for (int64_t i = a0; i < a1; ++i)
+                                        loup::sp_bfp16::decode_row(src_b + (size_t)i * rb, dst_l + i * w, (size_t)w);
+                                });
+                            } else {
+                                const float* src_l = src + tt.hbase * w;
+                                par_rows(tt.n_local, w, [&](int64_t a0, int64_t a1) {
+                                    std::memcpy(dst_l + a0 * w, src_l + a0 * w, (size_t)(a1 - a0) * w * 4);
+                                });
+                            }
                         }
                         if (g_n > 0) {
                             float* dst = sg + o + (int64_t)tt.n_local * w;
-                            par_rows(g_n, w, [&](int64_t a0, int64_t a1) {
-                                for (int64_t g = a0; g < a1; ++g)
-                                    std::memcpy(dst + g * w, src + (int64_t)tt.h_ghost[(size_t)g] * w, w * 4);
-                            });
+                            if (st->hstate_bfp16) {
+                                const size_t rb = loup::sp_bfp16::row_bytes((size_t)w);
+                                const uint8_t* src_b = reinterpret_cast<const uint8_t*>(src);
+                                par_rows(g_n, w, [&](int64_t a0, int64_t a1) {
+                                    for (int64_t g = a0; g < a1; ++g)
+                                        loup::sp_bfp16::decode_row(src_b + (size_t)tt.h_ghost[(size_t)g] * rb, dst + g * w, (size_t)w);
+                                });
+                            } else {
+                                par_rows(g_n, w, [&](int64_t a0, int64_t a1) {
+                                    for (int64_t g = a0; g < a1; ++g)
+                                        std::memcpy(dst + g * w, src + (int64_t)tt.h_ghost[(size_t)g] * w, w * 4);
+                                });
+                            }
                         }
                         o += (int64_t)tt.rows * w;
                     }
@@ -10692,11 +10715,21 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                         int64_t o = 0;
                         for (int l = 0; l < h->gen->hand_count(0); ++l) {
                             const int64_t w = width(0, l);
-                            const float* src = hdxp(0, l) + tt.hbase * w;
+                            const float* src = hdxp(0, l);
                             float* dst = sg + o;
-                            par_rows(tt.n_local, w, [&](int64_t a0, int64_t a1) {
-                                std::memcpy(dst + a0 * w, src + a0 * w, (size_t)(a1 - a0) * w * 4);
-                            });
+                            if (st->hstate_bfp16) {
+                                const size_t rb = loup::sp_bfp16::row_bytes((size_t)w);
+                                const uint8_t* src_b = reinterpret_cast<const uint8_t*>(src) + (size_t)tt.hbase * rb;
+                                par_rows(tt.n_local, w, [&](int64_t a0, int64_t a1) {
+                                    for (int64_t i = a0; i < a1; ++i)
+                                        loup::sp_bfp16::decode_row(src_b + (size_t)i * rb, dst + i * w, (size_t)w);
+                                });
+                            } else {
+                                const float* src_l = src + tt.hbase * w;
+                                par_rows(tt.n_local, w, [&](int64_t a0, int64_t a1) {
+                                    std::memcpy(dst + a0 * w, src_l + a0 * w, (size_t)(a1 - a0) * w * 4);
+                                });
+                            }
                             o += (int64_t)tt.n_local * w;
                         }
                         return 0;
@@ -10728,8 +10761,9 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                         const TileList& tt = *tp;
                         for (int l = 0; l < h->gen->hand_count(0); ++l) {
                             const size_t w = (size_t)width(0, l);
-                            st->hx_mm[(size_t)l].discard((size_t)tt.hbase * w * 4, (size_t)tt.n_local * w * 4);
-                            st->hdx_mm[(size_t)l].discard((size_t)tt.hbase * w * 4, (size_t)tt.n_local * w * 4);
+                            const size_t rb = st->hstate_bfp16 ? loup::sp_bfp16::row_bytes(w) : w * 4;
+                            st->hx_mm[(size_t)l].discard((size_t)tt.hbase * rb, (size_t)tt.n_local * rb);
+                            st->hdx_mm[(size_t)l].discard((size_t)tt.hbase * rb, (size_t)tt.n_local * rb);
                         }
                         return 0;
                     }) != 0)
@@ -10777,13 +10811,24 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                         int64_t o = 0;
                         for (int l = 0; l < h->gen->hand_count(0); ++l) {
                             const int64_t w = width(0, l);
-                            float* dst_x = hxp(0, l) + tt.hbase * w;
-                            float* dst_dx = hdxp(0, l) + tt.hbase * w;
                             const float* src = so + o;
-                            par_rows(tt.n_local, w, [&](int64_t a0, int64_t a1) {
-                                std::memcpy(dst_x + a0 * w, src + a0 * w, (size_t)(a1 - a0) * w * 4);
-                                std::memset(dst_dx + a0 * w, 0, (size_t)(a1 - a0) * w * 4);
-                            });
+                            if (st->hstate_bfp16) {
+                                const size_t rb = loup::sp_bfp16::row_bytes((size_t)w);
+                                uint8_t* dst_xb = reinterpret_cast<uint8_t*>(hxp(0, l)) + (size_t)tt.hbase * rb;
+                                uint8_t* dst_dxb = reinterpret_cast<uint8_t*>(hdxp(0, l)) + (size_t)tt.hbase * rb;
+                                par_rows(tt.n_local, w, [&](int64_t a0, int64_t a1) {
+                                    for (int64_t i = a0; i < a1; ++i)
+                                        loup::sp_bfp16::encode_row(src + i * w, dst_xb + (size_t)i * rb, (size_t)w);
+                                    std::memset(dst_dxb + (size_t)a0 * rb, 0, (size_t)(a1 - a0) * rb);
+                                });
+                            } else {
+                                float* dst_x = hxp(0, l) + tt.hbase * w;
+                                float* dst_dx = hdxp(0, l) + tt.hbase * w;
+                                par_rows(tt.n_local, w, [&](int64_t a0, int64_t a1) {
+                                    std::memcpy(dst_x + a0 * w, src + a0 * w, (size_t)(a1 - a0) * w * 4);
+                                    std::memset(dst_dx + a0 * w, 0, (size_t)(a1 - a0) * w * 4);
+                                });
+                            }
                             o += (int64_t)tt.n_local * w;
                         }
                         return 0;
@@ -10827,13 +10872,28 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                         const float* gsrc = so + o;
                         // Local rows [0, N) map contiguously to [tt.hbase, tt.hbase + N): direct vectorized add!
                         if (N > 0) {
-                            float* d_loc = d + tt.hbase * w;
-                            par_rows(N, w, [&](int64_t a0, int64_t a1) {
-                                const size_t cnt = (size_t)(a1 - a0) * (size_t)w;
-                                float* dst = d_loc + a0 * w;
-                                const float* src = gsrc + a0 * w;
-                                for (size_t j = 0; j < cnt; ++j) dst[j] += src[j];
-                            });
+                            if (st->hstate_bfp16) {
+                                const size_t rb = loup::sp_bfp16::row_bytes((size_t)w);
+                                uint8_t* db = reinterpret_cast<uint8_t*>(d) + (size_t)tt.hbase * rb;
+                                par_rows(N, w, [&](int64_t a0, int64_t a1) {
+                                    std::vector<float> tmp((size_t)w);
+                                    for (int64_t i = a0; i < a1; ++i) {
+                                        uint8_t* rp = db + (size_t)i * rb;
+                                        loup::sp_bfp16::decode_row(rp, tmp.data(), (size_t)w);
+                                        const float* src = gsrc + i * w;
+                                        for (int64_t c = 0; c < w; ++c) tmp[(size_t)c] += src[c];
+                                        loup::sp_bfp16::encode_row(tmp.data(), rp, (size_t)w);
+                                    }
+                                });
+                            } else {
+                                float* d_loc = d + tt.hbase * w;
+                                par_rows(N, w, [&](int64_t a0, int64_t a1) {
+                                    const size_t cnt = (size_t)(a1 - a0) * (size_t)w;
+                                    float* dst = d_loc + a0 * w;
+                                    const float* src = gsrc + a0 * w;
+                                    for (size_t j = 0; j < cnt; ++j) dst[j] += src[j];
+                                });
+                            }
                         }
                         // Ghost rows [N, rows) may alias; partition by destination row bucket without virtual calls.
                         const int64_t G = rows - N;
@@ -10842,20 +10902,30 @@ static int evaluate_tiled_impl(LoupHandle* h, int n_atoms, const int* atomic_num
                             const int64_t work = G * w;
                             int k = (int)std::min<int64_t>(8, std::max<int64_t>(1, work / (1 << 20)));
                             k = std::min<int>(k, host_pool().size());
-                            if (k <= 1) {
-                                for (int64_t g = 0; g < G; ++g) {
-                                    float* row = d + (int64_t)hg[g] * w;
-                                    const float* src = gsrc + (N + g) * w;
+                            auto add_ghost_row = [&](int64_t g, std::vector<float>& tmp) {
+                                const int64_t hr = (int64_t)hg[g];
+                                const float* src = gsrc + (N + g) * w;
+                                if (st->hstate_bfp16) {
+                                    const size_t rb = loup::sp_bfp16::row_bytes((size_t)w);
+                                    uint8_t* rp = reinterpret_cast<uint8_t*>(d) + (size_t)hr * rb;
+                                    loup::sp_bfp16::decode_row(rp, tmp.data(), (size_t)w);
+                                    for (int64_t c = 0; c < w; ++c) tmp[(size_t)c] += src[c];
+                                    loup::sp_bfp16::encode_row(tmp.data(), rp, (size_t)w);
+                                } else {
+                                    float* row = d + hr * w;
                                     for (int64_t c = 0; c < w; ++c) row[c] += src[c];
                                 }
+                            };
+                            if (k <= 1) {
+                                std::vector<float> tmp(st->hstate_bfp16 ? (size_t)w : 0);
+                                for (int64_t g = 0; g < G; ++g) add_ghost_row(g, tmp);
                             } else {
                                 host_pool().parallel_for(k, [&](int tid) {
+                                    std::vector<float> tmp(st->hstate_bfp16 ? (size_t)w : 0);
                                     for (int64_t g = 0; g < G; ++g) {
                                         const int64_t hr = (int64_t)hg[g];
                                         if (((hr >> 6) % k) != tid) continue;
-                                        float* row = d + hr * w;
-                                        const float* src = gsrc + (N + g) * w;
-                                        for (int64_t c = 0; c < w; ++c) row[c] += src[c];
+                                        add_ghost_row(g, tmp);
                                     }
                                 });
                             }
