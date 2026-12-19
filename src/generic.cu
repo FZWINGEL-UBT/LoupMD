@@ -1082,8 +1082,9 @@ void GenericModel::load(const Bundle& b) {
                std::strcmp(lp, "0") != 0 && std::strcmp(lp, "off") != 0 && std::strcmp(lp, "false") != 0) {
         // Arch-calibrated low-precision conv default:
         //   - HBM datacenter (sm_80/sm_90): h2bwd (+553 us OMAT-5k, +2.19 ms OMAT-20k, +564 us MH-1 on A100)
-        //   - GDDR Blackwell/Ada (sm_120/sm_89): tbl (+61-89 us OMAT-5k, +238 us OMAT-20k, +69 us MH-1 on G4)
-        conv_lp_mode_ = device_cc_in({{8, 0}, {9, 0}}) ? 2 : 1;
+        //   - sm_86/sm_89 (measured 19 Dec 2026): h2bwd beats tbl on OMAT-0-M (-218..-241 us Ada, -477..-559 us A4000)
+        //   - GDDR Blackwell (sm_120): tbl
+        conv_lp_mode_ = device_cc_in({{8, 0}, {8, 6}, {8, 9}, {9, 0}}) ? 2 : 1;
     }
 #ifndef LOUP_CONV_TABLE_FP32
     auto f32_to_f16_rne = [](float x) -> uint16_t {
