@@ -1,6 +1,7 @@
 # Paired TRAIN-only size and recipe diagnostics
 
-This preregistration uses nested OMat24 TRAIN subsets and one fixed 2,048-frame
+This preregistration uses the [nested TRAIN release](CEILING_DATA.md)
+(OMat24) and one fixed 2,048-frame
 internal holdout. The holdout is not the long120 development panel or a final
 test. It never contributes to fitting, descriptor statistics or energy zeros.
 No external model, teacher, extra labels or post-fit shifts. Report all fits;
@@ -64,3 +65,27 @@ explicit approval for three fresh B and S fits each under P, on the original
 T data for 24 epochs. Only their terminal development scores would be
 contrasted with signed historical controls. No changed-recipe H72, promotion
 or production claim follows.
+
+## Score replay
+
+After the [runner](../../tools/loup_f3r_screen/ceiling.py) signs all 72
+fits, supply the independently communicated SHA256 of `results/ceiling.json`
+as `TRAINING`. Run the [scorer](../../tools/loup_f3r_data/ceiling_score.py)
+on the shared **CPU only**, using the same interpreter for replay:
+
+```sh
+export CUDA_VISIBLE_DEVICES='' OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+S=tools/loup_f3r_data/ceiling_score.py
+"$PY" -B "$S" score  "$TRAINING" "$OUT/ceiling_score.json"
+"$PY" -B "$S" verify "$TRAINING" "$OUT/ceiling_score.json"
+```
+
+`ARCH-RECIPE-SIZE-PASS` identifies an endpoint. `results.eval` is the
+fixed holdout, `core` the fixed FIT prefix, and `256`, `2048`, `16384`
+the respective full FIT populations. `gap-P-C` is the signed change in
+S−B. Check the signed ledger and XYZ prefixes, each fit and endpoint
+digest, native core, every frame/atom/Z and reference force before scoring.
+Require all 192 CSV-derived full-panel RMSEs to agree with the rounded
+native logs within 0.01 meV/Å. `transfer.numeric_condition` is the
+predeclared triage outcome, not permission to launch. Optional energy
+sidecars have no effect on the scores or the gate.
