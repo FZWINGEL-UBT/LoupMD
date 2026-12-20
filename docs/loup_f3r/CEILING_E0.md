@@ -1,0 +1,75 @@
+# Can a fixed element reference remove part of V44's energy error?
+
+This is a separate **post-fit diagnostic**. It does not change the [fitting
+comparison](CEILING_RUN.md), [official metrics or transfer rule](CEILING_SCORE.md),
+training, checkpoint bytes or model selection. No external, DEV or test data.
+The 2,048-frame internal monitor comes entirely from OMat24 TRAIN; it supplies
+neither a fit statistic nor a choice of correction.
+
+## Fixed comparison
+
+Use **all six** terminal V44 EMAs: recipes C and P, seeds 42/43/44, the
+16,384-frame fit only, epoch 32 (4,096 updates). Keep the original errors.
+Report both alternatives below for both recipes, on the full fit and the same
+untouched internal monitor, even if a correction hurts. Never choose a recipe,
+seed, iteration or checkpoint by these results. The smaller nested fits and
+other architectures are not inputs.
+
+The existing force export for each of those two splits adds
+`--energy-residuals NEW.csv` to `loup_f_forces CHECKPOINT omat24 PANEL.xyz`.
+The new file has zero-based `frame,atoms,residual_eV_atom`. The signed value is
+**model minus reference**, divided once by atom count, in eV/atom. The native
+analytic core and E0 are subtracted once on the reference side, exactly as
+in the trainer. The same forward pass supplies the scalar and forces. Without
+the option no energy output or extra device transfer is requested.
+
+Require the signed release, run, model and sidecar provenance, exact frame and
+atom order, finite values, and all 12 uncorrected sidecar RMSEs within **0.01
+meV/atom** of the corresponding native terminal fit/monitor values (two decimal
+places plus FP32 repeat tolerance). A mismatch invalidates the diagnostic;
+never widen tolerance or discard a seed. Keep all raw rows private.
+
+## Estimators and interpretation
+
+For each frame let `X[s,z] = count(s,z) / atoms(s)` and `r[s]` be the native
+residual above. Use the signed reduced formulas and site counts, with one
+unweighted observation per fit frame, not per atom. Fit each model separately,
+with **no intercept**, no cross-head sharing and no global routing. Require
+full column rank on the fit composition matrix. Fit all six before scoring
+any monitor errors.
+
+* **LS:** minimize `sum((r - X δ)^2)` on FIT in double precision.
+* **IRLS:** start at LS and take exactly 30 weighted least-squares steps for
+  the absolute-error objective. The fixed weight is
+  `1 / max(abs(r - X δ), 1e-8 eV/atom)`. The floor is our numerical convention.
+
+The additive atomic energy shift would be **−δ**, so the diagnostic per-atom
+residual is `r - X δ`. Convert to meV/atom only for reporting. Reconcile this
+with the corresponding total-energy shift before scoring. Report per-seed and
+pooled MAE and RMSE (pool errors, not predictions). For paired monitor changes,
+resample the sorted reduced formulas jointly across seeds and both recipes
+2,000 times with seed 20261217, recomputing each metric; show central 95%
+intervals conditional on the fitted models and shifts. A fit reduction alone
+is not evidence of transfer.
+
+This is the terminal-residual part of [Wu et al., Supplement S1H and Eq. 3](https://arxiv.org/pdf/2612.16718),
+not their initialization or per-epoch updates. They report a 1.1–1.5 meV/atom
+OMat24 validation MAE reduction on their own monitored subset. That is not an
+estimate for Loup-F. The fixed sum of per-atom constants has zero coordinate
+and strain derivatives: forces, stress, and differences at fixed composition
+cannot change. Absolute energies across stoichiometries can change; a balanced
+reaction cancels the shift if the same references are applied throughout.
+
+## What might transfer beyond reference energies?
+
+A different, conservative candidate is to retain V44's local low-degree
+Gram/Gaunt channels and projected higher products and add a zero-initialized
+**center-element linear skip** from its 80-component local site input to the
+atomic energy, alongside the existing nonlinear path. It would reuse the
+existing neighbor pass, with no global composition gate. Wu et al. [§III A–B,
+Fig. 2a](https://arxiv.org/pdf/2612.16718) found channel Gram matrices useful,
+but little test-error change from their linear term alone. V44 [already mixes
+projected products into those site inputs](../../tools/loup_f_gate1/README.md#learned-angular-density-products-before-site-communication-experimental-loupfv44);
+do not count them as a new feature. Unlike a constant reference, a linear
+**feature** path changes derivatives and needs a separate matched fit, exact
+force/stress adjoints, and MD checks. The present diagnostic cannot validate it.
