@@ -1715,3 +1715,66 @@ python3 "$GUARD" "$PY" -B "$L" 86 "$PKG/src86" -- \
 
 This verifies binary and library hashes and `ldd` resolution both before
 and inside the guard. Preserve the loader evidence and abort on mismatch.
+
+### Mixed T24 result: lower terminal force errors at higher training cost
+
+[Signed E24 DEV scores, paired contrasts and clocks](facto_development_e24.json)
+
+**At equal updates**, the FACTO-S reconstruction (F) had lower force
+RMSE and MAE than M, B and S for every seed, on every mask and both
+full heads. All corresponding paired 95% formula intervals excluded
+zero. In contrast to the M−B comparison, F had lower low-force errors
+than B on both low masks. This is a result for the **terminal EMA**,
+not evidence that the large training-loss excursions were harmless.
+
+| Mask | F RMSE / MAE | F−M RMSE [95%] | F−M MAE [95%] | F−B RMSE [95%] | F−S RMSE [95%] |
+|---|---:|---:|---:|---:|---:|
+| General | 169.35 / 104.91 | −24.56 [−27.08, −22.22] | −17.44 [−18.63, −16.41] | −33.15 [−35.90, −30.62] | −44.94 [−47.99, −42.10] |
+| Rare | 282.47 / 187.48 | −32.40 [−40.98, −24.68] | −26.24 [−30.59, −22.27] | −52.78 [−61.16, −44.34] | −71.43 [−82.87, −61.33] |
+| Low | 93.71 / 47.22 | −50.89 [−64.03, −38.21] | −26.25 [−29.93, −22.69] | −45.10 [−51.78, −38.80] | −64.68 [−84.47, −48.14] |
+| Validation-low | 68.66 / 34.09 | −26.25 [−33.66, −19.06] | −15.81 [−18.79, −12.94] | −33.03 [−41.97, −25.29] | −38.43 [−45.76, −31.19] |
+
+Forces in meV/Å. F−M RMSE changes for seeds 42/43/44 were −24.37 /
+−24.39 / −24.93 on general and −30.26 / −28.31 / −38.59 on rare.
+Omitting any single formula preserved the sign on all four masks.
+F−B low MAE was −26.39 [−29.58, −23.57]. The limits describe variation
+across formulas conditional on these three fits, not uncertainty over
+future fits or unseen test sets.
+
+| Full head | F force RMSE / MAE | F−M force RMSE | Energy M → F (meV/atom) | Tensile stress M → F (meV/Å³) |
+|---|---:|---:|---:|---:|
+| MatPES | 97.98 / 50.48 | −50.25 | 95.88 → 82.22 | 7.00 → 5.14 |
+| OMat24 | 194.75 / 118.83 | −25.44 | 76.37 → 77.37 | 79.64 → 78.90 |
+
+Energy and stress are pooled native RMSEs. OMat24 energy was slightly
+higher than M (+1.00 meV/atom, mixed signs across seeds); force gains
+did not transfer uniformly to every target.
+
+**Time and scope.** F and M training matched physical GPU and driver
+within each seed. These are historical runs, not interleaved timings.
+
+| Seed (host) | Native train seconds M → F | F/M | Process wall seconds M → F |
+|---|---:|---:|---:|
+| 42 (trillian) | 2,342.49 → 11,923.85 | 5.09× | 2,415.10 → 12,009.50 |
+| 43 (leto) | 1,357.10 → 10,595.87 | 7.81× | 1,429.27 → 10,681.08 |
+| 44 (leeloo) | 1,330.92 → 10,497.37 | 7.89× | 1,400.49 → 10,581.33 |
+
+Peak F host RSS was 99.82 GiB per fit. These observations do not measure
+equal-time accuracy or MD throughput, and are not a promotion decision.
+
+**Verification and limits.** Training `2c061775c09a…`, evaluation mirror
+`de02a03d5430…`, admission `33a3329deb5a…`, score `1a7cbeb3843e…`.
+All three F terminal models ran in one guarded trillian A4000 group
+after three idle observations. Pre-guard and in-guard records matched
+for all three native binaries and four libraries (`guard.log`
+`d9db7d249732…`). The replay reproduced the score byte for byte.
+Independent formula-count resampling from the component CSVs reproduced
+all four F−M force RMSE/MAE estimates and interval bounds within
+10⁻¹⁰ meV/Å.
+
+This DEV comparison uses the original head-ordered panel on the same
+SM86 device for all models. The separate 2,046-pair TRAIN-gap study's
+original shared-site check **failed** its 10⁻⁶ eV/Å RMS tolerance for
+all three F fits. Both hardware and frame grouping differed between the
+two exports. The DEV receipt is unchanged and makes no cross-device
+parity or matched TRAIN-gap claim.
