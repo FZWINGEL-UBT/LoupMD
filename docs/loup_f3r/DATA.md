@@ -1502,3 +1502,55 @@ python3 "$GUARD" "$PY" -B "$D" predict "$@"
 CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" score "$@"
 CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" verify "$@"
 ```
+
+### Transfer result: lower typical force errors and energy RMSE, not a general RMSE gain
+
+[Six terminal EMAs and historical contrasts](p_development_e24.json)
+
+**The nested gain transferred to general force MAE but not RMSE.**
+For every paired seed and both architectures, P reduced general MAE and
+increased general RMSE. The paired formula limits exclude zero for the MAE
+reductions, not for the RMSE increases. The result on rare forces is a
+warning: MIRAP-S RMSE **increased by 9.56** [2.24, 17.81] meV/Å.
+On the complete OMat24 head S also increased RMSE (+1.84 [0.15, 3.43])
+while reducing MAE (−1.97 [−2.45, −1.50]).
+
+| Long120 mask | Model | P RMSE / MAE | P−C RMSE [95%] | P−C MAE [95%] |
+|---|---|---:|---:|---:|
+| General | B | 205.04 / 127.46 | +2.54 [−0.62, 6.43] | −2.05 [−2.67, −1.44] |
+| General | S | 215.06 / 134.54 | +0.76 [−0.57, 2.10] | −2.24 [−2.76, −1.72] |
+| Rare | B | 338.31 / 229.62 | +3.06 [−1.26, 7.63] | +0.15 [−2.36, 2.61] |
+| Rare | S | 363.47 / 245.09 | +9.56 [2.24, 17.81] | +1.67 [−1.25, 4.78] |
+| Low | B | 137.59 / 69.35 | −1.22 [−4.78, 2.43] | −4.26 [−5.62, −2.88] |
+| Low | S | 147.00 / 75.95 | −11.39 [−28.03, 0.51] | −6.65 [−8.98, −4.51] |
+| Validation-low | B | 101.27 / 48.75 | −0.43 [−5.38, 4.79] | −4.15 [−5.75, −2.52] |
+| Validation-low | S | 103.59 / 52.73 | −3.50 [−7.90, 0.30] | −5.37 [−7.09, −3.66] |
+
+All forces are in meV/Å. Under P, S−B on general remains **+10.02**
+[5.61, 13.16] RMSE and **+7.08** [6.09, 8.01] MAE. Compared with C,
+the changes were −1.78 [−5.37, 1.00] and −0.19 [−0.88, 0.46].
+None of the four RMSE gap changes resolved. Low MAE moved toward S
+by 2.39 [0.06, 4.73], but still favored B by 6.60 [3.75, 9.39];
+these are unadjusted conditional intervals across multiple masks.
+
+| Head | Model | Energy RMSE C→P (meV/atom) | Stress RMSE C→P (meV/Å³) |
+|---|---|---:|---:|
+| OMat24 | B | 95.43→58.05 | 81.33→83.13 |
+| OMat24 | S | 76.03→61.22 | 80.62→83.13 |
+| MatPES | B | 98.46→92.87 | 9.63→7.27 |
+| MatPES | S | 104.81→96.09 | 8.29→7.11 |
+
+Every seed reduced energy RMSE for both heads, improved MatPES stress
+and worsened OMat24 stress. P therefore changes the trade-off; it does
+not eliminate the force gap or warrant an across-the-board recommendation.
+
+Evaluator `eaff824612`, training `87d446aae4c0…`, admission `a2feb547fc0d…`,
+score `b9117fa3312f…`. The original P MT44 was interrupted during E9.
+Amendment `31183e03afcd…` and disposition `be779489aef8…` admit only
+its independent same-device restart from the exact original zero, not
+a continuation or a choice between terminal fits. The canonical link,
+command, plan, BT44 partner, and replacement fit and terminal digests
+were checked before inference. Six P endpoints ran in one guarded job
+on trillian after three idle observations. CPU verification reproduced
+the receipt, including all historical S−B mask and head force contrasts
+against the archived horizon analysis to within 10⁻¹⁰ meV/Å.
