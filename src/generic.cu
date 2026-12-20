@@ -18,6 +18,18 @@
 #include "bundle.hpp"
 #include "generated_generic.cuh"
 namespace loup {
+void launch_conv_fwd_lp_mid_h16(cudaStream_t st, int N, int S, int I, const SplineGrid& sg, int perm, int psym,
+                                const int* rp, const int* snd, const float4* vl, const int* act_slab,
+                                const float2* act_t_sx, bool preloc, const int* sp, const uint2* lp_table,
+                                const uint4* lp_table4, const float4* dens, float lp_s1, float lp_s2, float lp_r21,
+                                float* const* x, float* const* mid, float* D, int var, float* const* zx, int lp_mode,
+                                float4 mid_sA);
+void launch_conv_bwd_lp_qh16(cudaStream_t st, int N, int S, int I, const SplineGrid& sg, int perm, int psym,
+                             const int* rp, const int* snd, const float4* vl, const int* act_slab,
+                             const float2* act_t_sx, bool preloc, const int* sp, const uint4* lp_table4,
+                             const float4* dens, float lp_s1, float lp_r21, float* const* x, float* const* dmid,
+                             const float* dD, float* const* dx, bool want_dx, float* edge_dvec, bool dvec_assign,
+                             float inv_sQ);
 void launch_conv_fwd_l2_lp(cudaStream_t st, int N, int C, int S, int I, const SplineGrid& sg, int perm, int psym,
                            const int* rp, const int* snd, const float4* vl, const int* act_slab, const float2* act_t_sx,
                            bool preloc, const int* sp, const uint2* packed, const uint2* lp_table,
@@ -148,6 +160,7 @@ struct GenericLayer {
     int w2h_exp[4] = {};
     float w2h_oscale[4] = {};
     bool h2 = false;
+    bool q_h16_folded = false;  // R5 #6 (LOUP_LP_Q_H16=1): hl_blin[1..3] pre-scaled by alpha_{l,k}
     // LOUP_W2F_HALF (setup_w2f_half): the panels of W_2[l]^T ([2][C_msg][C_msg] halves at 2^w2h_exp[l]), gout's split
     // scale and the output scales
     void* w2fh[4] = {};
@@ -1942,6 +1955,7 @@ bool GenericModel::drop_w2t_half() {
     if (!w2t_half_ && !w2f_half_ && !lin_half_ && !polar_h2_) return false;
     for (auto* L : layers_) {
         L->h2 = L->f2 = false;
+        L->q_h16_folded = false;
         for (auto& p : L->hl_flin) p.B = nullptr;
         for (auto& p : L->hl_fres) p.B = nullptr;
         for (auto& p : L->hl_blin) p.B = nullptr;
@@ -1992,6 +2006,45 @@ static int weight_exponent_dev(const float* w, int64_t n) {
     std::vector<float> h((size_t)n);
     CUDA_CHECK_THROW(cudaMemcpy(h.data(), w, (size_t)n * sizeof(float), cudaMemcpyDeviceToHost));
     return hgemm2_weight_exponent(h.data(), n);
+}
+// R5 #6 (LOUP_LP_Q_H16=1): pre-scale each path block k ([k*128 .. (k+1)*128)) of W_lin[l] [Kl, Kc] by alpha_{l,k}.
+__global__ void scale_wlin_alpha_kernel(int Kl, int Kc, const float* __restrict__ W, float a0, float a1, float a2,
+                                        float* __restrict__ out) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    const int64_t n = (int64_t)Kl * Kc;
+    if (i >= n) return;
+    const int k = (int)(i / Kc) >> 7;
+    const float a = (k == 0) ? a0 : ((k == 1) ? a1 : a2);
+    out[i] = W[i] * a;
+}
+// R5 #6 (LOUP_LP_Q_H16=1): in-place M^(2) and M^(3) CG-to-STF fold on dlin[2] [N,5,C2] and dlin[3] [N,7,C3] (kind 1/3).
+__global__ void dlin_cg_fold_kernel(int N, int C2, int C3, float* __restrict__ dlin2, float* __restrict__ dlin3) {
+    const int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    const int Cm = C2 > C3 ? C2 : C3;
+    const int a = (int)(idx / Cm);
+    const int c = (int)(idx % Cm);
+    if (a >= N) return;
+    if (c < C2) {
+        float* p = dlin2 + (int64_t)a * 5 * C2 + c;
+        const float g0 = p[0 * C2], g1 = p[1 * C2], g2 = p[2 * C2], g3 = p[3 * C2], g4 = p[4 * C2];
+        p[0 * C2] = -0x1.0000000000000p-1f * g2 - 0x1.bb67ae0000000p-1f * g4;
+        p[1 * C2] =  0x1.bb67ae0000000p-1f * g1;
+        p[2 * C2] =  0x1.bb67ae0000000p-1f * g0;
+        p[3 * C2] =  g2;
+        p[4 * C2] =  0x1.bb67ae0000000p-1f * g3;
+    }
+    if (c < C3) {
+        float* p = dlin3 + (int64_t)a * 7 * C3 + c;
+        const float g0 = p[0 * C3], g1 = p[1 * C3], g2 = p[2 * C3], g3 = p[3 * C3], g4 = p[4 * C3], g5 = p[5 * C3],
+                    g6 = p[6 * C3];
+        p[0 * C3] = -0x1.94c5840000000p-1f * g0 - 0x1.3988e20000000p-1f * g2;
+        p[1 * C3] = -0x1.0000000000000p-1f * g3 - 0x1.4a7e9c0000000p-1f * g5;
+        p[2 * C3] = -0x1.a20bd80000000p-3f * g4 - 0x1.94c5840000000p-1f * g6;
+        p[3 * C3] =  0x1.a20bd80000000p-1f * g2;
+        p[4 * C3] =  0x1.4a7e9c0000000p-1f * g1;
+        p[5 * C3] =  g3;
+        p[6 * C3] =  0x1.a20bd80000000p-1f * g4;
+    }
 }
 void GenericModel::setup_lin_half() {
     lin_half_ = false;
@@ -2044,6 +2097,47 @@ void GenericModel::setup_lin_half() {
         p.os = std::ldexp(1.0f, -(ea + ew));
         lin_half_ = true;
     };
+    bool want_q_h16_load = false;
+#if !defined(LOUP_HIP)
+    if (conv_lp_mode_ >= 2) {
+        const char* lp = std::getenv("LOUP_LOW_PRECISION");
+        const char* qe = std::getenv("LOUP_LP_Q_H16");
+        if (qe && qe[0] == '1' && lp && (std::strcmp(lp, "1") == 0 || std::strcmp(lp, "fp16") == 0))
+            want_q_h16_load = true;
+    }
+#endif
+    auto q_h16_layer_ok = [&](const GenericLayer* L) -> bool {
+        if (!want_q_h16_load || L->first_hidden || L->lin_compact || L->skip_folded || L->conv_prune) return false;
+        if (L->lmax_x != 1 || L->C_x != 128 || L->n_paths != 10 || !L->lp_table4) return false;
+        if (L->n_l3[0] != 2 || L->n_l3[1] != 3 || L->n_l3[2] != 3 || L->n_l3[3] != 2) return false;
+        if (L->kind == 4 && (!(parts & 1) || !L->h2 || L->C_msg % 128 != 0)) return false;
+        if (L->kind != 4 && (!(parts & 32) || (L->kind != 1 && L->kind != 3))) return false;
+        for (int ll = 0; ll < 4; ++ll)
+            if (!L->W_lin[ll] || L->lin_cols[ll] % 32 != 0) return false;
+        return true;
+    };
+    auto make_blin_q = [&](GenericLayer* L, int l, int Kl, int Kc, int ea, bool qfold) {
+        if (!qfold || l == 0 || !L->W_lin[l] || Kl % 16 != 0 || Kc % 16 != 0) {
+            make(L->hl_blin[l], L->W_lin[l], Kl, Kc, false, ea);
+            return;
+        }
+        static constexpr float kAlpha[4][3] = {
+            {1.0f, 1.0f, 1.0f},
+            {1.0f, 0x1.279a740000000p-1f, 0x1.3988e20000000p+0f},
+            {1.0f, 0x1.43d1360000000p-1f, 0x1.4a7e9c0000000p+0f},
+            {1.0f, 0x1.4f2ec40000000p-1f, 1.0f},
+        };
+        float* d_tmp = nullptr;
+        const int64_t n = (int64_t)Kl * Kc;
+        CUDA_CHECK_THROW(cudaMalloc(&d_tmp, (size_t)n * sizeof(float)));
+        scale_wlin_alpha_kernel<<<(unsigned)((n + 255) / 256), 256>>>(
+            Kl, Kc, L->W_lin[l], kAlpha[l][0], kAlpha[l][1], kAlpha[l][2], d_tmp);
+        CUDA_CHECK_THROW(cudaGetLastError());
+        CUDA_CHECK_THROW(cudaStreamSynchronize(nullptr));
+        make(L->hl_blin[l], d_tmp, Kl, Kc, false, ea);
+        CUDA_CHECK_THROW(cudaStreamSynchronize(nullptr));
+        CUDA_CHECK_THROW(cudaFree(d_tmp));
+    };
     for (auto* L : layers_) {
         // bit 7 (128, list 24 item 4): a skip-folded kind 1 / 3 layer 0 (OMAT-0 and the other per-species-skip
         // families), its species-grouped S0_l C0_l[s] and dS0_l = dmsgf_l C0_l[s]^T, one panel set per species
@@ -2068,12 +2162,15 @@ void GenericModel::setup_lin_half() {
         if (L->kind != 4) {
             // bit 5 (list 13 idea 4): a kind 1 / 3 layer's lin_l = mid_l W_lin[l] (msgf_l) and dmid_l = dlin_l
             // W_lin[l]^T; these layers have no gate and no W_res
-            if ((parts & 32) && !L->first_hidden && (L->kind == 1 || L->kind == 3))
+            if ((parts & 32) && !L->first_hidden && (L->kind == 1 || L->kind == 3)) {
+                const bool qfold = q_h16_layer_ok(L);
                 for (int l = 0; l < 4; ++l) {
                     const int Kl = L->n_l3[l] * L->C_x;
                     make(L->hl_flin[l], L->W_lin[l], L->lin_cols[l], Kl, true, ex[6]);
-                    make(L->hl_blin[l], L->W_lin[l], Kl, L->lin_cols[l], false, ex[7]);
+                    make_blin_q(L, l, Kl, L->lin_cols[l], ex[7], qfold);
                 }
+                L->q_h16_folded = qfold && L->hl_blin[0].B && L->hl_blin[1].B && L->hl_blin[2].B && L->hl_blin[3].B;
+            }
             continue;
         }
         const int Cx = L->C_x;
@@ -2084,11 +2181,12 @@ void GenericModel::setup_lin_half() {
             }
             continue;
         }
+        const bool qfold = q_h16_layer_ok(L);
         for (int l = 0; l < 4; ++l) {
             const int Kl = L->n_l3[l] * Cx;
             if (parts & 1) {
                 make(L->hl_flin[l], L->W_lin[l], L->lin_cols[l], Kl, true, ex[0]);
-                make(L->hl_blin[l], L->W_lin[l], Kl, L->lin_cols[l], false, ex[2]);
+                make_blin_q(L, l, Kl, L->lin_cols[l], ex[2], qfold);
                 if (l <= L->lmax_x && l < 3) make(L->hl_fres[l], L->W_res[l], L->lin_cols[l], Cx, true, ex[1]);
             }
             if ((parts & 4) && l <= L->lmax_x && l < 3) make(L->hl_bres[l], L->W_res[l], Cx, L->lin_cols[l], false, ex[4]);
@@ -2112,6 +2210,7 @@ void GenericModel::setup_lin_half() {
                 c.os = L->hl_blin[l].os;
             }
         }
+        L->q_h16_folded = qfold && L->hl_blin[0].B && L->hl_blin[1].B && L->hl_blin[2].B && L->hl_blin[3].B;
     }
     for (auto* L : layers_)
         for (auto* ps : {&L->hl_flin[0], &L->hl_flin[1], &L->hl_flin[2], &L->hl_flin[3], &L->hl_blin[0],
@@ -3277,7 +3376,9 @@ void GenericModel::record(const GenericPassInputs& in) {
     // list 24 item 4: species_gemm (beta 0) on hgemm2f_kernel for each species with panels in ps (LOUP_LIN_HALF_PARTS
     // bit 128), else the FP32 GEMM; slot: LOUP_DEBUG_LIN_AMAX's record of A over every row of the degree
     auto species_proj = [&](const std::vector<GenericLayer::H2Proj>& ps, int slot, bool transB, int l, int K, int Nc,
-                            const float* A, const float* W, int64_t w_stride, float* C, int lane_base) {
+                            const float* A, const float* W, int64_t w_stride, float* C, int lane_base,
+                            int out_h16_fmt = 0, float out_h16_sM = 1.0f, bool in_h16 = false,
+                            float in_h16_inv = 1.0f) {
         const int d = dimL(l);
         if (d_lin_amax_) lin_amax_record(A, (int64_t)N * d * K, slot, st);
         for (int s = 0; s < S; ++s) {
@@ -3285,6 +3386,23 @@ void GenericModel::record(const GenericPassInputs& in) {
             if (lane_base >= 0) lane(lane_base + s);
             const int64_t row0 = (int64_t)start[s] * d;
             const GenericLayer::H2Proj* p = (size_t)s < ps.size() ? &ps[s] : nullptr;
+#if !defined(LOUP_HIP)
+            if (out_h16_fmt > 0) {
+                hgemm2_lp_f32a_h16(count[s] * d, Nc, K, A + row0 * K, p->sA, p->B, p->os * out_h16_sM,
+                                   reinterpret_cast<__half*>(C) + row0 * Nc, out_h16_fmt, st, false);
+                continue;
+            }
+            if (in_h16) {
+                GateArgs rs;
+                rs.a_h16 = 1;
+                in.gemm_h2_rows(count[s] * d, Nc, K,
+                                reinterpret_cast<const float*>(reinterpret_cast<const __half*>(A) + row0 * K),
+                                p->sA, p->B, p->os * (p->sA * in_h16_inv), C + row0 * Nc, rs);
+                continue;
+            }
+#else
+            (void)out_h16_fmt; (void)out_h16_sM; (void)in_h16; (void)in_h16_inv;
+#endif
 #ifdef LOUP_STUDENT_LAUNCH_BENCH
             // Only combine existing unsplit H2 launches. Leave every FP32 fallback and the per-matrix tail tiles intact.
             if (group_species && p && p->B && in.gemm_h2_fwd && count[s] * d >= lin_half_srows_ && K < 1024) {
@@ -3409,7 +3527,52 @@ void GenericModel::record(const GenericPassInputs& in) {
     std::vector<unsigned> gate_rform(n_layers_, 0u);  // per layer: residual degrees whose gate ran in W_res's (list 27)
     std::vector<unsigned> gate_kcat(n_layers_, 0u);   // R5 #3: residual degrees fused via K-Concat + Adjoint-Trace dD
     std::vector<unsigned> gout_h16(n_layers_, 0u);    // per layer: vform/kcat/l0 degrees whose gout_l is stored as scaled FP16
+    std::vector<uint8_t> msgf_h16(n_layers_, 0);      // per layer: msgf[0..3] stored as scaled FP16/BF16 for launch_prod
+    std::vector<uint8_t> l0_m16(n_layers_, 0);        // per layer: skip_folded L0 C=128 m16/h1 (OMAT/MP-0b3/MPA-0)
 #if !defined(LOUP_HIP)
+    auto parse_msgf_h16 = [&](float& sM) -> int {
+        sM = 1.0f;
+        const char* me = std::getenv("LOUP_LP_MSGF_H16");
+        if (!me || !me[0]) {
+            const char* lp = std::getenv("LOUP_LOW_PRECISION");
+            if (lp && (std::strcmp(lp, "1") == 0 || std::strcmp(lp, "fp16") == 0)) {
+                const char* xe = std::getenv("LOUP_MSGF_EXP");
+                sM = std::ldexp(1.0f, (xe && xe[0]) ? std::atoi(xe) : 2);
+                return 1;
+            }
+            return 0;
+        }
+        if (me[0] == '0') return 0;
+        if (std::strcmp(me, "fp16") == 0 || std::strcmp(me, "1") == 0) {
+            const char* xe = std::getenv("LOUP_MSGF_EXP");
+            sM = std::ldexp(1.0f, (xe && xe[0]) ? std::atoi(xe) : 2);
+            return 1;
+        }
+        if (std::strcmp(me, "bf16") == 0 || std::strcmp(me, "2") == 0) return 2;
+        return 0;
+    };
+    auto want_l0_m16 = [&](const GenericLayer* L, int& fmt, float& sM) -> bool {
+        fmt = 0; sM = 1.0f;
+        if (sweep != GenericPassInputs::SweepAll || keep0) return false;
+        if (!L->first_hidden || !L->skip_folded || L->lin_compact || L->density_table || in.features || d_lin_amax_)
+            return false;
+        if (L->C_msg != 128 || !in.gemm_h2_fwd || !in.gemm_h2_rows) return false;
+        if (!L->prod || std::strcmp(L->prod->sig, "dd662f9d3a2b5b2b") != 0) return false;
+        const char* lp = std::getenv("LOUP_LOW_PRECISION");
+        if (!lp || (std::strcmp(lp, "1") != 0 && std::strcmp(lp, "fp16") != 0)) return false;
+        const char* l0e = std::getenv("LOUP_LP_L0_M16");
+        if (l0e && l0e[0] == '0') return false;
+        fmt = parse_msgf_h16(sM);
+        if (fmt <= 0) return false;
+        for (int l = 0; l < 4; ++l) {
+            for (int s = 0; s < S; ++s) {
+                if (count[s] == 0) continue;
+                if ((size_t)s >= L->hs_flin[l].size() || !L->hs_flin[l][s].B) return false;
+                if ((size_t)s >= L->hs_blin[l].size() || !L->hs_blin[l][s].B) return false;
+            }
+        }
+        return true;
+    };
     auto want_gout_h16 = [&](const GenericLayer* L) -> bool {
         if (sweep != GenericPassInputs::SweepAll || keep0) return false;
         if (!L->f2 || !L->h2 || !in.gemm_h2_fwd || !in.gemm_h2_gate || !in.gemm_h2_gate_fwd) return false;
@@ -3435,6 +3598,19 @@ void GenericModel::record(const GenericPassInputs& in) {
         if (!lp || (std::strcmp(lp, "1") != 0 && std::strcmp(lp, "fp16") != 0)) return false;
         const char* de = std::getenv("LOUP_LP_DLIN_H16");
         if (de && de[0] == '0') return false;
+        return true;
+    };
+    // Opt-in LOUP_LP_MID_H16=1 (0-ULP under LOUP_LOW_PRECISION=1|fp16, lmax_x=1 C_x=128):
+    // gconv_fwd_L1_sparse_lp/h2 writes plain-projected mid[l] as __half scaled by hl_flin[l].sA;
+    // W_lin reads A as __half via cp.async (gemm_h2_rows with rs.a_h16 = 1).
+    auto want_mid_h16 = [&](const GenericLayer* L) -> bool {
+        if (L->first_hidden || L->lmax_x != 1 || L->C_x != 128) return false;
+        if (conv_lp_mode_ <= 0 || (!L->lp_table && !L->lp_table4)) return false;
+        if (L->skip_folded || in.features || d_lin_amax_ || !in.gemm_h2_rows) return false;
+        const char* lp = std::getenv("LOUP_LOW_PRECISION");
+        if (!lp || (std::strcmp(lp, "1") != 0 && std::strcmp(lp, "fp16") != 0)) return false;
+        const char* me = std::getenv("LOUP_LP_MID_H16");
+        if (me && me[0] == '0') return false;
         return true;
     };
 #endif
@@ -3500,14 +3676,22 @@ void GenericModel::record(const GenericPassInputs& in) {
                     N, S, L->intervals, L->J, L->Jt, L->K0, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
                     in.act_senders, in.act_vec_len, in.species, L->table, L->S0[0], L->S0[1], L->S0[2], L->S0[3], L->D);
             if (L->skip_folded) {
-                fork();
+                int m_fmt = 0;
+                float m_sM = 1.0f;
+#if !defined(LOUP_HIP)
+                if (want_l0_m16(L, m_fmt, m_sM)) {
+                    l0_m16[t] = 1;
+                    msgf_h16[t] = 1;
+                }
+#endif
+                if (!l0_m16[t]) fork();
                 for (int l = 0; l < 4; ++l)
                     species_proj(L->hs_flin[l], 16 * t + l, false, l, Kh, Cm, L->S0[l], L->C0[l], (int64_t)Kh * Cm,
-                                 L->msgf[l], 4 * l);
+                                 L->msgf[l], l0_m16[t] ? -1 : 4 * l, m_fmt, m_sM);
 #ifdef LOUP_STUDENT_LAUNCH_BENCH
                 flush_group();
 #endif
-                join();
+                if (!l0_m16[t]) join();
             } else {
                 // Residual-free degrees l >= 1 (l > lmax_x; res0 from the S59 table) whose projection can take the gate
                 // into its epilogue store gout_l instead of lin_l (gate_vform): the l = 0 projection, whose gate logits
@@ -3544,6 +3728,7 @@ void GenericModel::record(const GenericPassInputs& in) {
                     else if (use_gh16) {
                         gout_h16[t] |= 1u << l;
                     }
+                    gf.a_h16 = 0;
 #endif
                 }
                 if (L->kind == 4 && !L->res0_table) {
@@ -3557,6 +3742,110 @@ void GenericModel::record(const GenericPassInputs& in) {
             }
         } else {
             L->last_preloc = can_preloc(L);
+            const int n_proj = L->conv_prune ? 1 : 4;  // S125: lin_1..3 stay zero (W_lin_1..3 = 0)
+            // gemm_gate_fwd_l1 (LOUP_GATE_FWD_L1, automatic only on large cc 8.0 two-half layers): a later kind-4
+            // layer's residual-free degrees l > lmax_x store gout_l from their lin_l GEMM's epilogue (gate_vform;
+            // 1: own sgemm128 forced above 1,600 rows, none below, 2: where it is the plan), as layer 0; the l = 0
+            // projection and residual, whose sum the epilogues' gate logits read, first.
+            GateArgs gf;
+            gf.natoms = N;
+            gf.C = Cm;
+            gf.D = L->D;
+            gf.alpha = L->alpha;
+            gf.beta = L->beta;
+            gf.cg = L->gate_cg;
+            gf.lin0 = L->lin[0];
+            gf.res0 = L->res[0];
+            gf.res0_sp = nullptr;
+            // LOUP_LIN_HALF's panels: the gated store on hgemm2f_kernel (gemm_h2_gate_fwd), else sgemm128_gate
+            auto gate1 = [&](int l, const float* A) {
+                const auto& p = L->hl_flin[l];
+                const int M = N * dimL(l), K = L->n_l3[l] * Cx;
+                if (A && d_lin_amax_) lin_amax_record(A, (int64_t)M * K, 16 * t + l, st);
+                if (p.B)
+                    return (lin_half_parts_ & 16) && in.gemm_h2_gate_fwd &&
+                           in.gemm_h2_gate_fwd(l, M, L->lin_cols[l], K, A, p.sA, p.B, p.os, gf, true);
+                if (polar_h2_ && in.gemm_h2_row_gate_fwd && L->lin_cols[l] >= 64 && K >= 64 &&
+                    M >= polar_h2_min_m_) {
+                    auto it = ph2_map_.find(L->W_lin[l]);
+                    if (it != ph2_map_.end() && it->second.B) {
+                        if (A) in.gemm_h2_row_gate_fwd(l, M, L->lin_cols[l], K, A, it->second.B, it->second.pB, gf, nullptr);
+                        return true;
+                    }
+                }
+                return in.gemm_gate_fwd_l1(l, M, L->lin_cols[l], K, A, L->W_lin[l], gf);
+            };
+            // whole passes, and the tiled call's last-layer sweep, which runs the layer's forward and backward
+            // in one recording (list 20, gen-gate-fwd-tiled; LOUP_GATE_FWD_TILED=0: whole passes only)
+            const bool gate1_sweep = sweep == GenericPassInputs::SweepAll ||
+                                     (gate_fwd_tiled_ && sweep == GenericPassInputs::SweepLast && t == n_layers_ - 1);
+            // list 27 item 3 (LOUP_LIN_HALF_PARTS bit 64): a residual degree l = 1 .. min(lmax_x, 2) stores gout_l
+            // = g (lin_l s + res_l) from its W_res projection's epilogue (gate_rform), which reads lin_l: lin_l runs
+            // first on the same lane, and res_l is never stored (the backward reads gout_l in its place)
+            auto gater = [&](int l, const float* A) {
+                const auto& p = L->hl_fres[l];
+                if (!p.B || !(lin_half_parts_ & 64) || !in.gemm_h2_gate_fwd) return false;
+                const int M = N * dimL(l);
+                if (A && d_lin_amax_) lin_amax_record(A, (int64_t)M * Cx, 16 * t + 4 + l, st);
+                GateArgs gr = gf;
+                gr.lin_l = L->lin[l];
+                return in.gemm_h2_gate_fwd(l, M, L->lin_cols[l], Cx, A, p.sA, p.B, p.os, gr, true);
+            };
+            // On A100 the large MH-1 layers save a full write and reread of the vector projections.
+            // Keep explicit settings authoritative and never override the FP32 or tiled policy.
+            const bool gate1_ok = !in.gate_l1_large_only ||
+                                  (full_l1 && N >= 5000 && Cm == 512 && L->hl_flin[2].B && L->hl_flin[3].B);
+#if !defined(LOUP_HIP)
+            const bool kcat_env_on = [] {
+                const char* e = std::getenv("LOUP_RES_KCAT");
+                return !(e && e[0] == '0');
+            }();
+            const bool kcat_lp_ok = [] {
+                const char* lp = std::getenv("LOUP_LOW_PRECISION");
+                return !lp || !lp[0] || std::strcmp(lp, "0") == 0 || std::strcmp(lp, "off") == 0 ||
+                       std::strcmp(lp, "1") == 0 || std::strcmp(lp, "fp16") == 0;
+            }();
+            const bool kcat_lab_ok = [] {
+                const char* lm = std::getenv("LOUP_LAB_H2");
+                return !(lm && (std::strcmp(lm, "0") == 0 || std::strcmp(lm, "stock") == 0));
+            }();
+            auto can_kcat = [&](int l) -> bool {
+                if (!kcat_env_on || !kcat_lp_ok || !kcat_lab_ok || d_lin_amax_ || L->q_h16_folded) return false;
+                if (sweep != GenericPassInputs::SweepAll || keep0) return false;
+                if (!L->h2 || !in.gemm_h2_gate || !in.gemm_h2_gate_fwd || !(lin_half_parts_ & 64)) return false;
+                if (!res_fused(L, t, l) || !L->hl_flin[l].B || !L->hl_fres[l].B) return false;
+                if (L->lin_cols[l] % 128 != 0 || (L->n_l3[l] * Cx) % 32 != 0 || Cx % 32 != 0) return false;
+                if (!in.gemm_h2_gate_fwd(l, N * dimL(l), L->lin_cols[l], L->n_l3[l] * Cx, nullptr,
+                                         L->hl_flin[l].sA, L->hl_flin[l].B, L->hl_flin[l].os, gf, true))
+                    return false;
+                return true;
+            };
+#endif
+            if (!L->skip_folded && L->kind == 4 && in.gemm_gate_fwd_l1 && n_proj == 4 && gate1_sweep && gate1_ok) {
+                for (int l = L->lmax_x + 1; l < 4; ++l)  // A null: only asks
+                    if (gate1(l, nullptr)) gate_vform[t] |= 1u << l;
+                for (int l = 1; l <= std::min(L->lmax_x, 2); ++l) {
+#if !defined(LOUP_HIP)
+                    if (can_kcat(l)) {
+                        gate_kcat[t] |= 1u << l;
+                        continue;
+                    }
+#endif
+                    if (gater(l, nullptr)) gate_rform[t] |= 1u << l;
+                }
+            }
+            unsigned mid_h16 = 0u;
+#if !defined(LOUP_HIP)
+            if (want_mid_h16(L)) {
+                for (int l = 0; l < n_proj; ++l) {
+                    if (((gate_kcat[t] | gate_rform[t]) >> l & 1u) != 0u) continue;
+                    const bool is_vf = (gate_vform[t] >> l & 1u) != 0u;
+                    if (is_vf && (L->lin_cols[l] % 128 != 0)) continue;
+                    if (L->hl_flin[l].B && L->hl_flin[l].sA != 0.0f && (L->lin_cols[l] % 16 == 0))
+                        mid_h16 |= 1u << l;
+                }
+            }
+#endif
             if (conv_lp_mode_ > 0 && (L->lp_table || L->lp_table4)) {
                 if (L->lmax_x == 2) {
                     const int nv = (Cx == 128) ? conv_fwd_variants(1, 128, 0) : 2;
@@ -3569,10 +3858,24 @@ void GenericModel::record(const GenericPassInputs& in) {
                 } else {
                     const int nv = (conv_lp_mode_ == 3) ? 1 : conv_fwd_variants(1, 128, 0);
                     const int var = (conv_var_override_ >= 0 && conv_var_override_ < nv) ? conv_var_override_ : L->fwd_var;
-                    launch_conv_fwd_lp(st, N, S, L->intervals, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
-                                       in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, L->last_preloc, in.species,
-                                       L->lp_table, L->lp_table4, L->density_table, L->lp_s1, L->lp_s2, L->lp_r21,
-                                       L->x, L->mid, L->D, var, res_assigns(L, t) ? nullptr : L->dx, conv_lp_mode_);
+#if !defined(LOUP_HIP)
+                    if (mid_h16 != 0u) {
+                        const float4 mid_sA = make_float4((mid_h16 & 1u) ? L->hl_flin[0].sA : 0.0f,
+                                                          (mid_h16 & 2u) ? L->hl_flin[1].sA : 0.0f,
+                                                          (mid_h16 & 4u) ? L->hl_flin[2].sA : 0.0f,
+                                                          (mid_h16 & 8u) ? L->hl_flin[3].sA : 0.0f);
+                        launch_conv_fwd_lp_mid_h16(st, N, S, L->intervals, L->grid, sh_perm_, L->pair_sym,
+                                                   in.act_row_ptr, in.act_senders, in.act_vec_len, in.act_slab,
+                                                   in.act_t_sx, L->last_preloc, in.species, L->lp_table, L->lp_table4,
+                                                   L->density_table, L->lp_s1, L->lp_s2, L->lp_r21, L->x, L->mid, L->D,
+                                                   var, res_assigns(L, t) ? nullptr : L->dx, conv_lp_mode_, mid_sA);
+                    } else
+#endif
+                        launch_conv_fwd_lp(st, N, S, L->intervals, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
+                                           in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, L->last_preloc,
+                                           in.species, L->lp_table, L->lp_table4, L->density_table, L->lp_s1, L->lp_s2,
+                                           L->lp_r21, L->x, L->mid, L->D, var, res_assigns(L, t) ? nullptr : L->dx,
+                                           conv_lp_mode_);
                 }
             } else {
                 const int var = (conv_var_override_ >= 0 && conv_var_override_ < conv_fwd_variants(L->lmax_x, Cx, conv_fwd_lab_))
@@ -3583,7 +3886,6 @@ void GenericModel::record(const GenericPassInputs& in) {
                                 res_assigns(L, t) ? nullptr : L->dx, L->conv_prune, L->jit_conv_on ? &L->jit_conv : nullptr,
                                 conv_fwd_lab_);
             }
-            const int n_proj = L->conv_prune ? 1 : 4;  // S125: lin_1..3 stay zero (W_lin_1..3 = 0)
             if (L->skip_folded) {
                 fork();
                 for (int l = 0; l < n_proj; ++l)
@@ -3591,103 +3893,20 @@ void GenericModel::record(const GenericPassInputs& in) {
                                  (int64_t)L->n_l3[l] * Cx * Cm, 0.0f, L->msgf[l], 4 * l);
                 join();
             } else {
-                // gemm_gate_fwd_l1 (LOUP_GATE_FWD_L1, automatic only on large cc 8.0 two-half layers): a later kind-4
-                // layer's residual-free degrees l > lmax_x store gout_l from their lin_l GEMM's epilogue (gate_vform;
-                // 1: own sgemm128 forced above 1,600 rows, none below, 2: where it is the plan), as layer 0; the l = 0
-                // projection and residual, whose sum the epilogues' gate logits read, first.
-                GateArgs gf;
-                gf.natoms = N;
-                gf.C = Cm;
-                gf.D = L->D;
-                gf.alpha = L->alpha;
-                gf.beta = L->beta;
-                gf.cg = L->gate_cg;
-                gf.lin0 = L->lin[0];
-                gf.res0 = L->res[0];
-                gf.res0_sp = nullptr;
-                // LOUP_LIN_HALF's panels: the gated store on hgemm2f_kernel (gemm_h2_gate_fwd), else sgemm128_gate
-                auto gate1 = [&](int l, const float* A) {
-                    const auto& p = L->hl_flin[l];
-                    const int M = N * dimL(l), K = L->n_l3[l] * Cx;
-                    if (A && d_lin_amax_) lin_amax_record(A, (int64_t)M * K, 16 * t + l, st);
-                    if (p.B)
-                        return (lin_half_parts_ & 16) && in.gemm_h2_gate_fwd &&
-                               in.gemm_h2_gate_fwd(l, M, L->lin_cols[l], K, A, p.sA, p.B, p.os, gf, true);
-                    if (polar_h2_ && in.gemm_h2_row_gate_fwd && L->lin_cols[l] >= 64 && K >= 64 &&
-                        M >= polar_h2_min_m_) {
-                        auto it = ph2_map_.find(L->W_lin[l]);
-                        if (it != ph2_map_.end() && it->second.B) {
-                            if (A) in.gemm_h2_row_gate_fwd(l, M, L->lin_cols[l], K, A, it->second.B, it->second.pB, gf, nullptr);
-                            return true;
-                        }
-                    }
-                    return in.gemm_gate_fwd_l1(l, M, L->lin_cols[l], K, A, L->W_lin[l], gf);
-                };
-                // whole passes, and the tiled call's last-layer sweep, which runs the layer's forward and backward
-                // in one recording (list 20, gen-gate-fwd-tiled; LOUP_GATE_FWD_TILED=0: whole passes only)
-                const bool gate1_sweep = sweep == GenericPassInputs::SweepAll ||
-                                         (gate_fwd_tiled_ && sweep == GenericPassInputs::SweepLast && t == n_layers_ - 1);
-                // list 27 item 3 (LOUP_LIN_HALF_PARTS bit 64): a residual degree l = 1 .. min(lmax_x, 2) stores gout_l
-                // = g (lin_l s + res_l) from its W_res projection's epilogue (gate_rform), which reads lin_l: lin_l runs
-                // first on the same lane, and res_l is never stored (the backward reads gout_l in its place)
-                auto gater = [&](int l, const float* A) {
-                    const auto& p = L->hl_fres[l];
-                    if (!p.B || !(lin_half_parts_ & 64) || !in.gemm_h2_gate_fwd) return false;
-                    const int M = N * dimL(l);
-                    if (A && d_lin_amax_) lin_amax_record(A, (int64_t)M * Cx, 16 * t + 4 + l, st);
-                    GateArgs gr = gf;
-                    gr.lin_l = L->lin[l];
-                    return in.gemm_h2_gate_fwd(l, M, L->lin_cols[l], Cx, A, p.sA, p.B, p.os, gr, true);
-                };
-                // On A100 the large MH-1 layers save a full write and reread of the vector projections.
-                // Keep explicit settings authoritative and never override the FP32 or tiled policy.
-                const bool gate1_ok = !in.gate_l1_large_only ||
-                                      (full_l1 && N >= 5000 && Cm == 512 && L->hl_flin[2].B && L->hl_flin[3].B);
-#if !defined(LOUP_HIP)
-                const bool kcat_env_on = [] {
-                    const char* e = std::getenv("LOUP_RES_KCAT");
-                    return !(e && e[0] == '0');
-                }();
-                const bool kcat_lp_ok = [] {
-                    const char* lp = std::getenv("LOUP_LOW_PRECISION");
-                    return !lp || !lp[0] || std::strcmp(lp, "0") == 0 || std::strcmp(lp, "off") == 0 ||
-                           std::strcmp(lp, "1") == 0 || std::strcmp(lp, "fp16") == 0;
-                }();
-                const bool kcat_lab_ok = [] {
-                    const char* lm = std::getenv("LOUP_LAB_H2");
-                    return !(lm && (std::strcmp(lm, "0") == 0 || std::strcmp(lm, "stock") == 0));
-                }();
-                auto can_kcat = [&](int l) -> bool {
-                    if (!kcat_env_on || !kcat_lp_ok || !kcat_lab_ok || d_lin_amax_) return false;
-                    if (sweep != GenericPassInputs::SweepAll || keep0) return false;
-                    if (!L->h2 || !in.gemm_h2_gate || !in.gemm_h2_gate_fwd || !(lin_half_parts_ & 64)) return false;
-                    if (!res_fused(L, t, l) || !L->hl_flin[l].B || !L->hl_fres[l].B) return false;
-                    if (L->lin_cols[l] % 128 != 0 || (L->n_l3[l] * Cx) % 32 != 0 || Cx % 32 != 0) return false;
-                    if (!in.gemm_h2_gate_fwd(l, N * dimL(l), L->lin_cols[l], L->n_l3[l] * Cx, nullptr,
-                                             L->hl_flin[l].sA, L->hl_flin[l].B, L->hl_flin[l].os, gf, true))
-                        return false;
-                    return true;
-                };
-#endif
-                if (L->kind == 4 && in.gemm_gate_fwd_l1 && n_proj == 4 && gate1_sweep && gate1_ok) {
-                    for (int l = L->lmax_x + 1; l < 4; ++l)  // A null: only asks
-                        if (gate1(l, nullptr)) gate_vform[t] |= 1u << l;
-                    for (int l = 1; l <= std::min(L->lmax_x, 2); ++l) {
-#if !defined(LOUP_HIP)
-                        if (can_kcat(l)) {
-                            gate_kcat[t] |= 1u << l;
-                            continue;
-                        }
-#endif
-                        if (gater(l, nullptr)) gate_rform[t] |= 1u << l;
-                    }
-                }
                 const int l_first = (gate_vform[t] | gate_rform[t] | gate_kcat[t]) ? 1 : 0;
                 if (gate_vform[t] | gate_rform[t] | gate_kcat[t]) {
                     fork();
                     lane(0);
-                    proj(L->hl_flin[0], 16 * t, false, N, L->lin_cols[0], L->n_l3[0] * Cx, L->mid[0], L->W_lin[0],
-                         L->lin[0]);
+#if !defined(LOUP_HIP)
+                    if (mid_h16 & 1u) {
+                        GateArgs rs;
+                        rs.a_h16 = 1;
+                        in.gemm_h2_rows(N, L->lin_cols[0], L->n_l3[0] * Cx, L->mid[0], L->hl_flin[0].sA,
+                                        L->hl_flin[0].B, L->hl_flin[0].os, L->lin[0], rs);
+                    } else
+#endif
+                        proj(L->hl_flin[0], 16 * t, false, N, L->lin_cols[0], L->n_l3[0] * Cx, L->mid[0], L->W_lin[0],
+                             L->lin[0]);
                     lane(4);
                     proj(L->hl_fres[0], 16 * t + 4, false, N, L->lin_cols[0], Cx, L->x[0], L->W_res[0], L->res[0]);
                     join();
@@ -3714,16 +3933,27 @@ void GenericModel::record(const GenericPassInputs& in) {
                     const bool use_gh16 = (gate_vform[t] >> l & 1u) && L->hl_flin[l].B &&
                                           ((L->n_l3[l] * Cx) % 16 == 0) && want_gout_h16(L);
                     gf.h16_scale = use_gh16 ? L->w2f_sA[l] : 0.0f;
+                    gf.a_h16 = (mid_h16 >> l & 1u) ? 1 : 0;
 #endif
                     if (!(gate_vform[t] >> l & 1u) || !gate1(l, L->mid[l])) {
                         gate_vform[t] &= ~(1u << l);
-                        proj(L->hl_flin[l], 16 * t + l, false, N * dimL(l), L->lin_cols[l], L->n_l3[l] * Cx,
-                             L->mid[l], L->W_lin[l], L->lin[l]);
+#if !defined(LOUP_HIP)
+                        gf.a_h16 = 0;
+                        if (mid_h16 >> l & 1u) {
+                            GateArgs rs;
+                            rs.a_h16 = 1;
+                            in.gemm_h2_rows(N * dimL(l), L->lin_cols[l], L->n_l3[l] * Cx, L->mid[l], L->hl_flin[l].sA,
+                                            L->hl_flin[l].B, L->hl_flin[l].os, L->lin[l], rs);
+                        } else
+#endif
+                            proj(L->hl_flin[l], 16 * t + l, false, N * dimL(l), L->lin_cols[l], L->n_l3[l] * Cx,
+                                 L->mid[l], L->W_lin[l], L->lin[l]);
                     }
 #if !defined(LOUP_HIP)
                     else if (use_gh16) {
                         gout_h16[t] |= 1u << l;
                     }
+                    gf.a_h16 = 0;
 #endif
                     gf.h16_scale = 0.0f;
                     if ((gate_rform[t] >> l & 1u) && !gater(l, L->x[l]))  // declined: res_l on its own lane below
@@ -3761,36 +3991,20 @@ void GenericModel::record(const GenericPassInputs& in) {
                 lane(l);
                 if (L->f2 && in.gemm_h2_fwd) {  // LOUP_W2F_HALF (setup_w2f_half)
 #if !defined(LOUP_HIP)
-                    const char* me = std::getenv("LOUP_LP_MSGF_H16");
-                    int msgf_fmt = 0;
                     float msgf_sM = 1.0f;
-                    if (!me || !me[0]) {
-                        const char* lp = std::getenv("LOUP_LOW_PRECISION");
-                        if (lp && (std::strcmp(lp, "1") == 0 || std::strcmp(lp, "fp16") == 0)) {
-                            const char* xe = std::getenv("LOUP_MSGF_EXP");
-                            msgf_fmt = 1;
-                            msgf_sM = std::ldexp(1.0f, (xe && xe[0]) ? std::atoi(xe) : 2);
-                        }
-                    } else if (me[0] != '0') {
-                        if (std::strcmp(me, "fp16") == 0 || std::strcmp(me, "1") == 0) {
-                            const char* xe = std::getenv("LOUP_MSGF_EXP");
-                            msgf_fmt = 1;
-                            msgf_sM = std::ldexp(1.0f, (xe && xe[0]) ? std::atoi(xe) : 2);
-                        } else if (std::strcmp(me, "bf16") == 0 || std::strcmp(me, "2") == 0) {
-                            msgf_fmt = 2;
-                        }
-                    }
+                    const int msgf_fmt = parse_msgf_h16(msgf_sM);
                     const bool is_dd66 = L->prod && std::strcmp(L->prod->sig, "dd662f9d3a2b5b2b") == 0;
                     const bool is_ae0a_ro1 = L->prod && std::strcmp(L->prod->sig, "ae0a447b65f4fcd4") == 0 &&
                                              L->ro_folded && L->readout == 1 && L->ro_H == 16 &&
                                              L->prod->ro1_128 != nullptr && L->C_out <= 512 &&
                                              !in.atom_energy && !in.features && !L->lin_compact;
-                    if (msgf_fmt > 0 && Cm == 512 && L->h2 && in.gemm_h2_gate &&
-                        ((is_dd66 && !in.features && !L->lin_compact) || is_ae0a_ro1))
+                    if (!keep0 && msgf_fmt > 0 && Cm == 512 && L->h2 && in.gemm_h2_gate &&
+                        ((is_dd66 && !in.features && !L->lin_compact) || is_ae0a_ro1)) {
+                        msgf_h16[t] = 1;
                         hgemm2_lp_f32a_h16(N * dimL(l), Cm, Cm, L->gout[l], L->w2f_sA[l], L->w2fh[l],
                                            L->w2f_oscale[l] * msgf_sM, L->msgf[l], msgf_fmt, st,
                                            (gout_h16[t] >> l & 1u) != 0u);
-                    else
+                    } else
 #endif
                         in.gemm_h2_fwd(N * dimL(l), Cm, Cm, L->gout[l], L->w2f_sA[l], L->w2fh[l], L->w2f_oscale[l],
                                        L->msgf[l], 0.0f);
@@ -3886,7 +4100,7 @@ void GenericModel::record(const GenericPassInputs& in) {
         else
             launch_prod(L->prod, false, st, N, Cm, L->msgf, Dp, L->prod_w,
                         L->prod_species ? (int64_t)L->prod_segw * Cm : 0, in.species, L->y, nullptr, nullptr, ro_fw,
-                        ro_fw ? energy : nullptr);
+                        ro_fw ? energy : nullptr, msgf_h16[t] != 0);
         if (chain_fold_ && t < n_layers_ - 1) {
             // S57: y_t (and layer 0's species-only skip input) into every downstream consumer of hout_t; the first
             // write of a destination in this pass assigns it, later ones accumulate (program order: race-free).
@@ -4130,9 +4344,20 @@ void GenericModel::record(const GenericPassInputs& in) {
             else
                 launch_prod(L->h2 && in.gemm_h2_gate ? &L->prod_h2 : L->prod, true, st, N, Cm, L->msgf, Dp, L->prod_w,
                             L->prod_species ? (int64_t)L->prod_segw * Cm : 0, in.species, L->dy, dm, dDp,
-                            fused_readout(t));
+                            fused_readout(t), nullptr, msgf_h16[t] != 0);
         }
         unsigned dlin_h16 = 0u;
+        bool q_h16 = false;
+        float q_scale = 64.0f;
+#if !defined(LOUP_HIP)
+        if (L->q_h16_folded && conv_lp_mode_ >= 2 && L->lp_table4 && !d_lin_amax_) {
+            q_h16 = true;
+            if (const char* qs = std::getenv("LOUP_LP_Q_SCALE"); qs && qs[0]) {
+                const float v = std::strtof(qs, nullptr);
+                if (v > 0.0f && std::isfinite(v)) q_scale = v;
+            }
+        }
+#endif
         if (L->kind == 4) {
             const float* res0 = L->res0_table ? L->res0_table : L->res[0];
             const int* res0_sp = L->res0_table ? in.species : nullptr;
@@ -4189,6 +4414,7 @@ void GenericModel::record(const GenericPassInputs& in) {
 #if !defined(LOUP_HIP)
                     if (h2 && (dlin_h16 & 1u)) g.dl0_h16_scale = L->hl_blin[0].sA;
                     if (h2 && l >= 1 && (dlin_h16 >> l & 1u)) g.dl_h16_scale = L->hl_blin[l].sA;
+                    if (h2 && q_h16 && l >= 2) g.cg_fold = 1;
 #endif
                     if (h2) {
                         in.gemm_h2_gate(l, N * dimL(l), Cm, Cm, L->dmsgf[l], L->w2h[l], L->w2h_oscale[l], g);
@@ -4228,7 +4454,7 @@ void GenericModel::record(const GenericPassInputs& in) {
                 fork();
                 for (int l = 0; l < 4; ++l)
                     species_proj(L->hs_blin[l], 16 * t + 8 + l, true, l, Cm, Kh, L->dmsgf[l], L->C0[l],
-                                 (int64_t)Kh * Cm, L->S0[l], 4 * l);
+                                 (int64_t)Kh * Cm, L->S0[l], 4 * l, 0, 1.0f, l0_m16[t] != 0, 1.0f / 4096.0f);
 #ifdef LOUP_STUDENT_LAUNCH_BENCH
                 flush_group();
 #endif
@@ -4328,6 +4554,13 @@ void GenericModel::record(const GenericPassInputs& in) {
                              (int64_t)L->n_l3[l] * Cx * Cm, 0.0f, L->mid[l], 4 * l);
             join();
         } else {
+#if !defined(LOUP_HIP)
+            if (q_h16 && L->kind != 4) {
+                const int C2 = L->lin_cols[2], C3 = L->lin_cols[3];
+                const int64_t n_cg = (int64_t)N * std::max(C2, C3);
+                dlin_cg_fold_kernel<<<(unsigned)((n_cg + 255) / 256), 256, 0, st>>>(N, C2, C3, L->dlin[2], L->dlin[3]);
+            }
+#endif
             fork();
             for (int l = 0; l < n_proj; ++l) {
                 lane(l);
@@ -4340,6 +4573,7 @@ void GenericModel::record(const GenericPassInputs& in) {
 #if !defined(LOUP_HIP)
                     rs.a_h16 = (dlin_h16 >> l & 1u) ? 1 : 0;
                     if (gate_kcat[t] >> l & 1u) rs.dD = L->dD;
+                    if (q_h16) rs.c1_h16_scale = q_scale;
 #endif
                     if (d_lin_amax_)
                         lin_amax_record(L->dlin[l], (int64_t)N * dimL(l) * L->lin_cols[l], 16 * t + 8 + l, st);
@@ -4348,6 +4582,12 @@ void GenericModel::record(const GenericPassInputs& in) {
                     continue;
                 }
 #if !defined(LOUP_HIP)
+                if (q_h16) {
+                    hgemm2_lp_f32a_h16(N * dimL(l), L->n_l3[l] * Cx, L->lin_cols[l], L->dlin[l], L->hl_blin[l].sA,
+                                       L->hl_blin[l].B, L->hl_blin[l].os * q_scale, L->mid[l], 1, st,
+                                       (dlin_h16 >> l & 1u) != 0);
+                    continue;
+                }
                 if (dlin_h16 >> l & 1u) {
                     GateArgs rs;
                     rs.a_h16 = 1;
@@ -4394,12 +4634,22 @@ void GenericModel::record(const GenericPassInputs& in) {
                                       L->cubic_bias_shift, L->lp_s1, L->lp_s2, L->lp_r21, L->x, L->mid,
                                       density ? L->dD : nullptr, L->dx, t > 0, d_edge_dvec_, t == n_layers_ - 1,
                                       conv_lp_mode_);
-            else
-                launch_conv_bwd_lp(st, N, S, L->intervals, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
-                                   in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, can_preloc(L), in.species,
-                                   L->lp_table, L->lp_table4, L->density_table, L->lp_s1, L->lp_s2, L->lp_r21,
-                                   L->x, L->mid, density ? L->dD : nullptr, L->dx, t > 0, d_edge_dvec_,
-                                   t == n_layers_ - 1, conv_lp_mode_);
+            else {
+#if !defined(LOUP_HIP)
+                if (q_h16)
+                    launch_conv_bwd_lp_qh16(st, N, S, L->intervals, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
+                                            in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, can_preloc(L),
+                                            in.species, L->lp_table4, L->density_table, L->lp_s1, L->lp_r21, L->x,
+                                            L->mid, density ? L->dD : nullptr, L->dx, t > 0, d_edge_dvec_,
+                                            t == n_layers_ - 1, 1.0f / q_scale);
+                else
+#endif
+                    launch_conv_bwd_lp(st, N, S, L->intervals, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
+                                       in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, can_preloc(L),
+                                       in.species, L->lp_table, L->lp_table4, L->density_table, L->lp_s1, L->lp_s2,
+                                       L->lp_r21, L->x, L->mid, density ? L->dD : nullptr, L->dx, t > 0, d_edge_dvec_,
+                                       t == n_layers_ - 1, conv_lp_mode_);
+            }
         } else {
             static const bool lx2_planes_off = [] {
                 const char* e = std::getenv("LOUP_CONV_PLANES");

@@ -2474,8 +2474,10 @@ static int nl_finish(LoupHandle* h, const NlGeom& g, int E_new, int max_deg, boo
     h->max_deg_last = max_deg;
     if (E_new > 0) {
         if (ensure_edge_capacity(h, E_new) != 0) return -1;
-        if (E_new > h->E_graph || h->E_graph > E_new + 32768) {
-            h->E_graph = std::min(h->E_cap, ((E_new + 8191) & ~8191));
+        const int E_shrink = std::max(32768, E_new / 8);
+        if (E_new > h->E_graph || h->E_graph > E_new + E_shrink) {
+            const int E_pad = E_new + std::max(4096, E_new / 32);
+            h->E_graph = std::min(h->E_cap, ((E_pad + 8191) & ~8191));
             if (h->E_graph < E_new) h->E_graph = E_new;
             h->invalidate_graphs();
         }
@@ -4715,7 +4717,7 @@ static int run_md_loop(
     // guarded graph even then, and wait for a growth sample before speculating. This only changes dispatch.
     const char* margin_env = std::getenv("LOUP_MD_ADAPTIVE_MARGIN");
     const bool adaptive_margin = flat_ok && !while_ok && !h->gen->is_ilmlip() &&
-                                 (margin_env ? margin_env[0] == '1' : (h->is_sm120 || h->is_cc80));
+                                 (margin_env ? margin_env[0] == '1' : true);
     if (flat_ok) CUDA_CHECK(cudaMemsetAsync(h->d_max_step_disp2 + 2, 0, sizeof(unsigned int), h->stream));
 
     auto record_move = [&](bool fuse_zero = false, bool track_max = false) {

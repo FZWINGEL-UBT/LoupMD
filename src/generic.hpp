@@ -67,6 +67,8 @@ struct GateArgs {
     // gate_bwd_tile_128 writes dl0 as __half scaled by dl0_h16_scale (= hl_blin[0].sA) and
     // dl_l (l >= 1) as __half scaled by dl_h16_scale (= hl_blin[l].sA);
     // backward hl_blin / hl_bcat / hl_bres GEMMs read A as __half via cp.async when a_h16 != 0.
+    // Opt-in LOUP_LP_MID_H16=1 (0-ULP under LOUP_LOW_PRECISION=1|fp16, lmax_x=1 C_x=128):
+    // gconv_fwd writes plain-projected mid[l] as __half scaled by hl_flin[l].sA; W_lin reads A via a_h16 = 1.
     float dl0_h16_scale = 0.0f;
     float dl_h16_scale = 0.0f;
     int a_h16 = 0;
@@ -77,6 +79,12 @@ struct GateArgs {
     int kcat_K2 = 0;
     float kcat_sA2 = 0.0f;
     float kcat_os2 = 0.0f;
+    // R5 #6 (LOUP_LP_Q_H16=1): Associative CG-Fold (M_k = alpha_k * M^(l3)) + Q_h16.
+    // cg_fold != 0: gate_bwd_tile_128<5|7> applies M^(2)/M^(3) to dlin_{2,3} before storing g.dl_l.
+    // c1_h16_scale != 0.0f: h2f_tile_epilogue (DEG < 0, hl_bcat) stores c1 (n < n1) as scaled __half
+    // while keeping c2 (dx[l]) FP32.
+    int cg_fold = 0;
+    float c1_h16_scale = 0.0f;
 };
 // Runs the projection fused with degree l's gate (M = natoms (2l + 1), N = C) when the GEMM's plan and shape allow;
 // false: nothing launched (the caller runs the plain GEMM and the gate kernel for l). Backward: dgout_l = A[M, K] @

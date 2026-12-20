@@ -137,6 +137,17 @@ __device__ __forceinline__ void h2f_tile_epilogue(unsigned char* hsm, int M, int
                 const int r = m0 + er + 16 * i + 8 * h;
                 if (r >= M) continue;
                 const float rs = scaled ? fmaf(ga.D[r / ga.rdeg], ga.beta, ga.alpha) * os : os;
+                if (!part2 && ga.c1_h16_scale != 0.0f) {
+                    const float sc = rs * ga.c1_h16_scale;
+                    __half* const Ch = reinterpret_cast<__half*>(C) + (int64_t)r * ldc + n0;
+#pragma unroll
+                    for (int j = 0; j < NJ; ++j) {
+                        if (j >= jn) continue;
+                        *reinterpret_cast<__half2*>(Ch + ec + 8 * j) =
+                            __floats2half2_rn(acc[i][j][2 * h] * sc, acc[i][j][2 * h + 1] * sc);
+                    }
+                    continue;
+                }
                 float acc_dot = 0.0f;
 #pragma unroll
                 for (int j = 0; j < NJ; ++j) {
@@ -2422,6 +2433,9 @@ void hgemm2_tiles_init() {
     set(hgemm2f_lp_64x128_kernel<1, 0, false, false, true>);
     set(hgemm2f_lp_64x128_kernel<1, 0, true, false, true>);
     set(hgemm2f_lp_64x128_kernel<1, -1, true, false, true>);
+    set(hgemm2f_lp_64x128_kernel<1, 3, true, false, true>);
+    set(hgemm2f_lp_64x128_kernel<1, 5, true, false, true>);
+    set(hgemm2f_lp_64x128_kernel<1, 7, true, false, true>);
     set(hgemm2f_lp_64x64_kernel<1, 0, true, true>);
     set(hgemm2f_lp_64x64_kernel<1, -1, true, true>);
     set(hgemm2f_lp_fcat_64x128_kernel<3>);
@@ -2509,7 +2523,7 @@ bool launch_lp_f32a_impl(int M, int N, int K, const float* A, float sA, const __
     }
     if constexpr (LP == 1) {
         if (ga.a_h16) {
-            const bool plain_rows = (deg_arg < 0) && (ga.rdeg == 0) && !ga.c2 && !ga.dD;
+            const bool plain_rows = (deg_arg < 0) && (ga.rdeg == 0) && !ga.c2 && !ga.dD && (ga.c1_h16_scale == 0.0f);
             const int eff_deg = plain_rows ? 0 : deg_arg;
             const bool use64_h = (eff_deg <= 0) && ((N % 128 != 0) || (M < 4096 && N <= 256) ||
                                                     (eff_deg < 0 && ga.c2 && (ga.n1 % 128 != 0)));
@@ -2533,6 +2547,12 @@ bool launch_lp_f32a_impl(int M, int N, int K, const float* A, float sA, const __
                     ::loup::pdl_launch(&hgemm2f_lp_64x128_kernel<1, 0, true, false, true>, g, 256, 24576, stream, M, N, K, A, sA, b, os, C, beta, ge);
                 else
                     ::loup::pdl_launch(&hgemm2f_lp_64x128_kernel<1, 0, false, false, true>, g, 256, 24576, stream, M, N, K, A, sA, b, os, C, 0.0f, ge);
+            } else if (eff_deg == 1) {
+                ::loup::pdl_launch(&hgemm2f_lp_64x128_kernel<1, 3, true, false, true>, g, 256, 24576, stream, M, N, K, A, sA, b, os, C, 0.0f, ge);
+            } else if (eff_deg == 2) {
+                ::loup::pdl_launch(&hgemm2f_lp_64x128_kernel<1, 5, true, false, true>, g, 256, 24576, stream, M, N, K, A, sA, b, os, C, 0.0f, ge);
+            } else if (eff_deg == 3) {
+                ::loup::pdl_launch(&hgemm2f_lp_64x128_kernel<1, 7, true, false, true>, g, 256, 24576, stream, M, N, K, A, sA, b, os, C, 0.0f, ge);
             } else {
                 ::loup::pdl_launch(&hgemm2f_lp_64x128_kernel<1, -1, true, false, true>, g, 256, 24576, stream, M, N, K, A, sA, b, os, C, 0.0f, ge);
             }

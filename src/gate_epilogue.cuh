@@ -190,16 +190,13 @@ __device__ __forceinline__ void gate_bwd_tile_128(float* sC, const float* sS, co
                 const float sg = sigmoid_f(gp);
                 const float gt = g.cg * sg;
                 float dgp;
+                float dl[DEG];
                 if (g.vform) {
 #pragma unroll
                     for (int m = 0; m < DEG; ++m) {
-                        const int64_t idx = ((int64_t)a * DEG + m) * N + c;
                         const float o = go[m * SROW];
                         partq = fmaf(o, li[j][m], partq);
-                        if constexpr (DLIN_H16)
-                            reinterpret_cast<__half*>(g.dl_l)[idx] = __float2half_rn((o * gt * s) * g.dl_h16_scale);
-                        else
-                            g.dl_l[idx] = o * gt * s;
+                        dl[m] = o * gt * s;
                     }
                     dgp = (1.0f - sg) * partq;
                 } else {
@@ -212,13 +209,39 @@ __device__ __forceinline__ void gate_bwd_tile_128(float* sC, const float* sS, co
                         dg = fmaf(o, p, dg);
                         const float d = o * gt;
                         if (g.dp_l) g.dp_l[idx] = d;
-                        if constexpr (DLIN_H16)
-                            reinterpret_cast<__half*>(g.dl_l)[idx] = __float2half_rn((d * s) * g.dl_h16_scale);
-                        else
-                            g.dl_l[idx] = d * s;
+                        dl[m] = d * s;
                         part = fmaf(d, li[j][m], part);
                     }
                     dgp = RF ? (1.0f - sg) * dg : dg * g.cg * sg * (1.0f - sg);
+                }
+                if constexpr (DEG == 5) {
+                    if (g.cg_fold) {
+                        const float g0 = dl[0], g1 = dl[1], g2 = dl[2], g3 = dl[3], g4 = dl[4];
+                        dl[0] = -0x1.0000000000000p-1f * g2 - 0x1.bb67ae0000000p-1f * g4;
+                        dl[1] =  0x1.bb67ae0000000p-1f * g1;
+                        dl[2] =  0x1.bb67ae0000000p-1f * g0;
+                        dl[3] =  g2;
+                        dl[4] =  0x1.bb67ae0000000p-1f * g3;
+                    }
+                } else if constexpr (DEG == 7) {
+                    if (g.cg_fold) {
+                        const float g0 = dl[0], g1 = dl[1], g2 = dl[2], g3 = dl[3], g4 = dl[4], g5 = dl[5], g6 = dl[6];
+                        dl[0] = -0x1.94c5840000000p-1f * g0 - 0x1.3988e20000000p-1f * g2;
+                        dl[1] = -0x1.0000000000000p-1f * g3 - 0x1.4a7e9c0000000p-1f * g5;
+                        dl[2] = -0x1.a20bd80000000p-3f * g4 - 0x1.94c5840000000p-1f * g6;
+                        dl[3] =  0x1.a20bd80000000p-1f * g2;
+                        dl[4] =  0x1.4a7e9c0000000p-1f * g1;
+                        dl[5] =  g3;
+                        dl[6] =  0x1.a20bd80000000p-1f * g4;
+                    }
+                }
+#pragma unroll
+                for (int m = 0; m < DEG; ++m) {
+                    const int64_t idx = ((int64_t)a * DEG + m) * N + c;
+                    if constexpr (DLIN_H16)
+                        reinterpret_cast<__half*>(g.dl_l)[idx] = __float2half_rn(dl[m] * g.dl_h16_scale);
+                    else
+                        g.dl_l[idx] = dl[m];
                 }
                 if (g.dp0) g.dp0[ro] = dgp;
                 if constexpr (DLIN_H16)

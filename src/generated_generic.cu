@@ -86,7 +86,7 @@ static __device__ __forceinline__ void loup_lp4_eval_wdw_h2(uint4 pk, __half2 h_
   h_dws = __hfma2(h_2sr, h_a2, h_a1);
 }
 
-template <int R, bool PAIR, int MAX_T = (R == 1 ? 256 : 128 * R), bool PRELOC = true, int MIN_B = 1>
+template <int R, bool PAIR, int MAX_T = (R == 1 ? 256 : 128 * R), bool PRELOC = true, int MIN_B = 1, bool MID_H16 = false>
 #if defined(LOUP_HIP) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200)
 __global__ void __launch_bounds__(MAX_T) gconv_fwd_L1_sparse_lp(
 #else
@@ -98,7 +98,8 @@ __global__ void __launch_bounds__(MAX_T, MIN_B) gconv_fwd_L1_sparse_lp(
     const int* __restrict__ species, const uint2* __restrict__ lp_table, const float4* __restrict__ density_table,
     float lp_s1, float lp_s2, const float* __restrict__ x0, const float* __restrict__ x1,
     float* __restrict__ mid0, float* __restrict__ mid1, float* __restrict__ mid2, float* __restrict__ mid3,
-    float* __restrict__ D, float* __restrict__ zx0, float* __restrict__ zx1) {
+    float* __restrict__ D, float* __restrict__ zx0, float* __restrict__ zx1,
+    float4 mid_sA = make_float4(0.0f, 0.0f, 0.0f, 0.0f)) {
   constexpr int C = 128, TILE = 32, ED = 16;
   using TqT = typename loup_sparse_tq_t<(R >= 5)>::type;
   __shared__ int s_snd_all[R][TILE];
@@ -320,49 +321,58 @@ __global__ void __launch_bounds__(MAX_T, MIN_B) gconv_fwd_L1_sparse_lp(
     sync_grp();
   }
   if (density_table && ch == 0) D[rcv] = s_dsum[half];
-  mid0[((int64_t)rcv * 1 + 0) * 2 * C + 0 * C + ch] = acc[0];
-  mid0[((int64_t)rcv * 1 + 0) * 2 * C + 1 * C + ch] = acc[1] * 0x1.279a740000000p-1f;
-  mid1[((int64_t)rcv * 3 + 0) * 3 * C + 0 * C + ch] = acc[2] * 0x1.279a740000000p-1f;
-  mid1[((int64_t)rcv * 3 + 1) * 3 * C + 0 * C + ch] = acc[3] * 0x1.279a740000000p-1f;
-  mid1[((int64_t)rcv * 3 + 2) * 3 * C + 0 * C + ch] = acc[4] * 0x1.279a740000000p-1f;
-  mid1[((int64_t)rcv * 3 + 0) * 3 * C + 1 * C + ch] = acc[5] * 0x1.279a740000000p-1f;
-  mid1[((int64_t)rcv * 3 + 1) * 3 * C + 1 * C + ch] = acc[6] * 0x1.279a740000000p-1f;
-  mid1[((int64_t)rcv * 3 + 2) * 3 * C + 1 * C + ch] = acc[7] * 0x1.279a740000000p-1f;
-  mid1[((int64_t)rcv * 3 + 0) * 3 * C + 2 * C + ch] = acc[8] * 0x1.a20bd80000000p-2f;
-  mid1[((int64_t)rcv * 3 + 1) * 3 * C + 2 * C + ch] = acc[9] * 0x1.a20bd80000000p-2f;
-  mid1[((int64_t)rcv * 3 + 2) * 3 * C + 2 * C + ch] = acc[10] * 0x1.a20bd80000000p-2f;
-  mid2[((int64_t)rcv * 5 + 0) * 3 * C + 0 * C + ch] = acc[11] * 0x1.62b9580000000p-2f;
-  mid2[((int64_t)rcv * 5 + 1) * 3 * C + 0 * C + ch] = acc[12] * 0x1.62b9580000000p-2f;
-  mid2[((int64_t)rcv * 5 + 2) * 3 * C + 0 * C + ch] = fmaf(2.0f, acc[13], -acc[15]) * 0x1.99999a0000000p-3f;
-  mid2[((int64_t)rcv * 5 + 3) * 3 * C + 0 * C + ch] = acc[14] * 0x1.62b9580000000p-2f;
-  mid2[((int64_t)rcv * 5 + 4) * 3 * C + 0 * C + ch] = acc[15] * 0x1.62b9580000000p-2f;
-  mid2[((int64_t)rcv * 5 + 0) * 3 * C + 1 * C + ch] = acc[16] * 0x1.43d1360000000p-2f;
-  mid2[((int64_t)rcv * 5 + 1) * 3 * C + 1 * C + ch] = acc[17] * 0x1.43d1360000000p-2f;
-  mid2[((int64_t)rcv * 5 + 2) * 3 * C + 1 * C + ch] = fmaf(2.0f, acc[18], -acc[20]) * 0x1.75e9740000000p-3f;
-  mid2[((int64_t)rcv * 5 + 3) * 3 * C + 1 * C + ch] = acc[19] * 0x1.43d1360000000p-2f;
-  mid2[((int64_t)rcv * 5 + 4) * 3 * C + 1 * C + ch] = acc[20] * 0x1.43d1360000000p-2f;
-  mid2[((int64_t)rcv * 5 + 0) * 3 * C + 2 * C + ch] = acc[21] * 0x1.08654a0000000p-2f;
-  mid2[((int64_t)rcv * 5 + 1) * 3 * C + 2 * C + ch] = acc[22] * 0x1.08654a0000000p-2f;
-  mid2[((int64_t)rcv * 5 + 2) * 3 * C + 2 * C + ch] = fmaf(2.0f, acc[23], -acc[25]) * 0x1.314c3e0000000p-3f;
-  mid2[((int64_t)rcv * 5 + 3) * 3 * C + 2 * C + ch] = acc[24] * 0x1.08654a0000000p-2f;
-  mid2[((int64_t)rcv * 5 + 4) * 3 * C + 2 * C + ch] = acc[25] * 0x1.08654a0000000p-2f;
-  mid3[((int64_t)rcv * 7 + 0) * 2 * C + 0 * C + ch] = acc[26] * 0x1.83091e0000000p-2f;
-  mid3[((int64_t)rcv * 7 + 1) * 2 * C + 0 * C + ch] = acc[27] * 0x1.83091e0000000p-2f;
-  mid3[((int64_t)rcv * 7 + 2) * 2 * C + 0 * C + ch] = acc[28] * 0x1.83091e0000000p-2f;
-  mid3[((int64_t)rcv * 7 + 3) * 2 * C + 0 * C + ch] = acc[29] * 0x1.83091e0000000p-2f;
-  mid3[((int64_t)rcv * 7 + 4) * 2 * C + 0 * C + ch] = acc[30] * 0x1.83091e0000000p-2f;
-  mid3[((int64_t)rcv * 7 + 5) * 2 * C + 0 * C + ch] = acc[31] * 0x1.83091e0000000p-2f;
-  mid3[((int64_t)rcv * 7 + 6) * 2 * C + 0 * C + ch] = acc[32] * 0x1.83091e0000000p-2f;
-  mid3[((int64_t)rcv * 7 + 0) * 2 * C + 1 * C + ch] = acc[33] * 0x1.a7f9ee0000000p-3f;
-  mid3[((int64_t)rcv * 7 + 1) * 2 * C + 1 * C + ch] = acc[34] * 0x1.5a2cd80000000p-3f;
-  mid3[((int64_t)rcv * 7 + 2) * 2 * C + 1 * C + ch] = fmaf(-0.25f, acc[33], acc[35]) * 0x1.b5e17e0000000p-3f;
-  mid3[((int64_t)rcv * 7 + 3) * 2 * C + 1 * C + ch] = (acc[36] - acc[38]) * 0x1.0c256a0000000p-3f;
-  mid3[((int64_t)rcv * 7 + 4) * 2 * C + 1 * C + ch] = fmaf(-4.0f, acc[37], acc[39]) * 0x1.b5e17e0000000p-5f;
-  mid3[((int64_t)rcv * 7 + 5) * 2 * C + 1 * C + ch] = (acc[36] + acc[38]) * 0x1.5a2cd80000000p-3f;
-  mid3[((int64_t)rcv * 7 + 6) * 2 * C + 1 * C + ch] = acc[39] * 0x1.a7f9ee0000000p-3f;
+  auto st_mid = [](float* __restrict__ p, int64_t idx, float v, float sc) {
+    if constexpr (MID_H16) {
+      if (sc != 0.0f) {
+        reinterpret_cast<__half*>(p)[idx] = __float2half_rn(v * sc);
+        return;
+      }
+    }
+    p[idx] = v;
+  };
+  st_mid(mid0, ((int64_t)rcv * 1 + 0) * 2 * C + 0 * C + ch, acc[0], mid_sA.x);
+  st_mid(mid0, ((int64_t)rcv * 1 + 0) * 2 * C + 1 * C + ch, acc[1] * 0x1.279a740000000p-1f, mid_sA.x);
+  st_mid(mid1, ((int64_t)rcv * 3 + 0) * 3 * C + 0 * C + ch, acc[2] * 0x1.279a740000000p-1f, mid_sA.y);
+  st_mid(mid1, ((int64_t)rcv * 3 + 1) * 3 * C + 0 * C + ch, acc[3] * 0x1.279a740000000p-1f, mid_sA.y);
+  st_mid(mid1, ((int64_t)rcv * 3 + 2) * 3 * C + 0 * C + ch, acc[4] * 0x1.279a740000000p-1f, mid_sA.y);
+  st_mid(mid1, ((int64_t)rcv * 3 + 0) * 3 * C + 1 * C + ch, acc[5] * 0x1.279a740000000p-1f, mid_sA.y);
+  st_mid(mid1, ((int64_t)rcv * 3 + 1) * 3 * C + 1 * C + ch, acc[6] * 0x1.279a740000000p-1f, mid_sA.y);
+  st_mid(mid1, ((int64_t)rcv * 3 + 2) * 3 * C + 1 * C + ch, acc[7] * 0x1.279a740000000p-1f, mid_sA.y);
+  st_mid(mid1, ((int64_t)rcv * 3 + 0) * 3 * C + 2 * C + ch, acc[8] * 0x1.a20bd80000000p-2f, mid_sA.y);
+  st_mid(mid1, ((int64_t)rcv * 3 + 1) * 3 * C + 2 * C + ch, acc[9] * 0x1.a20bd80000000p-2f, mid_sA.y);
+  st_mid(mid1, ((int64_t)rcv * 3 + 2) * 3 * C + 2 * C + ch, acc[10] * 0x1.a20bd80000000p-2f, mid_sA.y);
+  st_mid(mid2, ((int64_t)rcv * 5 + 0) * 3 * C + 0 * C + ch, acc[11] * 0x1.62b9580000000p-2f, mid_sA.z);
+  st_mid(mid2, ((int64_t)rcv * 5 + 1) * 3 * C + 0 * C + ch, acc[12] * 0x1.62b9580000000p-2f, mid_sA.z);
+  st_mid(mid2, ((int64_t)rcv * 5 + 2) * 3 * C + 0 * C + ch, fmaf(2.0f, acc[13], -acc[15]) * 0x1.99999a0000000p-3f, mid_sA.z);
+  st_mid(mid2, ((int64_t)rcv * 5 + 3) * 3 * C + 0 * C + ch, acc[14] * 0x1.62b9580000000p-2f, mid_sA.z);
+  st_mid(mid2, ((int64_t)rcv * 5 + 4) * 3 * C + 0 * C + ch, acc[15] * 0x1.62b9580000000p-2f, mid_sA.z);
+  st_mid(mid2, ((int64_t)rcv * 5 + 0) * 3 * C + 1 * C + ch, acc[16] * 0x1.43d1360000000p-2f, mid_sA.z);
+  st_mid(mid2, ((int64_t)rcv * 5 + 1) * 3 * C + 1 * C + ch, acc[17] * 0x1.43d1360000000p-2f, mid_sA.z);
+  st_mid(mid2, ((int64_t)rcv * 5 + 2) * 3 * C + 1 * C + ch, fmaf(2.0f, acc[18], -acc[20]) * 0x1.75e9740000000p-3f, mid_sA.z);
+  st_mid(mid2, ((int64_t)rcv * 5 + 3) * 3 * C + 1 * C + ch, acc[19] * 0x1.43d1360000000p-2f, mid_sA.z);
+  st_mid(mid2, ((int64_t)rcv * 5 + 4) * 3 * C + 1 * C + ch, acc[20] * 0x1.43d1360000000p-2f, mid_sA.z);
+  st_mid(mid2, ((int64_t)rcv * 5 + 0) * 3 * C + 2 * C + ch, acc[21] * 0x1.08654a0000000p-2f, mid_sA.z);
+  st_mid(mid2, ((int64_t)rcv * 5 + 1) * 3 * C + 2 * C + ch, acc[22] * 0x1.08654a0000000p-2f, mid_sA.z);
+  st_mid(mid2, ((int64_t)rcv * 5 + 2) * 3 * C + 2 * C + ch, fmaf(2.0f, acc[23], -acc[25]) * 0x1.314c3e0000000p-3f, mid_sA.z);
+  st_mid(mid2, ((int64_t)rcv * 5 + 3) * 3 * C + 2 * C + ch, acc[24] * 0x1.08654a0000000p-2f, mid_sA.z);
+  st_mid(mid2, ((int64_t)rcv * 5 + 4) * 3 * C + 2 * C + ch, acc[25] * 0x1.08654a0000000p-2f, mid_sA.z);
+  st_mid(mid3, ((int64_t)rcv * 7 + 0) * 2 * C + 0 * C + ch, acc[26] * 0x1.83091e0000000p-2f, mid_sA.w);
+  st_mid(mid3, ((int64_t)rcv * 7 + 1) * 2 * C + 0 * C + ch, acc[27] * 0x1.83091e0000000p-2f, mid_sA.w);
+  st_mid(mid3, ((int64_t)rcv * 7 + 2) * 2 * C + 0 * C + ch, acc[28] * 0x1.83091e0000000p-2f, mid_sA.w);
+  st_mid(mid3, ((int64_t)rcv * 7 + 3) * 2 * C + 0 * C + ch, acc[29] * 0x1.83091e0000000p-2f, mid_sA.w);
+  st_mid(mid3, ((int64_t)rcv * 7 + 4) * 2 * C + 0 * C + ch, acc[30] * 0x1.83091e0000000p-2f, mid_sA.w);
+  st_mid(mid3, ((int64_t)rcv * 7 + 5) * 2 * C + 0 * C + ch, acc[31] * 0x1.83091e0000000p-2f, mid_sA.w);
+  st_mid(mid3, ((int64_t)rcv * 7 + 6) * 2 * C + 0 * C + ch, acc[32] * 0x1.83091e0000000p-2f, mid_sA.w);
+  st_mid(mid3, ((int64_t)rcv * 7 + 0) * 2 * C + 1 * C + ch, acc[33] * 0x1.a7f9ee0000000p-3f, mid_sA.w);
+  st_mid(mid3, ((int64_t)rcv * 7 + 1) * 2 * C + 1 * C + ch, acc[34] * 0x1.5a2cd80000000p-3f, mid_sA.w);
+  st_mid(mid3, ((int64_t)rcv * 7 + 2) * 2 * C + 1 * C + ch, fmaf(-0.25f, acc[33], acc[35]) * 0x1.b5e17e0000000p-3f, mid_sA.w);
+  st_mid(mid3, ((int64_t)rcv * 7 + 3) * 2 * C + 1 * C + ch, (acc[36] - acc[38]) * 0x1.0c256a0000000p-3f, mid_sA.w);
+  st_mid(mid3, ((int64_t)rcv * 7 + 4) * 2 * C + 1 * C + ch, fmaf(-4.0f, acc[37], acc[39]) * 0x1.b5e17e0000000p-5f, mid_sA.w);
+  st_mid(mid3, ((int64_t)rcv * 7 + 5) * 2 * C + 1 * C + ch, (acc[36] + acc[38]) * 0x1.5a2cd80000000p-3f, mid_sA.w);
+  st_mid(mid3, ((int64_t)rcv * 7 + 6) * 2 * C + 1 * C + ch, acc[39] * 0x1.a7f9ee0000000p-3f, mid_sA.w);
 }
 
-template <int EG = 4, bool PRELOC = true>
+template <int EG = 4, bool PRELOC = true, bool MID_H16 = false>
 __global__ void __launch_bounds__(64 * EG) gconv_fwd_L1_sparse_h2(
     int N, int S, int I, SplineGrid grid, int sh_perm, int pair_sym,
     const int* __restrict__ row_ptr, const int* __restrict__ senders, const float4* __restrict__ vec_len,
@@ -370,7 +380,8 @@ __global__ void __launch_bounds__(64 * EG) gconv_fwd_L1_sparse_h2(
     const int* __restrict__ species, const uint4* __restrict__ lp_table4, const float4* __restrict__ density_table,
     float lp_s1, float lp_r21, const float2* __restrict__ x0_f2, const float2* __restrict__ x1_f2,
     float2* __restrict__ mid0, float2* __restrict__ mid1, float2* __restrict__ mid2, float2* __restrict__ mid3,
-    float* __restrict__ D, float* __restrict__ zx0, float* __restrict__ zx1) {
+    float* __restrict__ D, float* __restrict__ zx0, float* __restrict__ zx1,
+    float4 mid_sA = make_float4(0.0f, 0.0f, 0.0f, 0.0f)) {
   constexpr int C = 128, C2 = 64, TILE = 32, ED = 16;
   union SmemUnion {
     struct {
@@ -503,6 +514,15 @@ __global__ void __launch_bounds__(64 * EG) gconv_fwd_L1_sparse_h2(
     return make_float2(sx, sy);
   };
   auto scale2 = [](float2 v, float sc) -> float2 { return make_float2(v.x * sc, v.y * sc); };
+  auto st_mid2 = [](float2* __restrict__ p, int64_t idx, float2 v, float sc) {
+    if constexpr (MID_H16) {
+      if (sc != 0.0f) {
+        reinterpret_cast<__half2*>(p)[idx] = __floats2half2_rn(v.x * sc, v.y * sc);
+        return;
+      }
+    }
+    p[idx] = v;
+  };
   // Batch 0: slots 0..6 -> mid0[0..1], mid1[0..4]
   sm.red[grp][0][cp] = __half22float2(acc[0]); sm.red[grp][1][cp] = __half22float2(acc[1]);
   sm.red[grp][2][cp] = __half22float2(acc[2]); sm.red[grp][3][cp] = __half22float2(acc[3]);
@@ -510,13 +530,13 @@ __global__ void __launch_bounds__(64 * EG) gconv_fwd_L1_sparse_h2(
   sm.red[grp][6][cp] = __half22float2(acc[6]);
   __syncthreads();
   if (grp == 0) {
-    mid0[((int64_t)rcv * 1 + 0) * 2 * C2 + 0 * C2 + cp] = scale2(sum_slot(0), 0x1.0000000000000p+0f);
-    mid0[((int64_t)rcv * 1 + 0) * 2 * C2 + 1 * C2 + cp] = scale2(sum_slot(1), 0x1.279a740000000p-1f);
-    mid1[((int64_t)rcv * 3 + 0) * 3 * C2 + 0 * C2 + cp] = scale2(sum_slot(2), 0x1.279a740000000p-1f);
-    mid1[((int64_t)rcv * 3 + 1) * 3 * C2 + 0 * C2 + cp] = scale2(sum_slot(3), 0x1.279a740000000p-1f);
-    mid1[((int64_t)rcv * 3 + 2) * 3 * C2 + 0 * C2 + cp] = scale2(sum_slot(4), 0x1.279a740000000p-1f);
-    mid1[((int64_t)rcv * 3 + 0) * 3 * C2 + 1 * C2 + cp] = scale2(sum_slot(5), 0x1.279a740000000p-1f);
-    mid1[((int64_t)rcv * 3 + 1) * 3 * C2 + 1 * C2 + cp] = scale2(sum_slot(6), 0x1.279a740000000p-1f);
+    st_mid2(mid0, ((int64_t)rcv * 1 + 0) * 2 * C2 + 0 * C2 + cp, scale2(sum_slot(0), 0x1.0000000000000p+0f), mid_sA.x);
+    st_mid2(mid0, ((int64_t)rcv * 1 + 0) * 2 * C2 + 1 * C2 + cp, scale2(sum_slot(1), 0x1.279a740000000p-1f), mid_sA.x);
+    st_mid2(mid1, ((int64_t)rcv * 3 + 0) * 3 * C2 + 0 * C2 + cp, scale2(sum_slot(2), 0x1.279a740000000p-1f), mid_sA.y);
+    st_mid2(mid1, ((int64_t)rcv * 3 + 1) * 3 * C2 + 0 * C2 + cp, scale2(sum_slot(3), 0x1.279a740000000p-1f), mid_sA.y);
+    st_mid2(mid1, ((int64_t)rcv * 3 + 2) * 3 * C2 + 0 * C2 + cp, scale2(sum_slot(4), 0x1.279a740000000p-1f), mid_sA.y);
+    st_mid2(mid1, ((int64_t)rcv * 3 + 0) * 3 * C2 + 1 * C2 + cp, scale2(sum_slot(5), 0x1.279a740000000p-1f), mid_sA.y);
+    st_mid2(mid1, ((int64_t)rcv * 3 + 1) * 3 * C2 + 1 * C2 + cp, scale2(sum_slot(6), 0x1.279a740000000p-1f), mid_sA.y);
   }
   __syncthreads();
   // Batch 1: slots 7..10 -> mid1[5..8]
@@ -524,10 +544,10 @@ __global__ void __launch_bounds__(64 * EG) gconv_fwd_L1_sparse_h2(
   sm.red[grp][2][cp] = __half22float2(acc[9]); sm.red[grp][3][cp] = __half22float2(acc[10]);
   __syncthreads();
   if (grp == 0) {
-    mid1[((int64_t)rcv * 3 + 2) * 3 * C2 + 1 * C2 + cp] = scale2(sum_slot(0), 0x1.279a740000000p-1f);
-    mid1[((int64_t)rcv * 3 + 0) * 3 * C2 + 2 * C2 + cp] = scale2(sum_slot(1), 0x1.a20bd80000000p-2f);
-    mid1[((int64_t)rcv * 3 + 1) * 3 * C2 + 2 * C2 + cp] = scale2(sum_slot(2), 0x1.a20bd80000000p-2f);
-    mid1[((int64_t)rcv * 3 + 2) * 3 * C2 + 2 * C2 + cp] = scale2(sum_slot(3), 0x1.a20bd80000000p-2f);
+    st_mid2(mid1, ((int64_t)rcv * 3 + 2) * 3 * C2 + 1 * C2 + cp, scale2(sum_slot(0), 0x1.279a740000000p-1f), mid_sA.y);
+    st_mid2(mid1, ((int64_t)rcv * 3 + 0) * 3 * C2 + 2 * C2 + cp, scale2(sum_slot(1), 0x1.a20bd80000000p-2f), mid_sA.y);
+    st_mid2(mid1, ((int64_t)rcv * 3 + 1) * 3 * C2 + 2 * C2 + cp, scale2(sum_slot(2), 0x1.a20bd80000000p-2f), mid_sA.y);
+    st_mid2(mid1, ((int64_t)rcv * 3 + 2) * 3 * C2 + 2 * C2 + cp, scale2(sum_slot(3), 0x1.a20bd80000000p-2f), mid_sA.y);
   }
   __syncthreads();
   // Batch 2: slots 11..15 -> mid2 path 5 (with exact comp2 conversion)
@@ -537,11 +557,11 @@ __global__ void __launch_bounds__(64 * EG) gconv_fwd_L1_sparse_h2(
   __syncthreads();
   if (grp == 0) {
     const float2 r2 = sum_slot(2), r4 = sum_slot(4);
-    mid2[((int64_t)rcv * 5 + 0) * 3 * C2 + 0 * C2 + cp] = scale2(sum_slot(0), 0x1.62b9580000000p-2f);
-    mid2[((int64_t)rcv * 5 + 1) * 3 * C2 + 0 * C2 + cp] = scale2(sum_slot(1), 0x1.62b9580000000p-2f);
-    mid2[((int64_t)rcv * 5 + 2) * 3 * C2 + 0 * C2 + cp] = make_float2(fmaf(2.0f, r2.x, -r4.x) * 0x1.99999a0000000p-3f, fmaf(2.0f, r2.y, -r4.y) * 0x1.99999a0000000p-3f);
-    mid2[((int64_t)rcv * 5 + 3) * 3 * C2 + 0 * C2 + cp] = scale2(sum_slot(3), 0x1.62b9580000000p-2f);
-    mid2[((int64_t)rcv * 5 + 4) * 3 * C2 + 0 * C2 + cp] = scale2(r4, 0x1.62b9580000000p-2f);
+    st_mid2(mid2, ((int64_t)rcv * 5 + 0) * 3 * C2 + 0 * C2 + cp, scale2(sum_slot(0), 0x1.62b9580000000p-2f), mid_sA.z);
+    st_mid2(mid2, ((int64_t)rcv * 5 + 1) * 3 * C2 + 0 * C2 + cp, scale2(sum_slot(1), 0x1.62b9580000000p-2f), mid_sA.z);
+    st_mid2(mid2, ((int64_t)rcv * 5 + 2) * 3 * C2 + 0 * C2 + cp, make_float2(fmaf(2.0f, r2.x, -r4.x) * 0x1.99999a0000000p-3f, fmaf(2.0f, r2.y, -r4.y) * 0x1.99999a0000000p-3f), mid_sA.z);
+    st_mid2(mid2, ((int64_t)rcv * 5 + 3) * 3 * C2 + 0 * C2 + cp, scale2(sum_slot(3), 0x1.62b9580000000p-2f), mid_sA.z);
+    st_mid2(mid2, ((int64_t)rcv * 5 + 4) * 3 * C2 + 0 * C2 + cp, scale2(r4, 0x1.62b9580000000p-2f), mid_sA.z);
   }
   __syncthreads();
   // Batch 3: slots 16..20 -> mid2 path 6
@@ -551,11 +571,11 @@ __global__ void __launch_bounds__(64 * EG) gconv_fwd_L1_sparse_h2(
   __syncthreads();
   if (grp == 0) {
     const float2 r2 = sum_slot(2), r4 = sum_slot(4);
-    mid2[((int64_t)rcv * 5 + 0) * 3 * C2 + 1 * C2 + cp] = scale2(sum_slot(0), 0x1.43d1360000000p-2f);
-    mid2[((int64_t)rcv * 5 + 1) * 3 * C2 + 1 * C2 + cp] = scale2(sum_slot(1), 0x1.43d1360000000p-2f);
-    mid2[((int64_t)rcv * 5 + 2) * 3 * C2 + 1 * C2 + cp] = make_float2(fmaf(2.0f, r2.x, -r4.x) * 0x1.75e9740000000p-3f, fmaf(2.0f, r2.y, -r4.y) * 0x1.75e9740000000p-3f);
-    mid2[((int64_t)rcv * 5 + 3) * 3 * C2 + 1 * C2 + cp] = scale2(sum_slot(3), 0x1.43d1360000000p-2f);
-    mid2[((int64_t)rcv * 5 + 4) * 3 * C2 + 1 * C2 + cp] = scale2(r4, 0x1.43d1360000000p-2f);
+    st_mid2(mid2, ((int64_t)rcv * 5 + 0) * 3 * C2 + 1 * C2 + cp, scale2(sum_slot(0), 0x1.43d1360000000p-2f), mid_sA.z);
+    st_mid2(mid2, ((int64_t)rcv * 5 + 1) * 3 * C2 + 1 * C2 + cp, scale2(sum_slot(1), 0x1.43d1360000000p-2f), mid_sA.z);
+    st_mid2(mid2, ((int64_t)rcv * 5 + 2) * 3 * C2 + 1 * C2 + cp, make_float2(fmaf(2.0f, r2.x, -r4.x) * 0x1.75e9740000000p-3f, fmaf(2.0f, r2.y, -r4.y) * 0x1.75e9740000000p-3f), mid_sA.z);
+    st_mid2(mid2, ((int64_t)rcv * 5 + 3) * 3 * C2 + 1 * C2 + cp, scale2(sum_slot(3), 0x1.43d1360000000p-2f), mid_sA.z);
+    st_mid2(mid2, ((int64_t)rcv * 5 + 4) * 3 * C2 + 1 * C2 + cp, scale2(r4, 0x1.43d1360000000p-2f), mid_sA.z);
   }
   __syncthreads();
   // Batch 4: slots 21..25 -> mid2 path 7
@@ -565,11 +585,11 @@ __global__ void __launch_bounds__(64 * EG) gconv_fwd_L1_sparse_h2(
   __syncthreads();
   if (grp == 0) {
     const float2 r2 = sum_slot(2), r4 = sum_slot(4);
-    mid2[((int64_t)rcv * 5 + 0) * 3 * C2 + 2 * C2 + cp] = scale2(sum_slot(0), 0x1.08654a0000000p-2f);
-    mid2[((int64_t)rcv * 5 + 1) * 3 * C2 + 2 * C2 + cp] = scale2(sum_slot(1), 0x1.08654a0000000p-2f);
-    mid2[((int64_t)rcv * 5 + 2) * 3 * C2 + 2 * C2 + cp] = make_float2(fmaf(2.0f, r2.x, -r4.x) * 0x1.314c3e0000000p-3f, fmaf(2.0f, r2.y, -r4.y) * 0x1.314c3e0000000p-3f);
-    mid2[((int64_t)rcv * 5 + 3) * 3 * C2 + 2 * C2 + cp] = scale2(sum_slot(3), 0x1.08654a0000000p-2f);
-    mid2[((int64_t)rcv * 5 + 4) * 3 * C2 + 2 * C2 + cp] = scale2(r4, 0x1.08654a0000000p-2f);
+    st_mid2(mid2, ((int64_t)rcv * 5 + 0) * 3 * C2 + 2 * C2 + cp, scale2(sum_slot(0), 0x1.08654a0000000p-2f), mid_sA.z);
+    st_mid2(mid2, ((int64_t)rcv * 5 + 1) * 3 * C2 + 2 * C2 + cp, scale2(sum_slot(1), 0x1.08654a0000000p-2f), mid_sA.z);
+    st_mid2(mid2, ((int64_t)rcv * 5 + 2) * 3 * C2 + 2 * C2 + cp, make_float2(fmaf(2.0f, r2.x, -r4.x) * 0x1.314c3e0000000p-3f, fmaf(2.0f, r2.y, -r4.y) * 0x1.314c3e0000000p-3f), mid_sA.z);
+    st_mid2(mid2, ((int64_t)rcv * 5 + 3) * 3 * C2 + 2 * C2 + cp, scale2(sum_slot(3), 0x1.08654a0000000p-2f), mid_sA.z);
+    st_mid2(mid2, ((int64_t)rcv * 5 + 4) * 3 * C2 + 2 * C2 + cp, scale2(r4, 0x1.08654a0000000p-2f), mid_sA.z);
   }
   __syncthreads();
   // Batch 5: slots 26..32 -> mid3 path 8
@@ -580,7 +600,7 @@ __global__ void __launch_bounds__(64 * EG) gconv_fwd_L1_sparse_h2(
   __syncthreads();
   if (grp == 0) {
     #pragma unroll
-    for (int m = 0; m < 7; ++m) mid3[((int64_t)rcv * 7 + m) * 2 * C2 + 0 * C2 + cp] = scale2(sum_slot(m), 0x1.83091e0000000p-2f);
+    for (int m = 0; m < 7; ++m) st_mid2(mid3, ((int64_t)rcv * 7 + m) * 2 * C2 + 0 * C2 + cp, scale2(sum_slot(m), 0x1.83091e0000000p-2f), mid_sA.w);
   }
   __syncthreads();
   // Batch 6: slots 33..39 -> mid3 path 9 (with exact post-reduction combinations)
@@ -592,13 +612,13 @@ __global__ void __launch_bounds__(64 * EG) gconv_fwd_L1_sparse_h2(
   if (grp == 0) {
     const float2 r0 = sum_slot(0), r1 = sum_slot(1), r2 = sum_slot(2), r3 = sum_slot(3);
     const float2 r4 = sum_slot(4), r5 = sum_slot(5), r6 = sum_slot(6);
-    mid3[((int64_t)rcv * 7 + 0) * 2 * C2 + 1 * C2 + cp] = scale2(r0, 0x1.a7f9ee0000000p-3f);
-    mid3[((int64_t)rcv * 7 + 1) * 2 * C2 + 1 * C2 + cp] = scale2(r1, 0x1.5a2cd80000000p-3f);
-    mid3[((int64_t)rcv * 7 + 2) * 2 * C2 + 1 * C2 + cp] = make_float2(fmaf(-0.25f, r0.x, r2.x) * 0x1.b5e17e0000000p-3f, fmaf(-0.25f, r0.y, r2.y) * 0x1.b5e17e0000000p-3f);
-    mid3[((int64_t)rcv * 7 + 3) * 2 * C2 + 1 * C2 + cp] = make_float2((r3.x - r5.x) * 0x1.0c256a0000000p-3f, (r3.y - r5.y) * 0x1.0c256a0000000p-3f);
-    mid3[((int64_t)rcv * 7 + 4) * 2 * C2 + 1 * C2 + cp] = make_float2(fmaf(-4.0f, r4.x, r6.x) * 0x1.b5e17e0000000p-5f, fmaf(-4.0f, r4.y, r6.y) * 0x1.b5e17e0000000p-5f);
-    mid3[((int64_t)rcv * 7 + 5) * 2 * C2 + 1 * C2 + cp] = make_float2((r3.x + r5.x) * 0x1.5a2cd80000000p-3f, (r3.y + r5.y) * 0x1.5a2cd80000000p-3f);
-    mid3[((int64_t)rcv * 7 + 6) * 2 * C2 + 1 * C2 + cp] = scale2(r6, 0x1.a7f9ee0000000p-3f);
+    st_mid2(mid3, ((int64_t)rcv * 7 + 0) * 2 * C2 + 1 * C2 + cp, scale2(r0, 0x1.a7f9ee0000000p-3f), mid_sA.w);
+    st_mid2(mid3, ((int64_t)rcv * 7 + 1) * 2 * C2 + 1 * C2 + cp, scale2(r1, 0x1.5a2cd80000000p-3f), mid_sA.w);
+    st_mid2(mid3, ((int64_t)rcv * 7 + 2) * 2 * C2 + 1 * C2 + cp, make_float2(fmaf(-0.25f, r0.x, r2.x) * 0x1.b5e17e0000000p-3f, fmaf(-0.25f, r0.y, r2.y) * 0x1.b5e17e0000000p-3f), mid_sA.w);
+    st_mid2(mid3, ((int64_t)rcv * 7 + 3) * 2 * C2 + 1 * C2 + cp, make_float2((r3.x - r5.x) * 0x1.0c256a0000000p-3f, (r3.y - r5.y) * 0x1.0c256a0000000p-3f), mid_sA.w);
+    st_mid2(mid3, ((int64_t)rcv * 7 + 4) * 2 * C2 + 1 * C2 + cp, make_float2(fmaf(-4.0f, r4.x, r6.x) * 0x1.b5e17e0000000p-5f, fmaf(-4.0f, r4.y, r6.y) * 0x1.b5e17e0000000p-5f), mid_sA.w);
+    st_mid2(mid3, ((int64_t)rcv * 7 + 5) * 2 * C2 + 1 * C2 + cp, make_float2((r3.x + r5.x) * 0x1.5a2cd80000000p-3f, (r3.y + r5.y) * 0x1.5a2cd80000000p-3f), mid_sA.w);
+    st_mid2(mid3, ((int64_t)rcv * 7 + 6) * 2 * C2 + 1 * C2 + cp, scale2(r6, 0x1.a7f9ee0000000p-3f), mid_sA.w);
   }
 }
 
@@ -878,7 +898,7 @@ __global__ void __launch_bounds__(256, 4) gconv_bwd_planes_comb_lp(
   }
 }
 
-template <bool WANT_DX, bool PRELOC = true>
+template <bool WANT_DX, bool PRELOC = true, bool Q_H16 = false>
 #if defined(LOUP_HIP)
 __global__ void __launch_bounds__(256) gconv_bwd_planes_comb_h2(
 #elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200
@@ -893,7 +913,7 @@ __global__ void __launch_bounds__(256, 3) gconv_bwd_planes_comb_h2(
     float lp_s1, float lp_r21, const float2* __restrict__ x0_f2, const float2* __restrict__ x1_f2,
     const float* __restrict__ dmid0, const float* __restrict__ dmid1, const float* __restrict__ dmid2, const float* __restrict__ dmid3,
     const float* __restrict__ dD, float* __restrict__ dx0_p, float* __restrict__ dx1_p, float* __restrict__ edge_dvec,
-    int dvec_assign) {
+    int dvec_assign, float inv_sQ = 1.0f) {
   extern __shared__ uint4 s_q4[];
   __shared__ float s_wmax[8];
   __shared__ float s_scq, s_inv_scq;
@@ -902,6 +922,30 @@ __global__ void __launch_bounds__(256, 3) gconv_bwd_planes_comb_h2(
   if (rcv >= N) return;
   const int sa = species[rcv];
   const float dD1_r = dD ? __ldg(dD + rcv) : 0.0f;
+  if constexpr (Q_H16) {
+    if (tid == 0) s_inv_scq = inv_sQ;
+    if (tid < C2) {
+      const int cp = tid;
+      const uint32_t* d0 = reinterpret_cast<const uint32_t*>(dmid0);
+      const uint32_t* d1 = reinterpret_cast<const uint32_t*>(dmid1);
+      const uint32_t* d2 = reinterpret_cast<const uint32_t*>(dmid2);
+      const uint32_t* d3 = reinterpret_cast<const uint32_t*>(dmid3);
+      const int64_t b0 = (int64_t)rcv * 2 * C2 + cp;
+      const int64_t b1 = (int64_t)rcv * 9 * C2 + cp;
+      const int64_t b2 = (int64_t)rcv * 15 * C2 + cp;
+      const int64_t b3 = (int64_t)rcv * 14 * C2 + cp;
+      s_q4[0 * C2 + cp] = make_uint4(__ldg(d0 + b0 + 1 * C2), __ldg(d1 + b1 + 2 * C2), __ldg(d1 + b1 + 5 * C2), __ldg(d1 + b1 + 8 * C2));
+      s_q4[1 * C2 + cp] = make_uint4(__ldg(d2 + b2 + 2 * C2), __ldg(d2 + b2 + 5 * C2), __ldg(d2 + b2 + 8 * C2), __ldg(d2 + b2 + 11 * C2));
+      s_q4[2 * C2 + cp] = make_uint4(__ldg(d2 + b2 + 14 * C2), __ldg(d1 + b1 + 1 * C2), __ldg(d1 + b1 + 4 * C2), __ldg(d1 + b1 + 7 * C2));
+      s_q4[3 * C2 + cp] = make_uint4(__ldg(d2 + b2 + 1 * C2), __ldg(d2 + b2 + 4 * C2), __ldg(d2 + b2 + 7 * C2), __ldg(d2 + b2 + 10 * C2));
+      s_q4[4 * C2 + cp] = make_uint4(__ldg(d2 + b2 + 13 * C2), __ldg(d3 + b3 + 1 * C2), __ldg(d3 + b3 + 3 * C2), __ldg(d3 + b3 + 5 * C2));
+      s_q4[5 * C2 + cp] = make_uint4(__ldg(d3 + b3 + 7 * C2), __ldg(d3 + b3 + 9 * C2), __ldg(d3 + b3 + 11 * C2), __ldg(d3 + b3 + 13 * C2));
+      s_q4[6 * C2 + cp] = make_uint4(__ldg(d0 + b0 + 0 * C2), __ldg(d1 + b1 + 0 * C2), __ldg(d1 + b1 + 3 * C2), __ldg(d1 + b1 + 6 * C2));
+      s_q4[7 * C2 + cp] = make_uint4(__ldg(d2 + b2 + 0 * C2), __ldg(d2 + b2 + 3 * C2), __ldg(d2 + b2 + 6 * C2), __ldg(d2 + b2 + 9 * C2));
+      s_q4[8 * C2 + cp] = make_uint4(__ldg(d2 + b2 + 12 * C2), __ldg(d3 + b3 + 0 * C2), __ldg(d3 + b3 + 2 * C2), __ldg(d3 + b3 + 4 * C2));
+      s_q4[9 * C2 + cp] = make_uint4(__ldg(d3 + b3 + 6 * C2), __ldg(d3 + b3 + 8 * C2), __ldg(d3 + b3 + 10 * C2), __ldg(d3 + b3 + 12 * C2));
+    }
+  } else {
   float lmax = 0.0f;
   if (tid < C) {
     {
@@ -1257,6 +1301,7 @@ __global__ void __launch_bounds__(256, 3) gconv_bwd_planes_comb_h2(
       }
     }
   }
+  }  // if constexpr (Q_H16)
   __syncthreads();
 
   auto unpack_q = [](uint4 p, __half2& a, __half2& b, __half2& c, __half2& d) {
@@ -16212,6 +16257,10 @@ static void sparse_lp_r5_carveout() {
                                         cudaFuncAttributePreferredSharedMemoryCarveout, 10));
         check_cuda(cudaFuncSetAttribute((const void*)gconv_fwd_L1_sparse_lp<5, false, 640, false, 1>,
                                         cudaFuncAttributePreferredSharedMemoryCarveout, 10));
+        check_cuda(cudaFuncSetAttribute((const void*)gconv_fwd_L1_sparse_lp<5, false, 640, true, 1, true>,
+                                        cudaFuncAttributePreferredSharedMemoryCarveout, 10));
+        check_cuda(cudaFuncSetAttribute((const void*)gconv_fwd_L1_sparse_lp<5, false, 640, false, 1, true>,
+                                        cudaFuncAttributePreferredSharedMemoryCarveout, 10));
         return true;
     }();
     (void)done;
@@ -16633,7 +16682,7 @@ void launch_conv_fwd_lp(cudaStream_t st, int N, int S, int I, const SplineGrid& 
                               lp_s1, lp_r21, reinterpret_cast<const float2*>(x[0]),
                               reinterpret_cast<const float2*>(x[1]), reinterpret_cast<float2*>(mid[0]),
                               reinterpret_cast<float2*>(mid[1]), reinterpret_cast<float2*>(mid[2]),
-                              reinterpret_cast<float2*>(mid[3]), D, z0, z1);
+                              reinterpret_cast<float2*>(mid[3]), D, z0, z1, make_float4(0.0f, 0.0f, 0.0f, 0.0f));
         return;
     }
 #if !defined(LOUP_HIP)
@@ -16642,25 +16691,67 @@ void launch_conv_fwd_lp(cudaStream_t st, int N, int S, int I, const SplineGrid& 
         auto fn = preloc ? gconv_fwd_L1_sparse_lp<5, false, 640, true, 1>
                          : gconv_fwd_L1_sparse_lp<5, false, 640, false, 1>;
         fn<<<(N + 4) / 5, 640, 0, st>>>(N, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, lp_table, dens,
-                                        lp_s1, lp_s2, x[0], x[1], mid[0], mid[1], mid[2], mid[3], D, z0, z1);
+                                        lp_s1, lp_s2, x[0], x[1], mid[0], mid[1], mid[2], mid[3], D, z0, z1, make_float4(0.0f, 0.0f, 0.0f, 0.0f));
     } else
 #endif
     if (var == 1) {
         auto fn = preloc ? gconv_fwd_L1_sparse_lp<1, false, 128, true, 5>
                          : gconv_fwd_L1_sparse_lp<1, false, 128, false, 5>;
         fn<<<N, 128, 0, st>>>(N, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, lp_table, dens,
-                              lp_s1, lp_s2, x[0], x[1], mid[0], mid[1], mid[2], mid[3], D, z0, z1);
+                              lp_s1, lp_s2, x[0], x[1], mid[0], mid[1], mid[2], mid[3], D, z0, z1, make_float4(0.0f, 0.0f, 0.0f, 0.0f));
     } else {
         auto fn = preloc ? gconv_fwd_L1_sparse_lp<1, true, 128, true, 5>
                          : gconv_fwd_L1_sparse_lp<1, true, 128, false, 5>;
         fn<<<N, 128, 0, st>>>(N, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, lp_table, dens,
-                              lp_s1, lp_s2, x[0], x[1], mid[0], mid[1], mid[2], mid[3], D, z0, z1);
+                              lp_s1, lp_s2, x[0], x[1], mid[0], mid[1], mid[2], mid[3], D, z0, z1, make_float4(0.0f, 0.0f, 0.0f, 0.0f));
     }
 #else
     (void)st; (void)N; (void)S; (void)I; (void)sg; (void)perm; (void)psym; (void)rp; (void)snd; (void)vl;
     (void)act_slab; (void)act_t_sx; (void)preloc; (void)sp; (void)lp_table; (void)lp_table4; (void)dens;
     (void)lp_s1; (void)lp_s2; (void)lp_r21; (void)x; (void)mid; (void)D; (void)var; (void)zx; (void)lp_mode;
     throw std::runtime_error("launch_conv_fwd_lp unavailable in LOUP_CONV_TABLE_FP32 build");
+#endif
+}
+
+void launch_conv_fwd_lp_mid_h16(cudaStream_t st, int N, int S, int I, const SplineGrid& sg, int perm, int psym,
+                                const int* rp, const int* snd, const float4* vl, const int* act_slab,
+                                const float2* act_t_sx, bool preloc, const int* sp, const uint2* lp_table,
+                                const uint4* lp_table4, const float4* dens, float lp_s1, float lp_s2, float lp_r21,
+                                float* const* x, float* const* mid, float* D, int var, float* const* zx, int lp_mode,
+                                float4 mid_sA) {
+#if !defined(LOUP_HIP) && !defined(LOUP_CONV_TABLE_FP32)
+    float* z0 = zx ? zx[0] : nullptr;
+    float* z1 = zx ? zx[1] : nullptr;
+    if (lp_mode == 3 && lp_table4) {
+        auto fn = preloc ? gconv_fwd_L1_sparse_h2<4, true, true> : gconv_fwd_L1_sparse_h2<4, false, true>;
+        fn<<<N, 256, 0, st>>>(N, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, lp_table4, dens,
+                              lp_s1, lp_r21, reinterpret_cast<const float2*>(x[0]),
+                              reinterpret_cast<const float2*>(x[1]), reinterpret_cast<float2*>(mid[0]),
+                              reinterpret_cast<float2*>(mid[1]), reinterpret_cast<float2*>(mid[2]),
+                              reinterpret_cast<float2*>(mid[3]), D, z0, z1, mid_sA);
+        return;
+    }
+    if (var == 2) {
+        sparse_lp_r5_carveout();
+        auto fn = preloc ? gconv_fwd_L1_sparse_lp<5, false, 640, true, 1, true>
+                         : gconv_fwd_L1_sparse_lp<5, false, 640, false, 1, true>;
+        fn<<<(N + 4) / 5, 640, 0, st>>>(N, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, lp_table, dens,
+                                        lp_s1, lp_s2, x[0], x[1], mid[0], mid[1], mid[2], mid[3], D, z0, z1, mid_sA);
+    } else if (var == 1) {
+        auto fn = preloc ? gconv_fwd_L1_sparse_lp<1, false, 128, true, 5, true>
+                         : gconv_fwd_L1_sparse_lp<1, false, 128, false, 5, true>;
+        fn<<<N, 128, 0, st>>>(N, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, lp_table, dens,
+                              lp_s1, lp_s2, x[0], x[1], mid[0], mid[1], mid[2], mid[3], D, z0, z1, mid_sA);
+    } else {
+        auto fn = preloc ? gconv_fwd_L1_sparse_lp<1, true, 128, true, 5, true>
+                         : gconv_fwd_L1_sparse_lp<1, true, 128, false, 5, true>;
+        fn<<<N, 128, 0, st>>>(N, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, lp_table, dens,
+                              lp_s1, lp_s2, x[0], x[1], mid[0], mid[1], mid[2], mid[3], D, z0, z1, mid_sA);
+    }
+#else
+    (void)mid_sA;
+    launch_conv_fwd_lp(st, N, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, preloc, sp, lp_table, lp_table4,
+                       dens, lp_s1, lp_s2, lp_r21, x, mid, D, var, zx, lp_mode);
 #endif
 }
 
@@ -16679,7 +16770,7 @@ void launch_conv_bwd_lp(cudaStream_t st, int N, int S, int I, const SplineGrid& 
         fn<<<N, 256, 10 * 64 * sizeof(uint4), st>>>(
             N, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, lp_table4, dens, lp_s1, lp_r21,
             reinterpret_cast<const float2*>(x[0]), reinterpret_cast<const float2*>(x[1]),
-            dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign);
+            dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign, 1.0f);
     } else {
         auto fn = want_dx ? pick(gconv_bwd_planes_comb_lp<true, true>, gconv_bwd_planes_comb_lp<true, false>)
                           : pick(gconv_bwd_planes_comb_lp<false, true>, gconv_bwd_planes_comb_lp<false, false>);
@@ -16696,9 +16787,31 @@ void launch_conv_bwd_lp(cudaStream_t st, int N, int S, int I, const SplineGrid& 
 #endif
 }
 
+void launch_conv_bwd_lp_qh16(cudaStream_t st, int N, int S, int I, const SplineGrid& sg, int perm, int psym,
+                             const int* rp, const int* snd, const float4* vl, const int* act_slab,
+                             const float2* act_t_sx, bool preloc, const int* sp, const uint4* lp_table4,
+                             const float4* dens, float lp_s1, float lp_r21, float* const* x, float* const* dmid,
+                             const float* dD, float* const* dx, bool want_dx, float* edge_dvec, bool dvec_assign,
+                             float inv_sQ) {
+#ifndef LOUP_CONV_TABLE_FP32
+    auto pick = [&](auto f_p, auto f_n) { return preloc ? f_p : f_n; };
+    auto fn = want_dx ? pick(gconv_bwd_planes_comb_h2<true, true, true>, gconv_bwd_planes_comb_h2<true, false, true>)
+                      : pick(gconv_bwd_planes_comb_h2<false, true, true>, gconv_bwd_planes_comb_h2<false, false, true>);
+    fn<<<N, 256, 10 * 64 * sizeof(uint4), st>>>(
+        N, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, lp_table4, dens, lp_s1, lp_r21,
+        reinterpret_cast<const float2*>(x[0]), reinterpret_cast<const float2*>(x[1]),
+        dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign, inv_sQ);
+#else
+    (void)st; (void)N; (void)S; (void)I; (void)sg; (void)perm; (void)psym; (void)rp; (void)snd; (void)vl;
+    (void)act_slab; (void)act_t_sx; (void)preloc; (void)sp; (void)lp_table4; (void)dens; (void)lp_s1; (void)lp_r21;
+    (void)x; (void)dmid; (void)dD; (void)dx; (void)want_dx; (void)edge_dvec; (void)dvec_assign; (void)inv_sQ;
+    throw std::runtime_error("launch_conv_bwd_lp_qh16 unavailable in LOUP_CONV_TABLE_FP32 build");
+#endif
+}
+
 void launch_prod(const GProdKernels* k, bool backward, cudaStream_t st, int N, int C, float* const* m, const float* D,
                  const float* w, int64_t w_stride, const int* sp, float* const* y_or_g, float* const* dm, float* dD,
-                 const float* ro_w, double* energy) {
+                 const float* ro_w, double* energy, bool msgf_h16) {
     // S100: ro_w (nullable): forward, E += y0 . ro_w into energy; backward, ro_w is the seed added to g0
     std::vector<void*> args;
     args.push_back(&N);
@@ -16722,7 +16835,7 @@ void launch_prod(const GProdKernels* k, bool backward, cudaStream_t st, int N, i
     sync_skip_h2_lo(st);
     float inv_sM = 1.0f;
     const int msgf_fmt = parse_msgf_h16_fmt(inv_sM);
-    if (msgf_fmt > 0 && C == 512 && k->fwd == (const void*)gprod_fwd_dd662f9d3a2b5b2b) {
+    if (msgf_h16 && msgf_fmt > 0 && (C == 512 || C == 128) && k->fwd == (const void*)gprod_fwd_dd662f9d3a2b5b2b) {
         if (!backward) {
             if (msgf_fmt == 1)
                 gprod_fwd_m16_dd662f9d3a2b5b2b<1><<<dim3(N, (C + blk - 1) / blk), blk, 0, st>>>(
@@ -16731,7 +16844,8 @@ void launch_prod(const GProdKernels* k, bool backward, cudaStream_t st, int N, i
                 gprod_fwd_m16_dd662f9d3a2b5b2b<2><<<dim3(N, (C + blk - 1) / blk), blk, 0, st>>>(
                     N, C, m[0], m[1], m[2], m[3], D, w, w_stride, sp, y_or_g[0], y_or_g[1], ro_w, energy, 1.0f);
             return;
-        } else if (k->bwd == (const void*)gprod_bwd_h2_dd662f9d3a2b5b2b) {
+        } else if (k->bwd == (const void*)gprod_bwd_h2_dd662f9d3a2b5b2b ||
+                   k->bwd == (const void*)gprod_bwd_dd662f9d3a2b5b2b) {
             if (msgf_fmt == 1)
                 gprod_bwd_h1_m16_dd662f9d3a2b5b2b<1><<<dim3(N, (C + blk - 1) / blk), blk, 0, st>>>(
                     N, C, m[0], m[1], m[2], m[3], D, w, w_stride, sp, y_or_g[0], y_or_g[1], dm[0], dm[1], dm[2], dm[3], dD, ro_w, inv_sM);
@@ -16741,6 +16855,8 @@ void launch_prod(const GProdKernels* k, bool backward, cudaStream_t st, int N, i
             return;
         }
     }
+#else
+    (void)msgf_h16;
 #endif
     check_cuda(jit::launch_any(backward ? k->bwd : k->fwd, dim3(N, (C + blk - 1) / blk), dim3(blk), args.data(), 0, st));
 }
@@ -16767,6 +16883,15 @@ void launch_prod_ro1_fused(const GProdKernels* k, cudaStream_t st, int N, int C,
                 N, C, m[0], m[1], m[2], m[3], D, w, w_stride, sp, sc_skip16, ro_W1, ro_b1, ro_W2, ro_act_c, d_hidden16, out_energy, dm[0], dm[1], dm[2], dm[3], dD, inv_sM);
         else
             gprod_ro1_fused_h1_m16_ae0a447b65f4fcd4<512, 2, 2><<<N, 512, 0, st>>>(
+                N, C, m[0], m[1], m[2], m[3], D, w, w_stride, sp, sc_skip16, ro_W1, ro_b1, ro_W2, ro_act_c, d_hidden16, out_energy, dm[0], dm[1], dm[2], dm[3], dD, 1.0f);
+        return;
+    }
+    if (msgf_fmt > 0 && !scalar_only && C == 128 && fn == (const void*)gprod_ro1_fused_h2_ae0a447b65f4fcd4<128, 8>) {
+        if (msgf_fmt == 1)
+            gprod_ro1_fused_h1_m16_ae0a447b65f4fcd4<128, 8, 1><<<N, 128, 0, st>>>(
+                N, C, m[0], m[1], m[2], m[3], D, w, w_stride, sp, sc_skip16, ro_W1, ro_b1, ro_W2, ro_act_c, d_hidden16, out_energy, dm[0], dm[1], dm[2], dm[3], dD, inv_sM);
+        else
+            gprod_ro1_fused_h1_m16_ae0a447b65f4fcd4<128, 8, 2><<<N, 128, 0, st>>>(
                 N, C, m[0], m[1], m[2], m[3], D, w, w_stride, sp, sc_skip16, ro_W1, ro_b1, ro_W2, ro_act_c, d_hidden16, out_energy, dm[0], dm[1], dm[2], dm[3], dD, 1.0f);
         return;
     }
