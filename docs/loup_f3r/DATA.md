@@ -1673,3 +1673,25 @@ construction differ; the comparison does not isolate a single change.
   interpolation or throughput claims. Different devices, executable
   releases and stochastic trajectories remain caveats. No test labels,
   model selection, promotion or inference of superiority at matched cost.
+
+**CPU control replay.** [Training protocol](FACTO_T24.md) ·
+[Terminal evaluator](../../tools/loup_f3r_data/facto_development.py).
+Against the FT declaration `621ac1906510…`, the evaluator loaded the
+archived V47 reader (`f23d43cecdf9…`) separately, checked all nine
+control costs, and reconstructed `medium_development_e24.json` byte for
+byte (`65b140583aa1…`). Use the same `C`, `PY` and signed workstation
+archives as above. The CPU check needs no F binary or predictions.
+
+```sh
+D=tools/loup_f3r_data/facto_development.py
+set -- "$C/loup-f3r-facto-e24" "$C/loup-f3r-mature/development/facto-e24"
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" controls "$@"
+```
+
+The other stages require both `--prepared` and `--training` SHA-256
+signatures. `audit` binds all three FT fits before any new inference;
+`predict` requires separate authorization, fresh idle checks and the
+guard on the historical inference device. `score` and `verify` are
+CPU-only. `train_s` is the native training clock, `wall_s` process time
+and `peak_kib` peak host RSS, **not** device memory. Control replay does
+not certify a new checkpoint or release hardware.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""MIRAP-M nested extension. Reuse only the C and P TRAIN controls."""
+"""Paired MIRAP-M and FACTO-S extensions of the signed C/P TRAIN controls."""
 
 import argparse
 import json
@@ -17,6 +17,8 @@ CONTROL = '28bf079bf885ae65c3406c08559cec3a13e81136e31ba04b6d9648cac718b760'
 SCORES = 'ebc94599940151e4210d18cc77258f1653fe469d41ea778eaea2fb75e1b4d9bc'
 ORIGINAL = HOME/'loup-f3r-ceiling-run-v1'
 MEDIUM = HOME/'loup-f3r-medium-run-v1'
+FACTO = HOME/'loup-f3r-facto-run-v1'
+CORES = {'B':2,'S':3,'M':3,'F':4}
 TIERS = (2048,16384)
 
 
@@ -32,7 +34,7 @@ def release(root,key,sha):
     return ledger,load(root/'orders.json',prep['orders'])
 
 
-def inventory(sha):
+def inventory(sha,*,facto=None):
     old,orders = release(ORIGINAL,'ceiling',CONTROL)
     fits = {}
     def add(root,ledger,name):
@@ -51,37 +53,43 @@ def inventory(sha):
                 len(sequence)==c.terminal(n),f'Different order for {name}')
         if a=='M':
             require('[S1] MIRAP-M=1' in text,'Inactive V47')
+        if a=='F':
+            require('[S1] FACTO-S=1 reconstruction' in text and row['header']['stats'] is None and
+                    row['header']['width']==4251136+1920+2*77,'Wrong F branch, width or calibration')
         fits[name] = folder,row
     for n in TIERS:
         for s in c.SEEDS:
             for recipe in 'CP':
                 for a in 'BS':
                     add(ORIGINAL,old,f'{a}-{recipe}-{n}-{s}')
-    if sha:
-        new,draws = release(MEDIUM,'medium',sha)
-        names = {f'M-{r}-{n}-{s}' for n in TIERS for s in c.SEEDS for r in 'CP'}
+    for arch,root,kind,signature in (('M',MEDIUM,'medium',sha),('F',FACTO,'facto',facto)):
+        if not signature:
+            continue
+        new,draws = release(root,kind,signature)
+        names = {f'{arch}-{r}-{n}-{s}' for n in TIERS for s in c.SEEDS for r in 'CP'}
         require(set(new['fits'])==names and new['controls']==CONTROL and
+                (arch!='F' or new['medium']==sha) and
                 all(draws[f'{n}-{s}']==orders[f'{n}-{s}'] for n in TIERS for s in c.SEEDS),
-                'Wrong medium pairs or draws')
+                'Wrong extension pairs or draws')
         starts = {}
         for name in sorted(names):
-            add(MEDIUM,new,name)
+            add(root,new,name)
             row = fits[name][1]
             key = row['n'],row['seed']
             require(starts.setdefault(key,row['files']['epoch-0.loupf'])==row['files']['epoch-0.loupf'],
-                    'M initial state changed with recipe')
+                    'Initial state changed with recipe')
             ref = fits['S'+name[1:]][1]
             require(row['header']['e0']==ref['header']['e0'],'Changed E0')
             for r,t in zip(row['curve'],ref['curve'],strict=True):
                 require(all(r[k]==t[k] for k in ('epoch','updates','structures','atoms',
-                        's1_edges','s2_edges','tail_edges')),'M and S coverage or geometry differs')
+                        's1_edges','s2_edges','tail_edges')),'Coverage or geometry differs from S')
     return fits
 
 
 def effects(cells):
     col = dict(zip(cells,np.eye(len(cells),dtype=int)))
-    vectors = {a+'-P-C':col[a+'-P']-col[a+'-C'] for a in 'BSM' if a+'-C' in col}
-    for a,b in (('S','B'),('M','S'),('M','B')):
+    vectors = {a+'-P-C':col[a+'-P']-col[a+'-C'] for a in CORES if a+'-C' in col}
+    for a,b in (('S','B'),('M','S'),('M','B'),('F','M'),('F','B'),('F','S')):
         if a+'-C' not in col:
             continue
         for r in 'CP':
@@ -103,7 +111,7 @@ def endpoint(fits,panels,old,n,e,role,architectures):
             path = f'E{e}-{role}.csv'
             csv = pinned(folder/path,row['files'][path])
             with csv.open() as f:
-                require(next(f).strip()==('# zbl=2' if cell[0]=='B' else '# zbl=3'),path)
+                require(next(f).strip()==f'# zbl={CORES[cell[0]]}',path)
             err = c.paired_screen.load(csv,panel)-panel.ref
             group.append({'omat24':err})
             point, = [r for r in row['curve'] if r['epoch']==e]
@@ -147,16 +155,26 @@ def endpoint(fits,panels,old,n,e,role,architectures):
     return result
 
 
-def score(training):
+def score(training,*,facto=None):
     old = load(HOME/'loup-f3r-mature/development/nested-v1/ceiling_score.json',SCORES)
     require(old['training']==CONTROL and old['data']==c.DATA,'Different historical study')
-    fits = inventory(training)
+    fits = inventory(training,facto=facto)
+    architectures = 'BSMF' if facto else 'BSM' if training else 'BS'
     panels = c.population(HOME/'loup-f3r-ceiling-v1')
     results = {}
     for n in TIERS:
         for e in sorted({32,c.terminal(n)}):
-            results[f'{n}-{e}'] = {role:endpoint(fits,panels,old,n,e,role,'BSM' if training else 'BS')
+            results[f'{n}-{e}'] = {role:endpoint(fits,panels,old,n,e,role,architectures)
                                     for role in ('eval','fit')}
+    if facto:
+        clocks = {}
+        for name,(_,item) in fits.items():
+            curves = item['curve']
+            clocks[name] = dict(gpu=item['gpu'],host=item['host'],
+                                visit32_s=next(r['train_s'] for r in curves if r['epoch']==32),
+                                terminal_s=curves[-1]['train_s'])
+        return dict(data=c.DATA,training=facto,medium=training,controls=CONTROL,scores=SCORES,seeds=c.SEEDS,
+                    units=old['units'],results=results,clocks=clocks)
     return dict(data=c.DATA,training=training,controls=CONTROL,scores=SCORES,seeds=c.SEEDS,units=old['units'],
                 results=results)
 

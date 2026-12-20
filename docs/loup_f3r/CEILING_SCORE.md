@@ -306,3 +306,20 @@ fit, extra optimizer or altered loss. The 256 prefix is for scoring only.
 * Report measured costs separately. This is not a matched-time test.
   The internal holdout is not evidence on mixed T pretraining or a
   final test set. No GPU launch or scaling follows from these estimates.
+
+**CPU control replay.** The [nested evaluator](../../tools/loup_f3r_data/facto_score.py)
+checked the F control ledger `6311721a9174…` against both signed copies
+of the original order (`79446748f68f…`). It reconstructed the complete
+B/S/M C/P result `medium_score.json` byte for byte (`309dd5a8b1f6…`).
+From the archived source tree, with the original workstation environment:
+
+```sh
+D=tools/loup_f3r_data/facto_score.py
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" controls
+```
+
+For the separate new score, `score TRAINING_SHA OUTPUT` and
+`verify TRAINING_SHA OUTPUT` also require a matching prepared F order,
+signed `results/facto.json`, and the actual per-fit native predictions.
+Peak RSS is host memory, not VRAM. Historical control replay is not a
+result for F.
