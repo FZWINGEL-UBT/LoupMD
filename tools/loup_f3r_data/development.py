@@ -304,7 +304,7 @@ def force_metrics(e):
     return dict(rmse=1000*np.sqrt(np.mean(e**2)), mae=1000*np.mean(abs(e)))
 
 
-def read_point(out, run, point, folder, receipt, metrics, data, devices, study):
+def read_point(out, run, point, folder, receipt, metrics, data, devices, study, *, zbl=2):
     dest = out/run/str(point)
     inference = dest/'inference.json'
     rec = load(inference)
@@ -325,7 +325,7 @@ def read_point(out, run, point, folder, receipt, metrics, data, devices, study):
     for h, p in data.items():
         path = dest/(h+'.csv')
         with path.open() as f:
-            require(f.readline().strip() == '# zbl=2', path)
+            require(f.readline().strip() == f'# zbl={zbl}', path)
         errors[h] = paired.load(path,p)-p.ref
     row = dict(model=rec['model'], receipt=sha256(inference), train_s=rec['train_s'])
     if 'efs.log' in files:

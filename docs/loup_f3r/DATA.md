@@ -1184,3 +1184,65 @@ vs RT and −0.884/+0.950 vs BT; stress (meV/Å³) −6.971/−0.079 vs RT and
 −1.132/+0.011 vs BT. No head triggers the three-seed E/S veto vs RT;
 OMat24 energy is worse than BT in all three seeds. Neither the general
 gain nor a separate physics result can override the two failed criteria.
+
+## V46 MIRAP-S on the T recipe: preregistration
+
+**Question.** How does the local architecture of [Wu et al., arXiv:2612.16718,
+Supplement S1](https://arxiv.org/abs/2612.16718) perform when fitted on our
+data with our objective and optimizer? Primary contrast **MT − BT** (V44),
+with MT − CT (V45) and MT − RT (V42) as context. Negative means lower
+error. Use the completed epoch-24 EMA, seeds 42/43/44, with no tuning,
+replacement seeds, best-epoch selection, promotion rule or scaling decision.
+Only MT is fitted. The [R/B](rotate_development_e24.json) and
+[C](ct_development_e24.json) controls are authenticated historical fits,
+not new replications. Neither this test nor a difference from the paper's
+reported MAEs identifies the effect of replacing our training recipe.
+
+### What matches and what does not
+
+* Match the [signed T draws](ROTATE.md#native-train-proof) in every epoch:
+  1,048,576 presentations × 24, 98,304 updates of 256 frames. Require the
+  same ordered native draw and parent hashes, linked UID, low and mandatory
+  slot digests, structures and atoms. Keep the two heads, E0, TRAIN labels,
+  weights and optimizer settings fixed: centered blocked SOAP refreshed
+  every 32 steps, warm cosine 0.003 → 0.0001 and EMA 0.98.
+* The physical targets are energy per atom, every Cartesian force component
+  and six tensile stress components, not paper-specific label transforms.
+  Each frame contributes `w × [(ΔE/n)² + (20/36) ΣΔF² + (100/6) ΣΔσ²]`
+  with its original weight once, unit head weights and no robustification.
+  `--force-sites 12` fixes a divisor, not a subsample.
+* Unlike C's lift, M takes only the signed G vocabulary, heads, weights of
+  the heads in the loss and reference energies, **not learned parameters**.
+  Fit the descriptor means and inverse spans on the 4,681,912 distinct
+  eligible TRAIN frames, once each, never DEV. M uses its own initial
+  weights, feature scale and GPUMD ZBL (`# zbl=3`, controls `# zbl=2`).
+  The residual labels therefore differ; compare full predictions with
+  each core included exactly once. This is not a one-component ablation.
+* The sole graph exception is architectural: M uses one 6 Å list and a
+  5 Å angular subset, not the controls' two edge lists. Check cumulative
+  radial and angular counts against the independent census, not against
+  the controls. Second-list and tail counts must be zero.
+
+### Fixed evaluation and cost sensitivity
+
+Use only the original 3,584-frame long120 DEV panel, never lock labels.
+Report all four full force masks (general, rare, low, validation_low) and
+all sites separately for MatPES and OMat24. Validation low overlaps low;
+some low formulas occur in TRAIN. This is reused development evidence.
+Compute component RMSE and MAE per seed and pooled over errors, **not**
+averaged predictions. Recompute each contrast within 2,000 paired
+reduced-formula resamples (seed 20261217), carrying all arms and seeds
+together. Central 95% limits condition on these fits, not new seeds.
+Report per-head EMA energy and stress RMSE by seed and pooled in quadrature,
+with paired changes. The signed historical logs have only aggregate E/S;
+there is no formula-level E/S interval.
+
+Independently recompute, for each seed, the minimum terminal native
+`train_s` across **all four** T fits. Score each arm's latest complete
+epoch at or below it, reporting the actual epoch, seconds, budget fraction
+and next boundary when present. No interpolation or borrowing the old
+three-arm clock. Check device, clock definition and endpoint compatibility;
+wall time, including setup, is separate. This secondary comparison changes
+update counts and annealing progress and is not an MD benchmark.
+Reuse authenticated predictions where possible. If a valid paired endpoint
+is unavailable, report the limitation rather than replace the control.
