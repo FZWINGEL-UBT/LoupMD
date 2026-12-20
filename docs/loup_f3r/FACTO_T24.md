@@ -33,6 +33,21 @@ Trillian C40 measured **4.944148 native train seconds**, versus 0.936196 for M, 
 
 Historical eligibility and a frozen comparison do **not** release a GPU job. Require a signed native package, trained numerical and core checks, actual cost and memory on the [same 10,240 signed T42 TRAIN presentations](medium_e24_sample.json) at 256×40, a fitting-resource check at full allocation capacity, and explicit approval. The native release team owns that single smoke; this runner must not duplicate it. No extrapolation of the calibration to actual training results.
 
+### Required V48 runtime for every training, scoring and MD group
+
+Do not rely on the workstation's default loader. Use the same CUDA and C++ libraries as the native C40 release. [facto_loader.py](../../tools/loup_f3r_screen/facto_loader.py) verifies the signed trainer, force and MD binaries and the `ldd` resolution of cuBLAS, cuBLASLt, libstdc++ and libgcc for each binary. It hashes each library once per dispatch. CPU checks passed on trillian (86), leto and leeloo (89); missing or extended library paths were rejected. Check **before** the three idle observations and again **inside** the guard at dispatch, capturing both JSON records on stderr. Keep the approved environment throughout the group.
+
+```bash
+tc=/mnt/homes/zwingel/benchmark-loup-20261112/prefix/toolchain
+export PATH="$tc/bin:$PATH" LD_LIBRARY_PATH="$tc/lib" PYTHONDONTWRITEBYTECODE=1
+loader="$FT/tools/loup_f3r_screen/facto_loader.py"
+echo "22a842eb910a30fc2b06a0144e1054164e1e26932c8d16b07c57d2e42cc86241  $loader" | sha256sum -c - || exit 1
+gate=("$PY" -B "$loader" "$sm" "$FT/src$sm")
+"${gate[@]}" || exit 1
+```
+
+For the authorized command, pass `"${gate[@]}" --` immediately after `gpu_guard.py` and before the original argument list. The launcher replaces itself with that process so the guard remains its direct parent. Use one guarded invocation per group, not a separate library scan for each frame or MD start. A passing loader check does not grant device access.
+
 The CPU capacity calculation bounds the combined primal/tangent arena at 9,809 sites plus 83 isolated species and 1,257,464 directed edges (rounded up for pair storage). This gives 10,331,122,856 bytes; adding a 3 GiB state/labels/runtime allowance gives 12.62 GiB. This is a planning allowance, not a measured high-water mark. The admission floor is 145 GiB host available and a fully idle original GPU. The shared historical reader recovered every one of the 72 S1-edge and atom counters without importing MIRAP angular masks. The 4,255,308 native parameters include 1,920 linear coefficients and two 83-species arrays per head. The final hidden 384-component bias cancels under isolated subtraction and is excluded from the group movement test.
 
 Use the [shared checkpoint reader](../../tools/loup_f3r_screen/ceiling.py) from `52c5bb1419` (`eaf12ff1dd034604cb1b381a2f3441b4dada8a4c03068199b7b7f0c3f73c8efe`) alongside the launcher. Keep `src86`, `src89` and `source.tar` linked to the dedicated signed `loup-f3r-kernel/facto48` package, never to a control build. The release-specific SHA arguments come from independent verification. `prepare` reads but cannot launch the native calibration. `fit` must be a direct child of the owner guard after separate authorization. Save the fresh observations in `HOST.idle`, guard output in `HOST.log` and the real supervisor exit code in `HOST.exit` in this private root. No inference before `report`.
