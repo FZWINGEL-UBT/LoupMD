@@ -16,7 +16,7 @@ This diagnostic concerns a **native reconstruction**, not official FACTO weights
 ## Joint terminal diagnostics
 
 1. Mixed long120 DEV: all four frozen force masks and both full heads, force-component RMSE and MAE, energy and stress, per-seed estimates and pooled residuals with the original 2,000 paired reduced-formula bootstrap resamples. Intervals condition on three fits, not an ensemble. Preserve the existing safety and physics criteria.
-2. Fixed 2,046 development–TRAIN pairs: both sides, the paired gap, and changes relative to each control. Preserve the 10,000 paired-group bootstrap and shared-site prediction parity before interpretation. No rematching or new labels.
+2. [Fixed 2,046 development–TRAIN pairs](FACTO_GAP.md): both sides, the paired gap, and changes relative to each control. Preserve the 10,000 paired-group bootstrap and shared-site prediction parity before interpretation. No rematching or new labels.
 3. Technical and physical checks: six nominal and six separate 0.8 Å probes, native FP64 parity/FD for strongest force and all six strains, net and O(3). Quarantine numerical failures; no unsafe motion. For the six safe starts, use signed MatPES STO-40 and Si12O4 frame 0, FP32 graph skin 0.5 Å, 300 K initial seed 42, 1 fs Verlet, every step to 10 ps, same-run 200 fs prefixes. Require peak absolute physical PE+KE excursion ≤0.02 meV/atom on every start. Report first crossings and paired absolute peak differences vs M, B and S; no retries or recipe changes.
 
 ## Historical CPU replay
@@ -26,3 +26,14 @@ The immutable M launcher is at revision `68c7f41ea6` (`medium_t24.py` SHA-256 `f
 ## Separate launch gate
 
 Historical eligibility and a frozen comparison do **not** release a GPU job. Require a signed native package, trained numerical and core checks, actual cost and memory on the [same 10,240 signed T42 TRAIN presentations](medium_e24_sample.json) at 256×40, a fitting-resource check at full allocation capacity, and explicit approval. The native release team owns that single smoke; this runner must not duplicate it. No extrapolation of the calibration to actual training results.
+
+The CPU capacity calculation bounds the combined primal/tangent arena at 9,809 sites plus 83 isolated species and 1,257,464 directed edges (rounded up for pair storage). This gives 10,331,122,856 bytes; adding a 3 GiB state/labels/runtime allowance gives 12.62 GiB. This is a planning allowance, not a measured high-water mark. The admission floor is 145 GiB host available and a fully idle original GPU. The shared historical reader recovered every one of the 72 S1-edge and atom counters without importing MIRAP angular masks. The 4,255,308 native parameters include 1,920 linear coefficients and two 83-species arrays per head. The final hidden 384-component bias cancels under isolated subtraction and is excluded from the group movement test.
+
+Use the [shared checkpoint reader](../../tools/loup_f3r_screen/ceiling.py) from `52c5bb1419` (`eaf12ff1dd034604cb1b381a2f3441b4dada8a4c03068199b7b7f0c3f73c8efe`) alongside the launcher. Keep `src86`, `src89` and `source.tar` linked to the dedicated signed `loup-f3r-kernel/facto48` package, never to a control build. The release-specific SHA arguments come from independent verification. `prepare` reads but cannot launch the native calibration. `fit` must be a direct child of the owner guard after separate authorization. Save the fresh observations in `HOST.idle`, guard output in `HOST.log` and the real supervisor exit code in `HOST.exit` in this private root. No inference before `report`.
+
+```sh
+D=tools/loup_f3r_screen/facto_t24.py
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" prepare "$PIN" "$PACKAGE_SUMS" "$QA"
+python3 "$GUARD" "$PY" -B "$D" fit "$PREPARED" "$SEED"
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" report "$PREPARED"
+```
