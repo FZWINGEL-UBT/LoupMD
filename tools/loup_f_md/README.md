@@ -65,6 +65,17 @@ This does not predict where a trajectory integrated in FP64 would go.
 No energy correction, qualification credit or timing from this tool.
 Exit 2 still means the regular 10 ps peak check failed.
 
+`LOUPFV48` prints `[S1] FACTO-S=1 reconstruction` and `ZBL=4`.
+Use the usual `--head` and `--mode check` or trajectory flags. This is the
+[five-block FACTO-S reconstruction](../loup_f_gate1/README.md#standalone-facto-s-reconstruction-experimental-loupfv48)
+of [Liu et al.](https://arxiv.org/pdf/2611.03276v2), not FACTO-ACKS2.
+Both the learned interaction and the screened repulsion end at 6 Å.
+Opposite images share one radial projection; angular derivatives stay
+directed. The isolated reference is evaluated once at fixed EMA weights.
+Source and species are fixed for the system. The native graph and eager
+paths use strict FP32 matrix arithmetic, not TF32, with FP64 geometry
+before rounding, core and force accumulation. Building requires cuBLAS.
+
 `LOUPFV46` prints `[S1] MIRAP-S=1` and `LOUPFV47` prints
 `[S1] MIRAP-M=1`. Both use `ZBL=3`. Use the usual `--head` and
 `--mode check` or trajectory flags. The [S](../loup_f_gate1/README.md#standalone-mirap-s-on-the-two-source-corpus-experimental-loupfv46)

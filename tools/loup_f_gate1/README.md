@@ -217,6 +217,73 @@ from the same EMA pass. Supply energy labels in addition to forces. The
 ordinary force CSV stays on stdout. Never use development or validation
 residuals to fit reference adjustments.
 
+### Standalone FACTO-S reconstruction (experimental LOUPFV48)
+
+Use `--facto-s 1 --load-ckpt G-42/epoch-0.loupf --seed 42 --epochs N`
+with the same training, validation, draw and optimizer options as T, or
+the matching single-source epoch-zero anchor. This creates a **new model**.
+Only the ordered species, source names, source weights and E0 are retained.
+The anchor's live and EMA weights must both match the original V42 seed.
+To evaluate or resume V48 omit `--facto-s`; do not combine this switch with
+MIRAP, ACE, `--init-trunk` or Loup feature flags. Expect
+`[S1] FACTO-S=1 reconstruction`, `zbl=4` and no S12 calibration.
+
+This is a native reconstruction of [Liu et al., §2.1, §4.1, Table A1,
+Appendix Notes 1–2](https://arxiv.org/pdf/2611.03276v2), not an upstream
+checkpoint, an optimizer reproduction or the [Hu et al. FACTO-ACKS2
+electrostatic potential](https://arxiv.org/abs/2612.23832). There is no
+charge model. The v1.5 inference optimizations are not a different backbone.
+
+* Five blocks use scalar width 384, three 128-wide groups and tensor widths
+  128, 64, 32, 16 at degrees 1–4. The spherical harmonics have unit integral
+  norm. All blocks share 32 Gaussian radial functions (centers `k/31`,
+  width `2.5/31` on `r/6`) and the C³ envelope `χ=f6(1−f1)`. With
+  `φ=χ Gaussian`, use `ρ=χ SiLU(Wρ φ+bρ)` and `ξ=Wξ φ`, not a softmax.
+  Tensor injection uses the sender's current attention output; feedback
+  contracts two independent channel projections of the incoming normalized
+  tensors. No optional tensor transport. Block 1 starts at zero tensor
+  state, so it uses one affine scalar update without the redundant constant
+  feedback factor. Block 5 updates only scalars. Each increment has scale
+  `1/√40`.
+* Explicit reconstruction choices where the paper does not supply a table
+  or constants: fixed 31 inputs are group, period and s/p/d/f one-hot
+  indicators plus `Z/89` and [Cordero radius](https://doi.org/10.1039/B801115J)
+  divided by 2.60 Å. He uses s; La–Lu and Ac use f and the group-3 slot.
+  The input map is affine with SiLU. Coupled RMS uses `ε=1e−8`, unit
+  initial gains per channel, and tensor denominator
+  `√(mean_D h² + mean_m T² + ε)`. Attention output has width 384;
+  U and V preserve each degree's width. Scalar projections have zero-initial
+  biases (including the injection precursor), except ξ and the energy
+  projection. Tensor maps have no biases. Matrices use independent normal
+  entries with standard deviation `1/√fan_in`. The fixed screened core
+  follows [MatGL NuclearRepulsion](https://github.com/materialyzeai/matgl/blob/12de876b2a4a557142bc07ffc9e9e95fe24d105b/src/matgl/layers/_zbl.py)
+  with the `p=3` polynomial `1−10x³+15x⁴−6x⁵`, `x=r/6` below 6 Å.
+* Only Eq. 12 depends on the source. Each source has one bias-free
+  1,920-vector (same initial draw for every source), species scales
+  initialized to one and shifts initialized to zero. Subtract the same
+  network's isolated state at each depth, **including its gradients**.
+  Hence an isolated atom has energy `E0 + shift`; the last additive scalar
+  bias cancels. Training targets exclude E0 and the core exactly once.
+  Forces and all six strain derivatives come from that same energy.
+* With `S` species and `H` sources, the 2,640-byte configuration is followed
+  by head and E0 metadata, parameter count and FP64 live and EMA arrays.
+  There are `4251136 + H*(1920 + 2*S)` parameters. The final arrays are
+  `w[H,1920]`, `scale[H,S]`, `shift[H,S]`. T uses 277 two-sided SOAP
+  tiles (up to 128 by 128, 4,236,416 matrix entries); biases, RMS gains and
+  output parameters use cautious Adam. There is no learned edge state.
+  FP32 training reuses one arena across primal, mixed and validation passes:
+  the mixed floating tape is `91200*(N+S) + 1334*E + 2*S*H` scalars for
+  `N` atoms and `E` directed edges (at least one reserved pair), plus
+  `3*(N+S)+3+5*E/2` integers. This excludes batch, model, BLAS and optimizer
+  storage. Physical frame sizes, not independently padded CSR capacities,
+  drive the allocation.
+* The fit and MD use FP32 cuBLAS in pedantic mode (no TF32). The query,
+  key and value projections sum four 96-term SGEMM partials in FP64 for
+  both primals and tangents. The partials occupy not-yet-produced gate
+  buffers, with no extra tape. The coupled RMS, radii, Gaussian slopes
+  and final force and virial contractions use FP64 locally to limit
+  cancellation in the stress loss. The reference path uses FP64 throughout.
+
 ### Standalone MIRAP-M (experimental LOUPFV47)
 
 Use `--mirap-m 1` **instead of** `--mirap-s 1` on the same initial V42

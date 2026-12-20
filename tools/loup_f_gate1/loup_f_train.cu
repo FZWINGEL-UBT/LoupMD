@@ -1440,6 +1440,7 @@ static void print_usage(FILE* out) {
         "  --ace-high 1                     With --ace-backbone 1, add the V45 degree-3/4 product bank.\n"
         "  --mirap-s 1                      Standalone V46; fresh MIRAP-S from V42 epoch-zero vocabulary/E0 only.\n"
         "  --mirap-m 1                      Standalone V47; fresh MIRAP-M from V42 epoch-zero vocabulary/E0 only.\n"
+        "  --facto-s 1                      Standalone V48; FACTO-S reconstruction from V42 epoch-zero vocabulary/E0 only.\n"
         "  --init-trunk  PATH                Transfer by Z/head-name into dataset-defined target vocab\n"
         "  --save-ckpt   PATH                Save final (live+EMA) checkpoint at end of training\n"
         "  --save-epochs PREFIX              With --eval-every 1, save PREFIX<epoch>.loupf incl. 0\n"
@@ -1667,6 +1668,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--ace-high") { if (!mark("ace-high") || !take_int(opt.cfg.ace_high)) return false; }
         else if (a == "--mirap-s") { if (!mark("mirap-s") || !take_int(opt.cfg.mirap_s)) return false; }
         else if (a == "--mirap-m") { if (!mark("mirap-m") || !take_int(opt.cfg.mirap_m)) return false; }
+        else if (a == "--facto-s") { if (!mark("facto-s") || !take_int(opt.cfg.facto_s)) return false; }
         else if (a == "--spline-knots") { if (!mark("spline-knots") || !take_int(opt.cfg.spline_knots)) return false; }
         else if (a == "--spline-degree") { if (!mark("spline-degree") || !take_int(opt.cfg.spline_degree)) return false; }
         else if (a == "--packet-gates") { if (!mark("packet-gates") || !take_int(opt.cfg.packet_gates)) return false; }
@@ -1913,12 +1915,13 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         return fail("--ace-backbone 1 requires a V42 epoch-zero training load with --epochs N>0 and unfrozen S1");
     if (has("ace-high") && (c.ace_high!=1 || c.ace_backbone!=1))
         return fail("--ace-high 1 requires --ace-backbone 1 on the same V42 epoch-zero growth");
-    if ((has("mirap-s") || has("mirap-m")) &&
-        (has("mirap-s")==has("mirap-m") || (has("mirap-m")?c.mirap_m:c.mirap_s)!=1 ||
+    if ((has("mirap-s") || has("mirap-m") || has("facto-s")) &&
+        (int(has("mirap-s"))+int(has("mirap-m"))+int(has("facto-s"))!=1 ||
+         (has("facto-s")?c.facto_s:has("mirap-m")?c.mirap_m:c.mirap_s)!=1 ||
          c.ace_backbone || c.ace_high || opt.load_ckpt.empty() ||
          !has("epochs") || opt.epochs<=0 || has("freeze-s1") || opt.pair_basis || opt.check_gate0a ||
          !opt.init_trunk.empty() || !opt.mask_train_head.empty() || !opt.paired_head.empty()))
-        return fail("choose only --mirap-s 1 or --mirap-m 1 for fresh V42 epoch-zero metadata with --epochs N>0");
+        return fail("choose one of --mirap-s 1, --mirap-m 1 or --facto-s 1 for fresh V42 epoch-zero metadata with --epochs N>0");
     if (has("scale") && !(std::isfinite(opt.scale_override) && opt.scale_override > 0.0))
         return fail("--scale must be finite and > 0");
     if (opt.pair_basis<0 || opt.pair_basis>2)
@@ -3244,6 +3247,7 @@ static bool smoke_same_state(const LoupFModel<TrainReal>& a, const LoupFModel<Tr
         a.cfg.ace_backbone != b.cfg.ace_backbone ||
         a.cfg.ace_high != b.cfg.ace_high ||
         a.cfg.mirap_s != b.cfg.mirap_s || a.cfg.mirap_m != b.cfg.mirap_m || u.mirap_stats != v.mirap_stats ||
+        a.cfg.facto_s != b.cfg.facto_s ||
         a.cfg.message_pass != b.cfg.message_pass || a.cfg.refine != b.cfg.refine || a.cfg.ordered != b.cfg.ordered ||
         !std::equal(a.cfg.route, a.cfg.route + a.cfg.S, b.cfg.route) ||
         !std::equal(a.cfg.sp_z, a.cfg.sp_z + a.cfg.S, b.cfg.sp_z) ||
@@ -3380,15 +3384,15 @@ int main(int argc, char** argv) {
     Vocab vocab;
     LoupFConfig geom = opt.cfg; // fresh/smoke geometry; overwritten by checkpoint in load modes
     if (!opt.load_ckpt.empty()) {
-        if (!model.load_ckpt(opt.load_ckpt,&err,(opt.cfg.ace_backbone || opt.cfg.mirap()) ? &opt.seed : nullptr,
-                             opt.cfg.ace_high,opt.cfg.mirap(),opt.cfg.mirap_m)) {
+        if (!model.load_ckpt(opt.load_ckpt,&err,(opt.cfg.ace_backbone || opt.cfg.mirap() || opt.cfg.facto_s) ? &opt.seed : nullptr,
+                             opt.cfg.ace_high,opt.cfg.mirap(),opt.cfg.mirap_m,opt.cfg.facto_s)) {
             std::fprintf(stderr, "error: failed to load checkpoint '%s': %s\n", opt.load_ckpt.c_str(), err.c_str());
             return 1;
         }
         vocab = model.vocab;
         geom = model.cfg;
-        if (geom.mirap() && (has_flag("freeze-s1") || opt.check_gate0a || opt.pair_basis)) {
-            std::fprintf(stderr,"error: MIRAP has no Loup S1 or pair-packet path\n");
+        if ((geom.mirap() || geom.facto_s) && (has_flag("freeze-s1") || opt.check_gate0a || opt.pair_basis)) {
+            std::fprintf(stderr,"error: standalone model has no Loup S1 or pair-packet path\n");
             return 1;
         }
         if (load_resume && has_flag("freeze-s1")) model.cfg.freeze_s1 = opt.cfg.freeze_s1;
@@ -3634,6 +3638,7 @@ int main(int argc, char** argv) {
     std::printf("[S1] ACE high=%d\n",model.cfg.ace_high);
     if (model.cfg.mirap_s) std::puts("[S1] MIRAP-S=1");
     if (model.cfg.mirap_m) std::puts("[S1] MIRAP-M=1");
+    if (model.cfg.facto_s) std::puts("[S1] FACTO-S=1 reconstruction");
     std::printf("[S2] Bond joint=%d\n",model.cfg.bond_joint);
     std::printf("[S2] Scalar joint=%d\n",model.cfg.scalar_joint);
     if (model.cfg.matrix_depth)

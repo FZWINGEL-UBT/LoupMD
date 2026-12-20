@@ -21,9 +21,9 @@ $(BUILD)/%.o: %.cu
 	$(NVCC) -O3 -std=c++17 -arch=$(ARCH) --expt-relaxed-constexpr -I../../include -I../../src -MMD -MP -MF $(@:.o=.d) -c $< -o $@
 
 $(BIN) $(TEST) $(HARMONIC) $(ORACLE) $(PANEL) $(WORK): %: %.o
-	$(NVCC) -arch=$(ARCH) $< -ldl -o $@
+	$(NVCC) -arch=$(ARCH) $< -ldl -lcublas -o $@
 
 census: $(BIN)
-	$(dir $(NVCC))cuobjdump --dump-resource-usage $< | grep -A1 -E 'k_b2p_simt|k_s1_dual|k_g1_s1_atom|message_gather|site_joint|angular|3ace|ace_high|mirap'
+	$(dir $(NVCC))cuobjdump --dump-resource-usage $< | grep -A1 -E 'k_b2p_simt|k_s1_dual|k_g1_s1_atom|message_gather|site_joint|angular|3ace|ace_high|mirap|facto'
 
 -include $(BIN).d $(TEST).d $(HARMONIC).d $(ORACLE).d $(PANEL).d $(WORK).d

@@ -875,17 +875,21 @@ __device__ void smem_qtlq_jacobi(const T* L, T* Q, int d, int maxsw, double tol,
 // =============================================================================
 // 4. SOAP Apply (SMEM path + General path) and Kernels (k_soap_a, k_soap_eig, k_soap_ap)
 // =============================================================================
-// Loup-F registers contiguous matrices, even when the internal layout
-// is transposed. Decide on the *whole* matrix: an individual zero may
+// FACTO uses submatrices of a wider untransposed or transposed parent.
+// Decide on the *whole* tile: an individual zero may
 // still have a valid update after projection. All chunks see the same
 // immutable clipped gradient; only chunk 0 ages state for an idle block.
 template<class T>
 __device__ bool decay_idle(const SoapMat& mt, const PDesc<T>& q, T* ws, const T* sc,
                            int chunk, T b2, bool covariance, bool apply) {
     const int size=mt.m*mt.n;
+    auto index=[&](int e) {
+        if ((mt.xj==1 && mt.xi==mt.n) || (mt.xi==1 && mt.xj==mt.m)) return mt.off+e;
+        return mt.off+(e/mt.n)*mt.xi+(e%mt.n)*mt.xj;
+    };
     bool seen=false;
     for (int e=threadIdx.x; e<size; e+=blockDim.x)
-        seen |= q.dir[mt.off+e]!=T(0);
+        seen |= q.dir[index(e)]!=T(0);
     if (__syncthreads_or(seen)) return false;
     if (chunk) return true;
     if (covariance) {
@@ -903,7 +907,7 @@ __device__ bool decay_idle(const SoapMat& mt, const PDesc<T>& q, T* ws, const T*
     if (apply) {
         for (int e=threadIdx.x; e<size; e+=blockDim.x) {
             ws[mt.V+e]*=b2;
-            const long j=mt.off+e;
+            const long j=index(e);
             if (q.ema) q.ema[j]-=sc[3]*(q.ema[j]-q.p[j]);
         }
     }

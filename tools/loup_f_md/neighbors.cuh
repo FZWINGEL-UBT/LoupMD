@@ -97,12 +97,18 @@ struct Neighbors {
         require(edges>=0 && edges<=INT_MAX/3,"invalid edge count");
         if (size_t(edges)>col.capacity) {
             size_t cap=size_t(edges)+edges/4;
-            col.reserve(cap); keys.reserve(cap); shifts.reserve(3*cap); model.vec.reserve(cap);
+            col.reserve(cap); keys.reserve(cap); shifts.reserve(3*cap);
+            if (!model.c.facto_s) model.vec.reserve(cap);
         }
         loup::fill_neighbors_kernel<<<(threads+fill_threads-1)/fill_threads,fill_threads,shared_bytes(),st>>>(
             n,model.S,cell,nx,ny,nz,rx,ry,rz,radius*radius,rlo,rhi,wrapped.p,wrap.p,model.active.p,bin.p,
             offsets.p,ids,xyz,pos_f.p,B>1 ? bin_wrap.p : wrap.p,B>1 ? bin_sp.p : model.active.p,
             row.p,reinterpret_cast<int*>(col.p),shifts.p,keys.p,nullptr);
+        if (model.c.facto_s) {
+            require(!(edges&1),"FACTO-S requires both directed edges");
+            int cap=std::max(2,int(col.capacity+(col.capacity&1)));
+            model.facto.rebuild(n,cap,edges,row.p,reinterpret_cast<int*>(col.p),shifts.p,st);
+        }
         CUDA_CHECK_THROW(cudaMemcpyAsync(ref.p,pos,n*3*sizeof(double),cudaMemcpyDeviceToDevice,st));
         rebuild.zero(1,st);
         ++builds;

@@ -61,9 +61,9 @@ inline int read_checkpoint(const std::string& path, const std::string& head, Che
     const auto& c = ck.cfg;
     const bool local = c.p_dim == 0 && c.sw_mode == SW_NONE;
     const bool pair = c.p_dim == 14 && (c.sw_mode == SW_ARITH || c.sw_mode == SW_PROD);
-     require((c.mirap() || c.s1_kind == 1 || c.valid_wide()) && (c.s1_regime == 0 || c.s1_regime == 1) && (local || pair) &&
+     require((c.facto_s || c.mirap() || c.s1_kind == 1 || c.valid_wide()) && (c.s1_regime == 0 || c.s1_regime == 1) && (local || pair) &&
             !c.coll_on && !c.tail_k, "requires S1-B Reg0/1 or S1-D/E/F Reg1, local or switched P14 without collective or tail");
-     require(c.H1 > 0 && (c.mirap() || c.H1 <= 64) && c.H_exp >= 0 && (c.H_exp <= 64 || warp_site_shape(c)) &&
+     require(c.H1 > 0 && (c.facto_s || c.mirap() || c.H1 <= 64) && c.H_exp >= 0 && (c.H_exp <= 64 || warp_site_shape(c)) &&
             c.k2 >= 1 && c.k2 <= c.max_k2() &&
             (c.basis_r2 == 0 || c.basis_r2 == 1) &&
             c.rc1 > 0 && c.rc2 > 0 && c.scale > 0 && c.warp1 >= 0 && c.warp2 >= 0 &&
@@ -74,7 +74,7 @@ inline int read_checkpoint(const std::string& path, const std::string& head, Che
             std::memcmp(&c.CG, &layout.CG, offsetof(LoupFConfig,mu1)-offsetof(LoupFConfig,CG)) == 0,
             "checkpoint parameter layout mismatch");
     // MIRAP statistics belong to the vocabulary and are validated on load.
-    for (int k = 0; !c.mirap() && k < c.D_in1; ++k)
+    for (int k = 0; !c.mirap() && !c.facto_s && k < c.D_in1; ++k)
         require(std::isfinite(c.mu1[k]) && std::isfinite(c.istd1[k]) && c.istd1[k] > 0, "bad standardization");
     const Vocab& v = ck.vocab;
     require(v.S == c.S && v.n_heads == c.n_heads && int(v.e0.size()) == v.S*v.n_heads,
@@ -217,7 +217,7 @@ __device__ __forceinline__ double edge_r2(const loup::CellMat64& cell, const int
 // includes 1/2; the receiver force does not. W = dE/d(strain).
 __global__ void geometry_core(int N, loup::CellMat64 cell, const int* row, const uint32_t* col,
         const int* shifts, const double* pos, Geometry g, const ZblPair* core, int mode,
-        double* energy, double* forces, double* W, double* min_r2) {
+        double* energy, double* forces, double* W, double* min_r2, float* packed=nullptr) {
     int i = (blockIdx.x*blockDim.x + threadIdx.x)/32, lane = threadIdx.x & 31;
     if (i >= N) return;
     double E=0, F[3]={}, w[6]={}, nearest=1e300;
@@ -226,13 +226,15 @@ __global__ void geometry_core(int N, loup::CellMat64 cell, const int* row, const
         double d[3];
         double r2 = edge_r2(cell,shifts,pos,e,i,j,d);
         nearest = fmin(nearest,r2);
-        g.vec[e] = make_float4(d[0],d[1],d[2],0);
+        if (packed) for (int k=0;k<3;++k) packed[3*e+k]=float(d[k]);
+        else g.vec[e] = make_float4(d[0],d[1],d[2],0);
         if (!core) continue;
         const ZblPair& p = core[g1_sym_pair(g.species[i],g.species[j],g.S)];
         if (r2 >= p.rs*p.rs) continue;
         double r = sqrt(r2), v, dv;
         if (mode == 2) eval_shifted_zbl(p,r,v,dv);
         else if (mode == 3) eval_mirap_zbl(p,r,v,dv);
+        else if (mode == 4) eval_facto_zbl(p,r,v,dv);
         else {
             v = eval_zbl_pair_val_d(r,p.rs,p.zz,p.au);
             dv = eval_zbl_pair_deriv_d(r,p.rs,p.zz,p.au);
@@ -254,7 +256,10 @@ __global__ void geometry_core(int N, loup::CellMat64 cell, const int* row, const
     if (!lane) {
         min_r2[i]=nearest;
         for (int k=0;k<3;++k) forces[i*3+k]=F[k];
-        if (core) {
+        if (packed) {
+            energy[i]=E;
+            for (int k=0;k<6;++k) W[k*N+i]=w[k];
+        } else if (core) {
             atomicAdd(energy,E);
             for (int k=0;k<6;++k) atomicAdd(W+k,w[k]);
         }
@@ -276,6 +281,19 @@ __global__ void finish_force(int N, const float* e1, const float* e2, const floa
     if (!(i&31)) atomicAdd(energy, E + (i == 0 ? e0 : 0));
 }
 
+// V48: reduce core + learned energy and strain in a fixed order. Global
+// FP64 atomics changed the last printed NVE digit between graph and eager.
+__global__ void finish_facto(int n,const double* local,double e0,double* energy,double* W) {
+    const int k=threadIdx.x/32,lane=threadIdx.x%32;
+    double sum=0;
+    for (int i=lane;i<n;i+=32) sum+=local[k*n+i];
+    for (int off=16;off;off/=2) sum+=__shfl_down_sync(0xffffffff,sum,off);
+    if (!lane) {
+        if (!k) *energy=sum+e0;
+        else W[k-1]=sum;
+    }
+}
+
 struct Potential {
     LoupFConfig c;
     int N, S;
@@ -290,9 +308,10 @@ struct Potential {
     Device<angular::State<float>> angular_state;
     Device<float> ace_products;
     Device<float> mirap_stats, mirap_merged;
+    loup_f::facto::Engine<float> facto;
     Device<float4> f1, f2, vec;
     Device<ZblPair> core;
-    Device<double> energy, forces, W, min_r2;
+    Device<double> energy, forces, W, min_r2, facto_local;
 
     Potential(const Checkpoint& ck, const Frame& fr) : c(ck.cfg), N(fr.n) {
         const auto& P = ck.dE; // EMA, not live parameters
@@ -336,6 +355,18 @@ struct Potential {
         std::vector<int> order(N);
         std::iota(order.begin(),order.end(),0);
         index.upload(order);
+        if (c.facto_s) {
+            S=c.S;
+            active.upload(fr.sp);
+            heads.upload({fr.head_id});
+            for (int a:fr.sp) e0+=ck.vocab.e0[fr.head_id*S+a];
+            core.upload(ZblTable(4,ck.vocab).pairs);
+            facto_local.reserve(size_t(7)*N);
+            energy.reserve(1); forces.reserve(3*N); W.reserve(6); min_r2.reserve(N);
+            facto.init(ck.vocab);
+            facto.freeze(params.p);
+            return;
+        }
         if (c.mirap()) {
             // S3-S5 and S15 (Wu et al., arXiv:2612.16718): specialize to
             // this immutable composition once, before graph capture.
@@ -538,6 +569,14 @@ struct Potential {
         };
         Geometry g1=geometry(c.rc1,c.warp1,coeff1.p),g2=geometry(c.rc2,c.warp2,coeff2.p);
         g1.shell_phase=c.shell_phase;
+        if (c.facto_s) {
+            double* local=facto_local.p;
+            geometry_core<<<groups,128,0,st>>>(N,cell,row,col,shifts,pos,g1,core.p,c.zbl_on,local,forces.p,local+N,min_r2.p,facto.disp.v);
+            facto.run<false,double,true>(active.p,nullptr,heads.p,params.p,nullptr,nullptr,local,forces.p,local+N,true,st);
+            finish_facto<<<1,7*32,0,st>>>(N,local,e0,energy.p,W.p);
+            CUDA_CHECK_THROW(cudaGetLastError());
+            return;
+        }
         if (c.mirap()) {
             energy.zero(1,st); W.zero(6,st);
             geometry_core<<<groups,128,0,st>>>(N,cell,row,col,shifts,pos,g1,core.p,c.zbl_on,energy.p,forces.p,W.p,min_r2.p);

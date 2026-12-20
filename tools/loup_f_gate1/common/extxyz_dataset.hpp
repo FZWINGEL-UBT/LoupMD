@@ -25,6 +25,7 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#include "../facto_core.h"
 
 namespace loup_f_g1 {
 
@@ -587,6 +588,10 @@ struct ZblPair {
 
 inline ZblPair make_zbl_pair(int zi, int zj, int mode) {
     ZblPair p{};
+    if (mode == 4) {
+        p.rs=6; p.zz=zi; p.au=zj;
+        return p;
+    }
     if (mode == 3) {
         // GPUMD radii (Grimme et al., JCP 132, 154104 (2010), Table I,
         // including k2=4/3), indexed by atomic number on our H..Ac domain.
@@ -669,6 +674,12 @@ __host__ __device__ inline void eval_mirap_zbl(const ZblPair& p,double r,double&
     const double f=.5*(1+cos(t*r));
     v=u*f/r;
     dv=(du*f-.5*t*sin(t*r)*u-v)/r;
+}
+
+// FACTO's full pair energy is counted on both directed arcs.
+__host__ __device__ inline void eval_facto_zbl(const ZblPair& p,double r,double& v,double& dv) {
+    v=.5*loup_f::facto::repulsion(int(p.zz),int(p.au),r,dv);
+    dv*=.5;
 }
 
 struct ZblTable {
@@ -823,6 +834,7 @@ inline void precompute_frame_zbl(Frame& f, const ZblTable& core) {
             double r = std::sqrt(r2), v, dv;
              if (core.mode == 2) eval_shifted_zbl(p,r,v,dv);
             else if (core.mode == 3) eval_mirap_zbl(p,r,v,dv);
+            else if (core.mode == 4) eval_facto_zbl(p,r,v,dv);
              else eval_legacy_zbl(p,r,v,dv);
             if (v == 0.0 && dv == 0.0) continue;
             f.E_zbl += v;
