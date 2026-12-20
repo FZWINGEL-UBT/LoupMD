@@ -1347,3 +1347,62 @@ rare gaps narrow but remain positive even against the earlier BT endpoints.
 The low RMSE contrasts at these budgets do not resolve. This comparison
 uses historical controls with fewer updates and less annealing; it does
 not measure accuracy at exactly equal wall time or establish an MD speed.
+
+## MT72: does the force gap narrow with more training?
+
+Preregistered comparison of two **completed schedules**, not a search
+over intermediate epochs. Fit only MT72, with the original T recipe.
+Compare against the signed BT72 fits and the completed BT24 and MT24
+references. Use the same three seeds at both horizons. Authenticate the
+starts, frozen S12 statistics, native update counts, head assignments,
+ordered draws and geometry census. The 72-epoch schedule has 294,912
+updates and 75,497,472 presentations; it repeats the 24-epoch parent
+schedule three times while continuing the sibling cursor. Different
+annealing and replay counts are inseparable from the longer schedule.
+
+* Primary: **MT72 − BT72**. Also report MT24 − BT24, each model's
+  72 − 24 change and **(MT72 − BT72) − (MT24 − BT24)**. For a positive
+  E24 gap, a negative interaction means narrowing, not necessarily
+  reversal or parity. Do not compare a partially annealed E24 snapshot
+  within a longer fit with a completed schedule.
+* Use the exact [MT24](#fixed-evaluation-and-cost-sensitivity) long120
+  force masks, both full heads and native EMA energy/stress RMSE.
+  Carry all four cells and all three seeds together within each of
+  2,000 paired reduced-formula resamples; recompute nonlinear metrics
+  before contrasts. Report seed deltas and conditional 95% limits for
+  force RMSE and MAE. Repeated DEV use is not independent confirmation.
+  No locked labels, checkpoint choice or automatic scale-up.
+* Exploratory clock: recompute each horizon's two-arm minimum terminal
+  native `train_s` per seed. Compare only runs on the same physical GPU
+  and driver, at the latest complete epoch of each arm within the bound.
+  Report actual seconds, fractions and next boundaries; no interpolation,
+  extrapolation or reuse of the previous four-arm cutoff. A crossed
+  device does not disqualify an equal-update result but is not a timing
+  pair. Keep descriptor setup and whole-process wall time separate.
+* Late progress: on the same native **VALID** monitor (512 frames per
+  head, distinct from long120), report E60, E66 and E72 and fit the
+  ordinary least-squares slope against epoch across **all 13** final
+  E60–72 EMA readings for E/F/S per head, per seed and pooled in
+  quadrature. This is descriptive: adjacent readings are correlated,
+  the learning rate is decaying, and neither a flat late window nor
+  a 24→72 endpoint change establishes an optimization or capacity limit.
+
+### Horizon replay
+
+Use the [paired evaluator](../../tools/loup_f3r_data/mirap_horizon.py)
+with the approved `results/mt_e72.json` digest and original runner. It
+binds the independent 216-row census `0b52b9abc204…`, BT72 DEV
+`58d7e33ec53b…` and MT24 DEV `2126eefec976…`. Keep a fresh output folder
+alongside the read-only prior studies. Only `predict` uses a GPU; it
+requires an explicit idle handoff and computes only missing points.
+
+```sh
+D=tools/loup_f3r_data/mirap_horizon.py
+set -- "$C/loup-f3r-mt-e72" "$C/loup-f3r-mature/development/mt-e72" --training "$TRAINING"
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" audit "$@"
+for s in 42 43 44; do
+  python3 "$GUARD" "$PY" -B "$D" predict "$@" --seed "$s"
+done
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" score "$@"
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" verify "$@"
+```
