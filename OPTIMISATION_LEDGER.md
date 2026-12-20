@@ -41,6 +41,13 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 20 Dec 2026 — [Loup-F3R FACTO F V48 reconstructed trials complete, force gains no qualification](docs/loup_f3r/FACTO_T24.md):
+  12 nested QA-compliant (F−M C −37.40/P −39.02, interaction ns) + 3 full
+  C T24 (72/72 draws): DEV G/R/L RMSE 169.35/282.47/93.71 all lower
+  vs M, low resolved vs B too; point RMSE meets Balanced panel goals
+  only. Physics 1/6 10 ps (STO-43), Si fail early, gaps held, tail
+  no catastrophe, spikes unresolved (`43860f78f3`, `495a1c7e34`,
+  `d2f9ed3b`, `1a7cbeb384`). No promotion/scaling.
 - 20 Dec 2026 — [Loup-F3R S29 recipe screen + M/P/MT72 close-out, M improves on T24](docs/loup_f3r/CEILING_SCORE.md):
   72 nested B/S fits gate PASS (P−C holdout B −15.36/S −13.98) + 12 M
   nested (16k joint holdout C −23.75/P −22.35); MT72 S−B DEV +11.22
@@ -1886,6 +1893,60 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
   clocks are not MD throughput. No production/scaling verdict is
   recorded here beyond the measured within-study improvements and
   the explicit low-force caveat.
+
+- **FACTO trials complete — F (V48 reconstruction) nested + full C
+  T24, verified and published (incl. separate signed tail).**
+  Primary records: [FACTO_CONTRACT.md](docs/loup_f3r/FACTO_CONTRACT.md),
+  FACTO_CHECKS.md, FACTO_RUN.md, [FACTO_T24.md](docs/loup_f3r/FACTO_T24.md),
+  DATA.md mixed-T section (`facto_development_e24.json 1a7cbeb3843e…`),
+  CEILING_SCORE.md:337, [PHYSICS_FACTO_E24.md](docs/loup_f3r/PHYSICS_FACTO_E24.md),
+  [FACTO_GAP.md](docs/loup_f3r/FACTO_GAP.md), [FACTO_TAIL.md](docs/loup_f3r/FACTO_TAIL.md).
+  **Verified: 12 nested cells QA-runtime compliant and 3 full C runs
+  completing all 72/72 draws (98,304 updates each).** F is the V48
+  reconstruction under the signed pin `7e80c7090b4e…` — reconstructed,
+  **not author-official**. Runtime discipline: initial loader failures
+  (`libcublas.so.13` missing, exit 127, unscored/archived) and one
+  wrong-system-toolchain leto group (13.1.1.3, differing library SHAs)
+  were quarantined — the wrong-toolchain 16k seed-43 arms were archived
+  in full, explicitly excluded from the preregistered F12 unscored
+  (no predictions inspected for selection), and rerun corrected under
+  the shared QA loader (`facto_loader.py 22a842eb910a…`, same-PID
+  ldd+hash verification; signed amendment `a166bb657d…`/`65cc21e7fd…`);
+  all cells/hashes pinned thereafter. **Nested (16k, internal holdout,
+  `43860f78f3`): F−M RMSE C −37.40 [−44.75, −28.51], P −39.02
+  [−46.79, −31.47], all seeds agreeing; interaction −1.62
+  [−6.40, +2.88] unresolved; F P−C −14.21 [−18.18, −11.07] resolved**
+  (distinct contrasts). **Full C T24 DEV (previously used panels,
+  `495a1c7e34`, score `1a7cbeb3843e…`): every paired seed/contrast/
+  mask/head lower for F; absolute G/R/L/val-low RMSE
+  169.35/282.47/93.71/68.66, MAE 104.91/187.48/47.22/34.09 meV/Å;
+  F−M RMSE G −24.56 [−27.08, −22.22], R −32.40 [−40.98, −24.68],
+  L −50.89 [−64.03, −38.21], val-low −26.25 [−33.66, −19.06];
+  F−B low −45.10 [−51.78, −38.80] resolved** (F improves low, unlike
+  M). OMat energy 77.37 (+1.00 vs M), MatPES energy −13.66 vs M,
+  stress down both heads. **Point RMSE meets the Balanced accuracy
+  panel goals** (panel-goal statement only) — no 120-question A100
+  timing, no independent-test, and no production claim. Cost: same-host
+  native F/M clock ratios 5.12–5.18× (trillian nested), 7.34–7.50×
+  (Ada nested), 5.09/7.81/7.89× (full C) — **not equal-time**.
+  **Physics (absolute 0.02 meV/atom, `d2f9ed3b`): 12/12 technical,
+  3/6 short, 1/6 at 10 ps (STO-43 only; STO-42 fail step 7065, STO-44
+  step 1629, both missed by sparse-250 sampling); Si fail at 2/3/3 fs;
+  all STO peaks worse vs M/S, all Si worse vs B — no qualification.**
+  **Training stability still unresolved:** live TRAIN pre-clip loss
+  spikes (19–20 epochs >1,000 per seed) are not explained by terminal
+  behaviour — the targeted 96-frame terminal MatPES tail (54 eval
+  calls, frozen EMA checkpoints) shows no catastrophe (max F force-
+  component error 2.67 eV/Å, none >10 eV/Å), but terminal ≠ live
+  training, and the tail is diagnostic only. **Both 2046 gap analyses
+  HELD, no waiver:** cross-SM component RMS 2.417/3.436/2.341×10⁻⁶ and
+  same-device (sm86) different-packing RMS alone
+  1.0934/1.4192/1.1815×10⁻⁶ eV/Å both exceed the unchanged 1×10⁻⁶
+  threshold (`e2cabc7d329a…`); DEV conclusions rest on identical-SM
+  matched computation (recomputed <7.3×10⁻¹³), not on cross-device
+  parity. Design implication (concise): spend on atom-centered
+  chemistry + tensor feedback; stabilize and isolate before scaling;
+  **no promotion**. Data preserved; no locked labels scored.
 
 ### Loup-F 2, native development screens
 
