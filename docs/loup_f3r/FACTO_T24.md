@@ -2,9 +2,31 @@
 
 ## Scope and contrasts
 
-This diagnostic concerns a **native reconstruction**, not official FACTO weights or a reproduction of the published training corpus. The target is the five-block S architecture from [Liu et al., arXiv:2611.03276v2, §2.1, §4.1 and Table A1](https://arxiv.org/abs/2611.03276v2), width 384, order 3, channels 128/64/32/16, 32 Gaussians and a 6 Å cutoff. No ACKS2. Only the Eq. 12 linear readout, species scale and offset are source-specific. The independent nested single-head C/P comparison cannot substitute for this mixed test.
+This diagnostic concerns a **native reconstruction**, not official FACTO weights or a reproduction of the published training corpus. The target is the five-block S architecture from [Liu et al., arXiv:2611.03276v2, §2.1, §4.1 and Table A1](https://arxiv.org/abs/2611.03276v2), width 384, three attention groups, angular orders 1–4 with 128/64/32/16 channels, 32 Gaussians and a 6 Å cutoff. No ACKS2. Only the Eq. 12 linear readout, species scale and offset are source-specific. The independent nested single-head C/P comparison cannot substitute for this mixed test.
 
 **Primary:** F−M (V47), especially general and rare forces. **Secondary:** F−B (V44), especially low-force transfer, and F−S (V46) across the full comparison. Report every contrast, all seeds and original endpoints. Negative error differences favor F. This is neither a promotion decision nor a claim of superiority at equal time: names such as “S” do not imply equal computational cost. The controls are historical; release, hardware, allocation, initialization and architecture differences remain. No official-model ranking or new test-set claim.
+
+## Training receipt — 20 December 2026
+
+[Signed FT report](facto_e24.json) `2c061775c09a5277516eb9adf23e67c0e012972a9aa7c620152df11ecb7de725` · [72 epoch rows](facto_e24.csv) `af3abb4f6bc6fb9ae0b4f0ea18c1e3ea45bf1d7f55469bad24860e4f4b79c871`.
+
+All three independent C fits completed in one attempt each. The 72 ordered draws, UID, parent, low and slot fingerprints, atom totals and graph counters matched the [historical M curves](medium_e24.csv). Epoch 0 matched the approved V48 initialization separately for every seed; the final checkpoint matched epoch 24 byte-for-byte. The three guard exits were zero. Before and inside each guard the loader verified the same three native executables and four library hashes. The measured wall interval covers the trainer process including loading, monitoring and writes, not preflight or subsequent scoring.
+
+| Seed / host | Guard interval (CET) | Native train s | Wall s | Peak host KiB | F/M native time | Terminal SHA prefix |
+|---|---|---:|---:|---:|---:|---|
+| 42 trillian | 20:31:02–23:51:15 | 11923.846 | 12009.498 | 104670360 | 5.09× | `a14ac69ed0b2` |
+| 43 leto | 20:31:07–23:29:12 | 10595.871 | 10681.084 | 104669060 | 7.81× | `34ac772541e1` |
+| 44 leeloo | 20:31:07–23:27:32 | 10497.370 | 10581.328 | 104673804 | 7.89× | `5cf4d2f95c14` |
+
+The ratios compare actual training clocks on the same devices at the same fixed budget. These are not paired throughput benchmarks. The monitor columns below are force RMSE in meV/Å on the trainer's internal VALID, **not** long120 DEV, a test set, or a qualification decision.
+
+| Seed | MatPES F / M | OMat24 F / M | F online loss at E24 | Largest F online loss (epoch) |
+|---|---:|---:|---:|---:|
+| 42 | 221.49 / 278.25 | 168.19 / 195.73 | 17975982.1858 | 2.274 × 10⁹ (12) |
+| 43 | 221.33 / 271.30 | 169.34 / 196.55 | 19957.0456 | 7.506 × 10⁸ (17) |
+| 44 | 227.82 / 284.50 | 168.71 / 197.09 | 4549.7867 | 6.613 × 10⁹ (9) |
+
+**Unresolved training anomaly.** All three F runs had large, recurrent online loss spikes, despite lower terminal monitor RMSE. M's corresponding final losses were 0.8850, 0.8861 and 0.8865. The native `[Epoch] loss` averages the live pre-update objective before gradient clipping over the presentations in that epoch. It is not the loss of the saved EMA or a sum over earlier epochs. The logs do not identify the responsible examples or distinguish extreme residuals from an implementation defect. No spike, seed or endpoint was omitted or replaced. The complete live-loss series is in the CSV.
 
 ## Fixed controls before any fit
 

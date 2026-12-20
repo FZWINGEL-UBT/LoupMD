@@ -1,0 +1,1102 @@
+{
+  "scope": "FACTO-S reconstruction, terminal C only. Internal VALID only.",
+  "root": "/mnt/homes/zwingel/loup-f3r-facto-e24",
+  "build": {
+    "package": "/mnt/homes/zwingel/loup-f3r-kernel/facto48",
+    "pin": "7e80c7090b4e51cfbcd0f86d1a8fc02f5ada2bb1",
+    "archive": "b289bb661e84aa652bcbd3dcb1cbad2d2667151b974fb494a4cd61798d074490",
+    "sha256sums": "386962a837901b7df5f9d5d11137212520deea2caf312d77392830d1b106ddf6",
+    "qa": "4984b786f70fbe0c1e3eb7f7d4bd1385ddab928710bb33f66867361a5255f904",
+    "builds": {
+      "86": {
+        "md": "183543eb967a3d0448584c4685d67263ed80570da8c982a5461756f082155310",
+        "binaries": {
+          "loup_f_train": "391e0c4e92fdbaf66fb6774aa3c72593091f2d5b464ec75803ccc0f201c3f138",
+          "loup_f_forces": "159a8f767d553dcde264404b2f9fe7c5171342d1a4fc12cfd446217c1e1a6b05"
+        }
+      },
+      "89": {
+        "md": "02ce443c1b5f17b8f62b086bf1b25ceacced79cd7499640e6b526c92141274d1",
+        "binaries": {
+          "loup_f_train": "c87268eb561dcfa24afacc234afa9b93ddec8b3740c947f4b20fa349c88f7318",
+          "loup_f_forces": "c61e9310d01ef4c5c32d6c16e46afd635de5972f5d2eb318aa8dd63acd980e3e"
+        }
+      }
+    },
+    "starts": {
+      "42": {
+        "param": "3874cc0150ca57f9b9fdceb3a7012ff8147003f4eec2e721e57ff2562b60cdd4",
+        "cfg": "9775fdc2ff66f38c370d7e9db32d5d3560d0fc9c877ad11d15fc9c2cd0ade0e8",
+        "sha": "e79c8fb1ce4d1833eae1ef5739bf5e500a939d5d3b35af140d4b8ae52352d279"
+      },
+      "43": {
+        "param": "54817518edf3e851cdbd9930e9dfdb3756fff6c7c0f416397598c31f89b6f07b",
+        "cfg": "9775fdc2ff66f38c370d7e9db32d5d3560d0fc9c877ad11d15fc9c2cd0ade0e8",
+        "sha": "5bcca9aaabe1e1e32df6306ae7415dd3b4bc0b792432a8c7b7dd39cce457b95a"
+      },
+      "44": {
+        "param": "7c269edfbcbabc8551c6da1c59688df0c4868c6e5833fbfe394b5ceaa95fa2b4",
+        "cfg": "9775fdc2ff66f38c370d7e9db32d5d3560d0fc9c877ad11d15fc9c2cd0ade0e8",
+        "sha": "7d3f1163f3e80a6a97256f947fd474a60f90d8cc64019977dc13a4fe4014c3c7"
+      }
+    }
+  },
+  "prepared": "c656917856647415863047ccd29d3566f5e0fea22497279e32cce0034dae4087",
+  "fits": {
+    "FT-42": {
+      "plan": {
+        "host": "trillian",
+        "sm": 86,
+        "seed": 42,
+        "mode": "T",
+        "gpu": "NVIDIA RTX A4000, GPU-f84d5e4d-89e2-71a1-53b8-7dd5aa731afb, 595.99.02, 8.6",
+        "initial_G": "70806a7bbd28897686dcc05c545ced6c40eb7d7a36b9cd8b1ceaf6f0ce78e924",
+        "md": "7e80c7090b4e51cfbcd0f86d1a8fc02f5ada2bb1",
+        "source": "b289bb661e84aa652bcbd3dcb1cbad2d2667151b974fb494a4cd61798d074490",
+        "architecture": "F",
+        "arm": "FT",
+        "binaries": {
+          "loup_f_train": "391e0c4e92fdbaf66fb6774aa3c72593091f2d5b464ec75803ccc0f201c3f138",
+          "loup_f_forces": "159a8f767d553dcde264404b2f9fe7c5171342d1a4fc12cfd446217c1e1a6b05"
+        },
+        "prepared": "c656917856647415863047ccd29d3566f5e0fea22497279e32cce0034dae4087",
+        "epochs": 24,
+        "runner": "55c1be409655c624ec8cd798531108387d2e5d329ce395c94d25118ff3050e8a",
+        "preflight": "daa227d642b5550ff223b95ddb1ba0929f5d5a78140812693786bb1b85cc6878",
+        "frozen": "12a07d7bcccd56f01f7b239fa2b5ab8b28494e3434ff914e236ebf02b7180f01",
+        "curation": "f2cf0d1194cf9d3374ade023fe4165eacf3827223748984fc6191577c7490bf6",
+        "release": "cf9e3c0c78883fbf68079a4d7107e57500901b1b7148a6bb4cc48c2d79e3c7a4",
+        "boundary": "c9cb18d9e7092918bcd02e61b12bb973bd17ed2988307c2e79558701926228cf",
+        "proof": "c452fdd243c3c8a7a89e182a4a86b2d296d940f1103c810d265804ec077b0071",
+        "build": "1d9ccfde81898706be5d177f3464cdd2c5f92dbc68dfdb04391e43370ea22188",
+        "graph": "298b3327eac04a2a8db6bfc16aff918afddbe220be3916ee01cde13564f22f03",
+        "rotation": "668aefed9a9145ec7ef0e3bd70c4e1b153b6dd8c2251048151fb1e499f343789",
+        "ct_runner": "17e00be27daee88fecacc39087e75a3dfa42ffcb8bd02a68632618a607f4be28",
+        "prior": "02a1b04972cdffcd209fea6d06418ed5a5f9a63f4d1bd5acccc3150d404900b5",
+        "previous": "98ad127eaf5490a487b411ec54611456c0de78321f14c9eba59ef510be0c8b23",
+        "ct": "75d038d5737ae6912d6b8259a2f436a6565ccd99c4905291d998db92d6afffe0",
+        "medium": "58cfd7db8c53d0231af57fe65594dc88131723eb257fe150f1184640a02bc32f"
+      },
+      "command": [
+        "/mnt/homes/zwingel/loup-f3r-facto-e24/src86/tools/loup_f_gate1/bin/loup_f_train",
+        "--train-head",
+        "matpes=/mnt/homes/zwingel/loup-f3r-scale-v1/matpes.xyz",
+        "--train-head",
+        "omat24=/mnt/homes/zwingel/loup-f3r-scale-v1/ordinary.xyz",
+        "--train-head",
+        "omat24=/mnt/homes/zwingel/loup-f3r-scale-v1/add3.xyz",
+        "--train-head",
+        "omat24=/mnt/homes/zwingel/loup-f3r-scale-v1/add5.xyz",
+        "--train-head",
+        "omat24=/mnt/homes/zwingel/loup-f3r-scale-v1/protected.xyz",
+        "--valid-head",
+        "matpes=/mnt/homes/zwingel/loup-f-large/matpes128k/valid512.xyz",
+        "--valid-head",
+        "omat24=/mnt/homes/zwingel/loup-f-large/omat24_128k/validation.xyz",
+        "--epoch-samples",
+        "1048576",
+        "--balance-low",
+        "matpes=65536",
+        "--protect-tail",
+        "omat24=229325",
+        "--batch",
+        "256",
+        "--epochs",
+        "24",
+        "--load-ckpt",
+        "/mnt/homes/zwingel/loup-f3r-curated-e24/runs/G-42/epoch-0.loupf",
+        "--eval-every",
+        "1",
+        "--skip-train-eval",
+        "--lr",
+        ".003",
+        "--lr-final",
+        ".0001",
+        "--ema",
+        "0.98",
+        "--wE",
+        "1",
+        "--wF",
+        "20",
+        "--wS",
+        "100",
+        "--seed",
+        "42",
+        "--soap-refresh",
+        "32",
+        "--timing",
+        "--data-threads",
+        "8",
+        "--soap-audit",
+        "--soap-center",
+        "--force-sites",
+        "12",
+        "--save-ckpt",
+        "final.loupf",
+        "--save-epochs",
+        "epoch-",
+        "--parent-draw",
+        "rotate",
+        "--parent-anchor",
+        "1474560",
+        "--parent-period",
+        "24",
+        "--facto-s",
+        "1"
+      ],
+      "fit_sha256": "4bb548b7e2d813a1aad36a75e7b5913460190a53ddae2d51e1774eec76e10263",
+      "wall_s": 12009.497952369042,
+      "log_sha256": "01b900d1a07d8f56856eea4c4036ced8a81065d8864decec1d7275b7169d976c",
+      "final": "a14ac69ed0b2e1e53eab79f2d890bf46da9c3263c2fd3df73dee26c40be3ea21",
+      "initial": "e79c8fb1ce4d1833eae1ef5739bf5e500a939d5d3b35af140d4b8ae52352d279",
+      "memory": {
+        "host_available_bytes": 265087098880,
+        "gpu_free_mib": 15967,
+        "util_pct": 0,
+        "peak_kib": 104670360
+      },
+      "header": {
+        "config_sha256": "9775fdc2ff66f38c370d7e9db32d5d3560d0fc9c877ad11d15fc9c2cd0ade0e8",
+        "e0_sha256": "579d3957b178fcbcab170040c9a485dcd394706002cbd872d3bef3be434404cf",
+        "species": [
+          2,
+          5,
+          15,
+          35,
+          61,
+          72,
+          25,
+          54,
+          8,
+          3,
+          31,
+          12,
+          16,
+          14,
+          37,
+          27,
+          29,
+          57,
+          26,
+          33,
+          51,
+          79,
+          9,
+          19,
+          28,
+          41,
+          52,
+          17,
+          1,
+          7,
+          39,
+          30,
+          38,
+          74,
+          47,
+          56,
+          83,
+          75,
+          55,
+          77,
+          24,
+          21,
+          50,
+          45,
+          23,
+          32,
+          73,
+          43,
+          60,
+          63,
+          6,
+          48,
+          34,
+          40,
+          44,
+          67,
+          58,
+          46,
+          42,
+          80,
+          13,
+          49,
+          78,
+          62,
+          76,
+          11,
+          70,
+          20,
+          36,
+          53,
+          22,
+          4,
+          69,
+          64,
+          66,
+          59,
+          82,
+          65,
+          71,
+          81,
+          89,
+          68,
+          18
+        ]
+      },
+      "init": {
+        "geometry": [
+          "fa075f1e9dc2886c94ece42e4046526741f4f4e608bc7275cc1bc53e10b5a924",
+          "fa075f1e9dc2886c94ece42e4046526741f4f4e608bc7275cc1bc53e10b5a924"
+        ],
+        "elements": [
+          "6129c489231c51d9d3a95643cfa811c76171dcb62a4f528c7cbd7a4dbfc3af95",
+          "6129c489231c51d9d3a95643cfa811c76171dcb62a4f528c7cbd7a4dbfc3af95"
+        ],
+        "block0": [
+          "b02a3e4778f4a736e6beca1036d9866687e598df6d1e6db4616433dcd1ef1e18",
+          "b02a3e4778f4a736e6beca1036d9866687e598df6d1e6db4616433dcd1ef1e18"
+        ],
+        "block1": [
+          "085aa9198856f54f502a1f977a7cd26e7e003ebb9543c4f7293c97f9418fcaa9",
+          "085aa9198856f54f502a1f977a7cd26e7e003ebb9543c4f7293c97f9418fcaa9"
+        ],
+        "block2": [
+          "d89fbad01eccf78b56ac1a5afa0d461cf43afd32cff75797a00c435e0e9d758d",
+          "d89fbad01eccf78b56ac1a5afa0d461cf43afd32cff75797a00c435e0e9d758d"
+        ],
+        "block3": [
+          "deaf17fc95ca29f0b2702e5ea694b71228f15a32aa12f54ae36c6c081f221a6d",
+          "deaf17fc95ca29f0b2702e5ea694b71228f15a32aa12f54ae36c6c081f221a6d"
+        ],
+        "block4a": [
+          "d7b81088fd64e13734bc31514c12456aaa413a38a493bf8ecb9aa9a490336d37",
+          "d7b81088fd64e13734bc31514c12456aaa413a38a493bf8ecb9aa9a490336d37"
+        ],
+        "block4b": [
+          "83899a5d81b798d9cceb4947a4ed85682dec143388b11af7d6f2bd4265f8da6d",
+          "83899a5d81b798d9cceb4947a4ed85682dec143388b11af7d6f2bd4265f8da6d"
+        ],
+        "matpes_w": [
+          "4752c60808ea8b4562ddd252fc19e6ace5a92faf83943aa8acd8864bc5fae96e",
+          "4752c60808ea8b4562ddd252fc19e6ace5a92faf83943aa8acd8864bc5fae96e"
+        ],
+        "omat24_w": [
+          "4752c60808ea8b4562ddd252fc19e6ace5a92faf83943aa8acd8864bc5fae96e",
+          "4752c60808ea8b4562ddd252fc19e6ace5a92faf83943aa8acd8864bc5fae96e"
+        ],
+        "matpes_lambda": [
+          "62eb2190324b17cdcd34d30015898812cf80f9795e84c9de2e72299b06e32324",
+          "62eb2190324b17cdcd34d30015898812cf80f9795e84c9de2e72299b06e32324"
+        ],
+        "omat24_lambda": [
+          "62eb2190324b17cdcd34d30015898812cf80f9795e84c9de2e72299b06e32324",
+          "62eb2190324b17cdcd34d30015898812cf80f9795e84c9de2e72299b06e32324"
+        ],
+        "matpes_delta": [
+          "a9696dcbc2bef81a08d6b1a798091d2b1a49654218d3ebdb12f9b255cbb1476f",
+          "a9696dcbc2bef81a08d6b1a798091d2b1a49654218d3ebdb12f9b255cbb1476f"
+        ],
+        "omat24_delta": [
+          "a9696dcbc2bef81a08d6b1a798091d2b1a49654218d3ebdb12f9b255cbb1476f",
+          "a9696dcbc2bef81a08d6b1a798091d2b1a49654218d3ebdb12f9b255cbb1476f"
+        ],
+        "params": [
+          "3874cc0150ca57f9b9fdceb3a7012ff8147003f4eec2e721e57ff2562b60cdd4",
+          "3874cc0150ca57f9b9fdceb3a7012ff8147003f4eec2e721e57ff2562b60cdd4"
+        ]
+      },
+      "terminal": {
+        "geometry": [
+          "ea32cf1cca9c68c18c66681d9481a39fec9148ab166a53d144419756976b7da2",
+          "34a6e41f1d197c7663c8cb91c6747cabe2217ab82649c07db21823fc86e0c257"
+        ],
+        "elements": [
+          "6e7e5f0696014a6f6e1245ed2d10f85823e45bbe69291ae0b789e62462148b7e",
+          "5c6c366efd49df68433860d51eb75920f4c43bda774623d344c79e737658c0b3"
+        ],
+        "block0": [
+          "b69b5b14a16f2fecb5f320b4c39d1a33b1fffdde9fc72f7d60ed63a5c5b5277b",
+          "2e61225b94c1f3e6e30ad2cdbcfd237bc850f1c6ea98718df0ddfeba0a6ebff5"
+        ],
+        "block1": [
+          "89b2ee12259406950fef490312575a67b2114eb20df3320d1479615087a58784",
+          "56e745adb89c7ad5aa58e2a14d4502b415dd3b4eba1b0818590b1bc9048a00e1"
+        ],
+        "block2": [
+          "8698a75dd2a2b2d1418c8824ed6c7bdaf1326645feff82497e81d07ca35decba",
+          "31aa0124151a4b001517a04cc6779ecc4618dff9a8ec10a05015cf0a7a4adb70"
+        ],
+        "block3": [
+          "a8d8e421eb9bb7d3d255fe7bfae525a9a22922ec565523dbbf914cabcaf5998a",
+          "9306fd00570c32bfcbbd2f8247df62607a549fac4843c7c8112a941f5e15f424"
+        ],
+        "block4a": [
+          "31a5c130f0139a7d55575488bda1a3c128b2e34250bc7787e4cfcbb6782b8798",
+          "e950d5cf1fe0f0d24e10225ed473e68663e95c641c6627232bda55b6c4cc169e"
+        ],
+        "block4b": [
+          "6584114d32ed87f0ec67d20d8519850f5c5d4c7bf3a6768b9aeb32c1d94b7a4e",
+          "a4bd91000cecc14e755e17f389204c5625bd21ad2170923e86c42184f7698598"
+        ],
+        "matpes_w": [
+          "372fff8ad8df8593742a27e115ba808e79f582894d92f52e51ea513ea7daf38c",
+          "caae666c8a11b5e6adf58a8b022d0b6e62bebe0791730fe0930358b271c33388"
+        ],
+        "omat24_w": [
+          "b9854ac57fe82a06513057f4d8e71136e6503aa56f5b883dff2dd12a8a878ca3",
+          "ffb7a212b03a14b61725f785b1cb73997d5b00060eb4a056c584776816815b60"
+        ],
+        "matpes_lambda": [
+          "cdcc06e126f654ba578c279a3b9eeb62e86f56c16a3beaa3ec28fa109adf6bc4",
+          "87704b1f516b903686500a4a4fc382281993c92a1e10769703d661e36ac43557"
+        ],
+        "omat24_lambda": [
+          "f8b70e31428d07f42fe27f558efab482be03d1163ff87824218087c90cdd90cd",
+          "4ac6b8058a00009ca3f8238bd4073dd7678da2c9fb6eca42ca7b6f5282759303"
+        ],
+        "matpes_delta": [
+          "1cca731557048398a35d85f8a01e56df5a76148ac4a412d461756e174f675e0e",
+          "114b4d41f2e8475033164a7e9c5e3e3925ff4197468bc33f4c17bd6d97922783"
+        ],
+        "omat24_delta": [
+          "e5ed359036dabc12d808ddefe7446bdcc6e5581cf9663a170fa36cf1d4ee20e1",
+          "9902c25b9f88b70d4f69b86809e1fd1d5d5899b9d350b53919ae32901b5f2205"
+        ],
+        "params": [
+          "bb1ab3365f74578c335f9444b8bac06080829ffd5e57df50c6584f9c7aec640b",
+          "dc81dce139e66804a86775d432fbd1b0f5dec75eeec5a053b8d45994f76ace17"
+        ]
+      },
+      "initial_valid": {
+        "matpes": {
+          "E": 3662.14,
+          "F": 5261.82,
+          "S": 436.023
+        },
+        "omat24": {
+          "E": 2175.15,
+          "F": 2821.77,
+          "S": 172.617
+        }
+      },
+      "idle": "03191caf91652ec9415f1a5880eaf5dbd6eb270e95c7740d248c204e47f36fea",
+      "guard": "6485d765a28d4af97e341dbf20d696dc6deaca641b6f9c596ae0792bcf47895e"
+    },
+    "FT-43": {
+      "plan": {
+        "host": "leto",
+        "sm": 89,
+        "seed": 43,
+        "mode": "T",
+        "gpu": "NVIDIA RTX 4000 Ada Generation, GPU-6c3f704c-020b-d319-0cca-c9648af56888, 595.99.02, 8.9",
+        "initial_G": "067bb64e49b3b50674b8f616244aac53d459a179690bdd1ea6699eb3866f727a",
+        "md": "7e80c7090b4e51cfbcd0f86d1a8fc02f5ada2bb1",
+        "source": "b289bb661e84aa652bcbd3dcb1cbad2d2667151b974fb494a4cd61798d074490",
+        "architecture": "F",
+        "arm": "FT",
+        "binaries": {
+          "loup_f_train": "c87268eb561dcfa24afacc234afa9b93ddec8b3740c947f4b20fa349c88f7318",
+          "loup_f_forces": "c61e9310d01ef4c5c32d6c16e46afd635de5972f5d2eb318aa8dd63acd980e3e"
+        },
+        "prepared": "c656917856647415863047ccd29d3566f5e0fea22497279e32cce0034dae4087",
+        "epochs": 24,
+        "runner": "55c1be409655c624ec8cd798531108387d2e5d329ce395c94d25118ff3050e8a",
+        "preflight": "daa227d642b5550ff223b95ddb1ba0929f5d5a78140812693786bb1b85cc6878",
+        "frozen": "12a07d7bcccd56f01f7b239fa2b5ab8b28494e3434ff914e236ebf02b7180f01",
+        "curation": "f2cf0d1194cf9d3374ade023fe4165eacf3827223748984fc6191577c7490bf6",
+        "release": "cf9e3c0c78883fbf68079a4d7107e57500901b1b7148a6bb4cc48c2d79e3c7a4",
+        "boundary": "c9cb18d9e7092918bcd02e61b12bb973bd17ed2988307c2e79558701926228cf",
+        "proof": "c452fdd243c3c8a7a89e182a4a86b2d296d940f1103c810d265804ec077b0071",
+        "build": "1d9ccfde81898706be5d177f3464cdd2c5f92dbc68dfdb04391e43370ea22188",
+        "graph": "298b3327eac04a2a8db6bfc16aff918afddbe220be3916ee01cde13564f22f03",
+        "rotation": "668aefed9a9145ec7ef0e3bd70c4e1b153b6dd8c2251048151fb1e499f343789",
+        "ct_runner": "17e00be27daee88fecacc39087e75a3dfa42ffcb8bd02a68632618a607f4be28",
+        "prior": "02a1b04972cdffcd209fea6d06418ed5a5f9a63f4d1bd5acccc3150d404900b5",
+        "previous": "98ad127eaf5490a487b411ec54611456c0de78321f14c9eba59ef510be0c8b23",
+        "ct": "75d038d5737ae6912d6b8259a2f436a6565ccd99c4905291d998db92d6afffe0",
+        "medium": "58cfd7db8c53d0231af57fe65594dc88131723eb257fe150f1184640a02bc32f"
+      },
+      "command": [
+        "/mnt/homes/zwingel/loup-f3r-facto-e24/src89/tools/loup_f_gate1/bin/loup_f_train",
+        "--train-head",
+        "matpes=/mnt/homes/zwingel/loup-f3r-scale-v1/matpes.xyz",
+        "--train-head",
+        "omat24=/mnt/homes/zwingel/loup-f3r-scale-v1/ordinary.xyz",
+        "--train-head",
+        "omat24=/mnt/homes/zwingel/loup-f3r-scale-v1/add3.xyz",
+        "--train-head",
+        "omat24=/mnt/homes/zwingel/loup-f3r-scale-v1/add5.xyz",
+        "--train-head",
+        "omat24=/mnt/homes/zwingel/loup-f3r-scale-v1/protected.xyz",
+        "--valid-head",
+        "matpes=/mnt/homes/zwingel/loup-f-large/matpes128k/valid512.xyz",
+        "--valid-head",
+        "omat24=/mnt/homes/zwingel/loup-f-large/omat24_128k/validation.xyz",
+        "--epoch-samples",
+        "1048576",
+        "--balance-low",
+        "matpes=65536",
+        "--protect-tail",
+        "omat24=229325",
+        "--batch",
+        "256",
+        "--epochs",
+        "24",
+        "--load-ckpt",
+        "/mnt/homes/zwingel/loup-f3r-curated-e24/runs/G-43/epoch-0.loupf",
+        "--eval-every",
+        "1",
+        "--skip-train-eval",
+        "--lr",
+        ".003",
+        "--lr-final",
+        ".0001",
+        "--ema",
+        "0.98",
+        "--wE",
+        "1",
+        "--wF",
+        "20",
+        "--wS",
+        "100",
+        "--seed",
+        "43",
+        "--soap-refresh",
+        "32",
+        "--timing",
+        "--data-threads",
+        "8",
+        "--soap-audit",
+        "--soap-center",
+        "--force-sites",
+        "12",
+        "--save-ckpt",
+        "final.loupf",
+        "--save-epochs",
+        "epoch-",
+        "--parent-draw",
+        "rotate",
+        "--parent-anchor",
+        "1474560",
+        "--parent-period",
+        "24",
+        "--facto-s",
+        "1"
+      ],
+      "fit_sha256": "b96e1b68de59438375c2c4f3e9e9dbccf650aea20f970a8b34f437bc49d77ff9",
+      "wall_s": 10681.083991939202,
+      "log_sha256": "1029db177bf57bb7d1490ef8bb199bac51c12fe81655d2ed0834fdb770bd3e37",
+      "final": "34ac772541e1109393216b5abefdf8052ebc3a32f6cafc8a1552bf9ac55a25ea",
+      "initial": "5bcca9aaabe1e1e32df6306ae7415dd3b4bc0b792432a8c7b7dd39cce457b95a",
+      "memory": {
+        "host_available_bytes": 262711865344,
+        "gpu_free_mib": 20010,
+        "util_pct": 0,
+        "peak_kib": 104669060
+      },
+      "header": {
+        "config_sha256": "9775fdc2ff66f38c370d7e9db32d5d3560d0fc9c877ad11d15fc9c2cd0ade0e8",
+        "e0_sha256": "579d3957b178fcbcab170040c9a485dcd394706002cbd872d3bef3be434404cf",
+        "species": [
+          2,
+          5,
+          15,
+          35,
+          61,
+          72,
+          25,
+          54,
+          8,
+          3,
+          31,
+          12,
+          16,
+          14,
+          37,
+          27,
+          29,
+          57,
+          26,
+          33,
+          51,
+          79,
+          9,
+          19,
+          28,
+          41,
+          52,
+          17,
+          1,
+          7,
+          39,
+          30,
+          38,
+          74,
+          47,
+          56,
+          83,
+          75,
+          55,
+          77,
+          24,
+          21,
+          50,
+          45,
+          23,
+          32,
+          73,
+          43,
+          60,
+          63,
+          6,
+          48,
+          34,
+          40,
+          44,
+          67,
+          58,
+          46,
+          42,
+          80,
+          13,
+          49,
+          78,
+          62,
+          76,
+          11,
+          70,
+          20,
+          36,
+          53,
+          22,
+          4,
+          69,
+          64,
+          66,
+          59,
+          82,
+          65,
+          71,
+          81,
+          89,
+          68,
+          18
+        ]
+      },
+      "init": {
+        "geometry": [
+          "e3b909fd53df0ac93ea08f14c60589714678bf2e57fee0a5988398e16cf550ea",
+          "e3b909fd53df0ac93ea08f14c60589714678bf2e57fee0a5988398e16cf550ea"
+        ],
+        "elements": [
+          "a5901126973bfdfd3f09e880072641936cbbc46b7ea54cd087a6ef9c414573e7",
+          "a5901126973bfdfd3f09e880072641936cbbc46b7ea54cd087a6ef9c414573e7"
+        ],
+        "block0": [
+          "a1103a07fc92a68bd15ddf947dfac603367964efd47978d92f6525e947eae112",
+          "a1103a07fc92a68bd15ddf947dfac603367964efd47978d92f6525e947eae112"
+        ],
+        "block1": [
+          "0ffb61121e2624e0a296e06211de0f638191a830ea9771d4a26dc343ccaae95a",
+          "0ffb61121e2624e0a296e06211de0f638191a830ea9771d4a26dc343ccaae95a"
+        ],
+        "block2": [
+          "909418a537dfc900b350b39b710efcb8926fab53cdf3233e94678858f3c9a671",
+          "909418a537dfc900b350b39b710efcb8926fab53cdf3233e94678858f3c9a671"
+        ],
+        "block3": [
+          "a6a5b7fb980d2582d564800aa80be8a7c3a88f53ecce406d8155bcb628c6ee8e",
+          "a6a5b7fb980d2582d564800aa80be8a7c3a88f53ecce406d8155bcb628c6ee8e"
+        ],
+        "block4a": [
+          "25b5c944fc7fae516d9bec589d0df47ce61e9c5e95514a50c172ffb8aa294dfe",
+          "25b5c944fc7fae516d9bec589d0df47ce61e9c5e95514a50c172ffb8aa294dfe"
+        ],
+        "block4b": [
+          "dbd38c13b189689b2904afd043d09128a3f19a7b5d8de6d2ced2197eeac20ea0",
+          "dbd38c13b189689b2904afd043d09128a3f19a7b5d8de6d2ced2197eeac20ea0"
+        ],
+        "matpes_w": [
+          "1e4ceab8efd22f3f5ae1adf61620c6f4500e0dbfff27ada8a0fa4ecffdf1033c",
+          "1e4ceab8efd22f3f5ae1adf61620c6f4500e0dbfff27ada8a0fa4ecffdf1033c"
+        ],
+        "omat24_w": [
+          "1e4ceab8efd22f3f5ae1adf61620c6f4500e0dbfff27ada8a0fa4ecffdf1033c",
+          "1e4ceab8efd22f3f5ae1adf61620c6f4500e0dbfff27ada8a0fa4ecffdf1033c"
+        ],
+        "matpes_lambda": [
+          "62eb2190324b17cdcd34d30015898812cf80f9795e84c9de2e72299b06e32324",
+          "62eb2190324b17cdcd34d30015898812cf80f9795e84c9de2e72299b06e32324"
+        ],
+        "omat24_lambda": [
+          "62eb2190324b17cdcd34d30015898812cf80f9795e84c9de2e72299b06e32324",
+          "62eb2190324b17cdcd34d30015898812cf80f9795e84c9de2e72299b06e32324"
+        ],
+        "matpes_delta": [
+          "a9696dcbc2bef81a08d6b1a798091d2b1a49654218d3ebdb12f9b255cbb1476f",
+          "a9696dcbc2bef81a08d6b1a798091d2b1a49654218d3ebdb12f9b255cbb1476f"
+        ],
+        "omat24_delta": [
+          "a9696dcbc2bef81a08d6b1a798091d2b1a49654218d3ebdb12f9b255cbb1476f",
+          "a9696dcbc2bef81a08d6b1a798091d2b1a49654218d3ebdb12f9b255cbb1476f"
+        ],
+        "params": [
+          "54817518edf3e851cdbd9930e9dfdb3756fff6c7c0f416397598c31f89b6f07b",
+          "54817518edf3e851cdbd9930e9dfdb3756fff6c7c0f416397598c31f89b6f07b"
+        ]
+      },
+      "terminal": {
+        "geometry": [
+          "5c4abf8cd4c3305e3dfb869d6a1593a54a9607d2e25e6dd1417f5ea221331959",
+          "9a93dcc26bbf74b8e985d36635c8380bdcbdbaa61a46f0c653bbdaeb952df71b"
+        ],
+        "elements": [
+          "73543d9ec2710f61b8832f6775f67b32a1beb572dd47b8ca10efbb3a225dc111",
+          "65639fa3d90466de62de23d427b9ddf416168b6354d68de87a57f6f9bee6a6b4"
+        ],
+        "block0": [
+          "63598f241e0a47e106c5a2ed78b53b0a3007b1724437e7d4a5b99e090c3eb276",
+          "ad52d0c04fb964214dc09bfc9d859bd18403470425bcec85f8d3e7bfbf137f14"
+        ],
+        "block1": [
+          "fc19d6b964650fbe1c4c2710b948f5ed0a5f9061861fc2cb63598beebda121d8",
+          "628795d3586418bf6d616608a54c3650857f5df448dc054412bfe16ec9e89a45"
+        ],
+        "block2": [
+          "a46c691c14ec619cdaf7d2fdcb7634f326ef12358c822f22079e75f9c1e101b5",
+          "cec837fcd36bcdd034e361515acd3e1bc72b9fd37ef1d9dd9904c40bca46c33e"
+        ],
+        "block3": [
+          "d68f452360da6c2bd7b1f6a8ad34b0324c91a36806f17e5d82f461b09ad68fee",
+          "90a148bd14168d7f22bc27418f137c13477e076be5042d11428fdec1fad7b318"
+        ],
+        "block4a": [
+          "ebc6f1bf81fb3cb6c9c13968b51de7bc7a463d5fabc1cb41a59bbc12e628769c",
+          "798bbe219520cd216951b82ddf03ea9794cec5576590fdaf8bfb5ee7cacb7df7"
+        ],
+        "block4b": [
+          "aff46c5602ea04ceeac16b51a37536c007d7ba07c7ed3f9df6320755d55c2111",
+          "75dc372621b249cbae705c8a54402d89842979582128dde0ae034f157f27b23f"
+        ],
+        "matpes_w": [
+          "3a2c0d2f0168db1b12272e801e8b606c5801ba11719227dd467b016247f36e77",
+          "b92fe44995f7459b71326c1ecfb86f5bfd6f2bd4dc470c2dc98d4512dea7c405"
+        ],
+        "omat24_w": [
+          "2aba1df9b2b8d8c40cf56ee5356bba7ae2dc740b4ded4a6d50d640c49c428000",
+          "21816ee9148232fa09cf5dd1f97cc4282bb589f815b1f867330b83a386c8a0ee"
+        ],
+        "matpes_lambda": [
+          "d36c8050ebebb88bd2066b50a8b8715ad4f88365fe1daa3e08385c9e404ce1a3",
+          "19490c48f999538b7e5d9341f52eafe65868f0fbddde57edc59eaece543d5d50"
+        ],
+        "omat24_lambda": [
+          "c38a3feefd99e75697e9a290ce334bdf61aca50aeeceea1df797ee1a2f65aa0c",
+          "d18dd86336aefa6993253ed562e5c1475e3a40eaa77ed5137a1bf955fc1277d3"
+        ],
+        "matpes_delta": [
+          "0f4681410a675f62b8cb8b3c9b04d855ebb5afc6d7805f90200c8fb896cdb938",
+          "e0b381eea08ea84eb31b524499a332d995babae27cef9c35a21c6f09bf84d722"
+        ],
+        "omat24_delta": [
+          "6fe8ce28be9ace8b6ea17d1befe2ebaf15feb398a033718d0eb9d92e56926eb7",
+          "a69f0834357929aa5626f6ea441b095c274450a648024b762ce37f803e447304"
+        ],
+        "params": [
+          "2717773570fa40889812b60938a65cec14d99c23b2cc79300a811c352b47d9d3",
+          "387187b3a06d41cb1d2c486407e08b1fdc70732bdc57ed4b43cc25b6c0b6b467"
+        ]
+      },
+      "initial_valid": {
+        "matpes": {
+          "E": 3621.52,
+          "F": 5267.9,
+          "S": 436.785
+        },
+        "omat24": {
+          "E": 2173.78,
+          "F": 2822.58,
+          "S": 172.271
+        }
+      },
+      "idle": "88c65d93678af345f3e5c086f9ba621a93d7a5987bead3a1c02ce400e2574c82",
+      "guard": "fbfb6456412c11b2bdf2a491e2e9447f48827e664cbdaa535097bf74ed9aea08"
+    },
+    "FT-44": {
+      "plan": {
+        "host": "leeloo",
+        "sm": 89,
+        "seed": 44,
+        "mode": "T",
+        "gpu": "NVIDIA RTX 4000 Ada Generation, GPU-6e9769e7-eabd-979d-6ebd-030c76235faf, 595.99.02, 8.9",
+        "initial_G": "efcb9d384933fd4e324eef37816a27a2970d16716cdd1805eb5604b20a81542a",
+        "md": "7e80c7090b4e51cfbcd0f86d1a8fc02f5ada2bb1",
+        "source": "b289bb661e84aa652bcbd3dcb1cbad2d2667151b974fb494a4cd61798d074490",
+        "architecture": "F",
+        "arm": "FT",
+        "binaries": {
+          "loup_f_train": "c87268eb561dcfa24afacc234afa9b93ddec8b3740c947f4b20fa349c88f7318",
+          "loup_f_forces": "c61e9310d01ef4c5c32d6c16e46afd635de5972f5d2eb318aa8dd63acd980e3e"
+        },
+        "prepared": "c656917856647415863047ccd29d3566f5e0fea22497279e32cce0034dae4087",
+        "epochs": 24,
+        "runner": "55c1be409655c624ec8cd798531108387d2e5d329ce395c94d25118ff3050e8a",
+        "preflight": "daa227d642b5550ff223b95ddb1ba0929f5d5a78140812693786bb1b85cc6878",
+        "frozen": "12a07d7bcccd56f01f7b239fa2b5ab8b28494e3434ff914e236ebf02b7180f01",
+        "curation": "f2cf0d1194cf9d3374ade023fe4165eacf3827223748984fc6191577c7490bf6",
+        "release": "cf9e3c0c78883fbf68079a4d7107e57500901b1b7148a6bb4cc48c2d79e3c7a4",
+        "boundary": "c9cb18d9e7092918bcd02e61b12bb973bd17ed2988307c2e79558701926228cf",
+        "proof": "c452fdd243c3c8a7a89e182a4a86b2d296d940f1103c810d265804ec077b0071",
+        "build": "1d9ccfde81898706be5d177f3464cdd2c5f92dbc68dfdb04391e43370ea22188",
+        "graph": "298b3327eac04a2a8db6bfc16aff918afddbe220be3916ee01cde13564f22f03",
+        "rotation": "668aefed9a9145ec7ef0e3bd70c4e1b153b6dd8c2251048151fb1e499f343789",
+        "ct_runner": "17e00be27daee88fecacc39087e75a3dfa42ffcb8bd02a68632618a607f4be28",
+        "prior": "02a1b04972cdffcd209fea6d06418ed5a5f9a63f4d1bd5acccc3150d404900b5",
+        "previous": "98ad127eaf5490a487b411ec54611456c0de78321f14c9eba59ef510be0c8b23",
+        "ct": "75d038d5737ae6912d6b8259a2f436a6565ccd99c4905291d998db92d6afffe0",
+        "medium": "58cfd7db8c53d0231af57fe65594dc88131723eb257fe150f1184640a02bc32f"
+      },
+      "command": [
+        "/mnt/homes/zwingel/loup-f3r-facto-e24/src89/tools/loup_f_gate1/bin/loup_f_train",
+        "--train-head",
+        "matpes=/mnt/homes/zwingel/loup-f3r-scale-v1/matpes.xyz",
+        "--train-head",
+        "omat24=/mnt/homes/zwingel/loup-f3r-scale-v1/ordinary.xyz",
+        "--train-head",
+        "omat24=/mnt/homes/zwingel/loup-f3r-scale-v1/add3.xyz",
+        "--train-head",
+        "omat24=/mnt/homes/zwingel/loup-f3r-scale-v1/add5.xyz",
+        "--train-head",
+        "omat24=/mnt/homes/zwingel/loup-f3r-scale-v1/protected.xyz",
+        "--valid-head",
+        "matpes=/mnt/homes/zwingel/loup-f-large/matpes128k/valid512.xyz",
+        "--valid-head",
+        "omat24=/mnt/homes/zwingel/loup-f-large/omat24_128k/validation.xyz",
+        "--epoch-samples",
+        "1048576",
+        "--balance-low",
+        "matpes=65536",
+        "--protect-tail",
+        "omat24=229325",
+        "--batch",
+        "256",
+        "--epochs",
+        "24",
+        "--load-ckpt",
+        "/mnt/homes/zwingel/loup-f3r-curated-e24/runs/G-44/epoch-0.loupf",
+        "--eval-every",
+        "1",
+        "--skip-train-eval",
+        "--lr",
+        ".003",
+        "--lr-final",
+        ".0001",
+        "--ema",
+        "0.98",
+        "--wE",
+        "1",
+        "--wF",
+        "20",
+        "--wS",
+        "100",
+        "--seed",
+        "44",
+        "--soap-refresh",
+        "32",
+        "--timing",
+        "--data-threads",
+        "8",
+        "--soap-audit",
+        "--soap-center",
+        "--force-sites",
+        "12",
+        "--save-ckpt",
+        "final.loupf",
+        "--save-epochs",
+        "epoch-",
+        "--parent-draw",
+        "rotate",
+        "--parent-anchor",
+        "1474560",
+        "--parent-period",
+        "24",
+        "--facto-s",
+        "1"
+      ],
+      "fit_sha256": "485c361623a9ae653d826d9bed09a3054d02e0958324fee1954de2b51d44242c",
+      "wall_s": 10581.327564632054,
+      "log_sha256": "c007a1064783c1bea0a2e8e429663de114500ab4fa94f720199c84b202b85559",
+      "final": "5cf4d2f95c14964fc0893378022c822de0699efc9751ee29ed8ee082b0ebc162",
+      "initial": "7d3f1163f3e80a6a97256f947fd474a60f90d8cc64019977dc13a4fe4014c3c7",
+      "memory": {
+        "host_available_bytes": 264394784768,
+        "gpu_free_mib": 20010,
+        "util_pct": 0,
+        "peak_kib": 104673804
+      },
+      "header": {
+        "config_sha256": "9775fdc2ff66f38c370d7e9db32d5d3560d0fc9c877ad11d15fc9c2cd0ade0e8",
+        "e0_sha256": "579d3957b178fcbcab170040c9a485dcd394706002cbd872d3bef3be434404cf",
+        "species": [
+          2,
+          5,
+          15,
+          35,
+          61,
+          72,
+          25,
+          54,
+          8,
+          3,
+          31,
+          12,
+          16,
+          14,
+          37,
+          27,
+          29,
+          57,
+          26,
+          33,
+          51,
+          79,
+          9,
+          19,
+          28,
+          41,
+          52,
+          17,
+          1,
+          7,
+          39,
+          30,
+          38,
+          74,
+          47,
+          56,
+          83,
+          75,
+          55,
+          77,
+          24,
+          21,
+          50,
+          45,
+          23,
+          32,
+          73,
+          43,
+          60,
+          63,
+          6,
+          48,
+          34,
+          40,
+          44,
+          67,
+          58,
+          46,
+          42,
+          80,
+          13,
+          49,
+          78,
+          62,
+          76,
+          11,
+          70,
+          20,
+          36,
+          53,
+          22,
+          4,
+          69,
+          64,
+          66,
+          59,
+          82,
+          65,
+          71,
+          81,
+          89,
+          68,
+          18
+        ]
+      },
+      "init": {
+        "geometry": [
+          "504a940aa63f85ca24ab366f75dfc6e4cc7c633f00b8aea848cef139ccca220f",
+          "504a940aa63f85ca24ab366f75dfc6e4cc7c633f00b8aea848cef139ccca220f"
+        ],
+        "elements": [
+          "48e714874103b026cf7ef34413938f543204d39133ec6d1dd8f0b200283044da",
+          "48e714874103b026cf7ef34413938f543204d39133ec6d1dd8f0b200283044da"
+        ],
+        "block0": [
+          "e0a06e695e7a23cd3e1f646227b426db4c79c56cec33bd1eec96a92394476549",
+          "e0a06e695e7a23cd3e1f646227b426db4c79c56cec33bd1eec96a92394476549"
+        ],
+        "block1": [
+          "37739846e85718677a28994d4df856101a7782b47052b941288a4fa9a6969dfb",
+          "37739846e85718677a28994d4df856101a7782b47052b941288a4fa9a6969dfb"
+        ],
+        "block2": [
+          "6c72b10e494b7c3de331e1c24d115aad1caabd9c8de833c4bb07d4b8c6a6144c",
+          "6c72b10e494b7c3de331e1c24d115aad1caabd9c8de833c4bb07d4b8c6a6144c"
+        ],
+        "block3": [
+          "b4c3aae02ba876319fe60e1b1bb14268f483f7f6a28de1847dd3e3bacb9ae56f",
+          "b4c3aae02ba876319fe60e1b1bb14268f483f7f6a28de1847dd3e3bacb9ae56f"
+        ],
+        "block4a": [
+          "a390170b0acf5327dc4ccdbd9e2ba1f11f9f1e3aad80fde73ccd9763cebc8b20",
+          "a390170b0acf5327dc4ccdbd9e2ba1f11f9f1e3aad80fde73ccd9763cebc8b20"
+        ],
+        "block4b": [
+          "f09b4f01dddf2d727762505fb4e6987a17ebf5e8c562fc80a4c4a4313dab12c8",
+          "f09b4f01dddf2d727762505fb4e6987a17ebf5e8c562fc80a4c4a4313dab12c8"
+        ],
+        "matpes_w": [
+          "befb4410cbaef788f53a46f6a89d710160cecd13b27149a844ef841f63e19dc5",
+          "befb4410cbaef788f53a46f6a89d710160cecd13b27149a844ef841f63e19dc5"
+        ],
+        "omat24_w": [
+          "befb4410cbaef788f53a46f6a89d710160cecd13b27149a844ef841f63e19dc5",
+          "befb4410cbaef788f53a46f6a89d710160cecd13b27149a844ef841f63e19dc5"
+        ],
+        "matpes_lambda": [
+          "62eb2190324b17cdcd34d30015898812cf80f9795e84c9de2e72299b06e32324",
+          "62eb2190324b17cdcd34d30015898812cf80f9795e84c9de2e72299b06e32324"
+        ],
+        "omat24_lambda": [
+          "62eb2190324b17cdcd34d30015898812cf80f9795e84c9de2e72299b06e32324",
+          "62eb2190324b17cdcd34d30015898812cf80f9795e84c9de2e72299b06e32324"
+        ],
+        "matpes_delta": [
+          "a9696dcbc2bef81a08d6b1a798091d2b1a49654218d3ebdb12f9b255cbb1476f",
+          "a9696dcbc2bef81a08d6b1a798091d2b1a49654218d3ebdb12f9b255cbb1476f"
+        ],
+        "omat24_delta": [
+          "a9696dcbc2bef81a08d6b1a798091d2b1a49654218d3ebdb12f9b255cbb1476f",
+          "a9696dcbc2bef81a08d6b1a798091d2b1a49654218d3ebdb12f9b255cbb1476f"
+        ],
+        "params": [
+          "7c269edfbcbabc8551c6da1c59688df0c4868c6e5833fbfe394b5ceaa95fa2b4",
+          "7c269edfbcbabc8551c6da1c59688df0c4868c6e5833fbfe394b5ceaa95fa2b4"
+        ]
+      },
+      "terminal": {
+        "geometry": [
+          "370e4d749861e8341f58683ec3e138c8fd922e75d059742d02af4514876b4826",
+          "a7789de2820f013ff8371f2ac27f74455e7587c32ef33ea6fe2f5cf89f6f32c7"
+        ],
+        "elements": [
+          "5f2fa29f0459b762e767575a1680e7523e1eadbe138ba81be1252bdf7bea429c",
+          "c3056e0aa102f858fdeb8423edf9c9eda8ce6165aba19c661a2f3c255ee5f7c7"
+        ],
+        "block0": [
+          "e423331c92c192c2407a62b63fa3c29c9fe7b585d401f4e0e6e4d1b2c1fc4763",
+          "ea5ab1f3da9d67c9a40578d0f27ac1d6c1ce031a01cf74541580b41d00ba4b21"
+        ],
+        "block1": [
+          "ed3f9bbddff3c8ce7c1e8fa4bff1d93bae4a0ff86e15895c98f08c3dec36b56d",
+          "afc7c4c27346ecbd73af369cb1cece74c1178912bfee52cb1f8c8bc58789bfd8"
+        ],
+        "block2": [
+          "50a087f562f1822297bccd85b9676ecf98d4261be6b138e5ade42343f4adfaf3",
+          "40268b76455742015c3fa64bc4b4ede649eb17c1111ac18d6ae8da31ee3791d2"
+        ],
+        "block3": [
+          "7903720d7e366557dc757b0b59ff08045a9a1fc71d0bd4888f393912c7207fb2",
+          "ba8e5dea53288f4f08896952ce45457e3c493dcceaafbb2520afd2a43ed5be06"
+        ],
+        "block4a": [
+          "c1b15a60ef1d5c1909a948d817d627b8ebd8af65eaea394af139382b4cd6604c",
+          "2d44ac29d689bff618435eee08a7d5a0674cf006aec18ff02ae2ad804458c71e"
+        ],
+        "block4b": [
+          "fb6bfbf001ac59418ec75e9813bacccd7b0e99f2b97254c43bee0348fa5a1890",
+          "d0bf8f186b54bd98d6b51f9aa3cb22f9d41b097058174b71aaf1ddba8662ba82"
+        ],
+        "matpes_w": [
+          "86ce187fc4dd79b77431e58e545a94d964144f216d0cdeb6c246c924be321ad9",
+          "7c257d9f6adb552b5c4bee7162917c28ef24725c057c20e0dae6b5b2e5eeafc6"
+        ],
+        "omat24_w": [
+          "1b6fb50d6ff4373f0a148c5eddc536411895ab19555e4eca4c3265cbe86abd04",
+          "019f920bfac4cc83a5a23387267489b6ce7f80d2deaaaac158b3c8bfecdf0e57"
+        ],
+        "matpes_lambda": [
+          "42a6d0a3b4c2eae9bd21b496e6d30b80226bd6372257ef102aff5db23cc8f2bd",
+          "ead4ca8714c2b9fe50bdd24590ae7d34c60e2e1530c982d6aacc12f9628cd70e"
+        ],
+        "omat24_lambda": [
+          "ba425fd6a07d7b922d7c9add40f6a615bcb3b35344445c98c42ad96d910da87c",
+          "3bf285b21ba9f0b1cc23f05ec25095512e3f6b4f9a1ad51d498ac6e470e7be16"
+        ],
+        "matpes_delta": [
+          "057177d3905918a787e06247f2eb90571bfc800398baf2f9d5760c7d6c62077e",
+          "2621c122430fcbe61105cd065586d5649e8c0925fab8f5d76eac6da075b31103"
+        ],
+        "omat24_delta": [
+          "719df0e89e57cd56f7ef92720f17e0a2dee5cfa54b235c58446a4fd2126e79c9",
+          "741c62a615aceabc636da2235c07b0e3de454a65faf52777bf72989624d12612"
+        ],
+        "params": [
+          "bf658acf9d5470e0db60e3c10d20dc9e3f8bfaec7569f37740366eb10bfeff20",
+          "152103e73ce17840e55f3a211a60149f8b4714cc759f5f2d2159813484f104ae"
+        ]
+      },
+      "initial_valid": {
+        "matpes": {
+          "E": 3643.77,
+          "F": 5263.93,
+          "S": 436.491
+        },
+        "omat24": {
+          "E": 2168.6,
+          "F": 2827.1,
+          "S": 172.38
+        }
+      },
+      "idle": "10309fcdd746088a7df56da6641c8101e09509149988834e956c56239b9b11df",
+      "guard": "4dcc9955a9ef0e3af587920b94073051e3176df2fb113c302bbe7710088f5c24"
+    }
+  },
+  "table_sha256": "af3abb4f6bc6fb9ae0b4f0ea18c1e3ea45bf1d7f55469bad24860e4f4b79c871",
+  "epochs": 24,
+  "backbone": "F",
+  "calibration": {
+    "sample": "75688fe43f214b7770f5da9a1b891b27b9134a0b4f0316b2f2a65575e7e10cd3",
+    "work": {
+      "epoch": "1",
+      "updates": "40",
+      "structures": "10240",
+      "atoms": "125137",
+      "s1_edges": "5018020",
+      "s2_edges": "0",
+      "tail_edges": "0",
+      "train_s": "4.944148"
+    },
+    "draw": "f91657a9c83a8d2b",
+    "log": "e9a719346eabc48341692ded966b3612dcfb72c8286fbe10edf87b82d18c1d9c",
+    "command": "5fa970547bd34f9f94f0bed73270ddb980e97817e135318ce38b33429aaf3b4a",
+    "trainer": "391e0c4e92fdbaf66fb6774aa3c72593091f2d5b464ec75803ccc0f201c3f138",
+    "final": "ede37a97be5208881b6e649e56a15a663a8eac46a96ce41ed95cddf0f5d52301"
+  },
+  "controls": "621ac19065106c0d55ab8fc4643f0629cbfa0c43e756f21e04b0007df02569f8",
+  "prior": "02a1b04972cdffcd209fea6d06418ed5a5f9a63f4d1bd5acccc3150d404900b5",
+  "previous": "98ad127eaf5490a487b411ec54611456c0de78321f14c9eba59ef510be0c8b23",
+  "medium": "58cfd7db8c53d0231af57fe65594dc88131723eb257fe150f1184640a02bc32f",
+  "ct": "75d038d5737ae6912d6b8259a2f436a6565ccd99c4905291d998db92d6afffe0",
+  "graph": "298b3327eac04a2a8db6bfc16aff918afddbe220be3916ee01cde13564f22f03",
+  "control": "235bcb6cf0127cc0e4f3f750b64352564b11fdae7517a49570d71d0ab444e199",
+  "release": "cf9e3c0c78883fbf68079a4d7107e57500901b1b7148a6bb4cc48c2d79e3c7a4",
+  "boundary": "c9cb18d9e7092918bcd02e61b12bb973bd17ed2988307c2e79558701926228cf",
+  "proof": "c452fdd243c3c8a7a89e182a4a86b2d296d940f1103c810d265804ec077b0071",
+  "draw": "20e56b4ae2c54f064585b53c5ca3565934fc2f81f51826193a34331c0ab04425",
+  "uptake": "71d48f6ea76f18811e5386ef8e8f8dbdd932ea8e89c751911fada337de6dab61",
+  "hist": "95068e2104efd0a775124ce0b144d28c333ab4dfc97889eea295a022f85965df",
+  "curation": "f2cf0d1194cf9d3374ade023fe4165eacf3827223748984fc6191577c7490bf6"
+}
