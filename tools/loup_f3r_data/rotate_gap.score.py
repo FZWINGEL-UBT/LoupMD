@@ -23,18 +23,19 @@ def effects(arms,triplets):
     return out
 
 
-def paired(arms,sse,sites,additions=0):
+def paired(arms,sse,sites,additions=0,*,contrasts=None):
     """Resample the same whole pair/parent across all arms, origins and seeds."""
     n = len(sites)
-    require(sse.shape==(4,3,n,2) and sites.shape==(n,2) and n>0 and (sites>0).all(),'incomplete paired population')
+    require(sse.shape==(len(arms),3,n,2) and sites.shape==(n,2) and n>0 and (sites>0).all(),
+            'incomplete paired population')
     total = sse.sum(axis=1)
     pooled = 1000*np.sqrt(total.sum(axis=1)/(9*sites.sum(axis=0)))
     seeds = 1000*np.sqrt(sse.sum(axis=2)/(3*sites.sum(axis=0)))
     rng = np.random.default_rng(20261217)
     mass = np.full(n,1/n)
     columns = total.transpose(1,0,2).reshape(n,-1)
-    draws = np.empty((10000,4,2))
-    for block in draws.reshape(50,200,4,2):
+    draws = np.empty((10000,len(arms),2))
+    for block in draws.reshape(50,200,len(arms),2):
         w = rng.multinomial(n,mass,200)
         block[:] = 1000*np.sqrt((w@columns).reshape(block.shape)/(9*(w@sites))[:,None,:])
     metrics = ['old','added'] if additions else ['DEV','TRAIN','DEV-TRAIN']
@@ -48,7 +49,9 @@ def paired(arms,sse,sites,additions=0):
                                by_seed=s.tolist())
     for i,name in enumerate(arms):
         add(name,pooled[i],draws[:,i],seeds[i])
-    for key,w in effects(arms,additions==2).items():
+    if contrasts is None:
+        contrasts = effects(arms,additions==2)
+    for key,w in contrasts.items():
         add(key,w@pooled,np.einsum('a,nam->nm',w,draws),np.einsum('a,asm->sm',w,seeds))
     return dict(groups=n,sites=sites.sum(axis=0).tolist(),metrics=metrics,estimates=estimates)
 

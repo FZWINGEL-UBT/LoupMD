@@ -40,19 +40,27 @@ def study(args,dose):
     require(run['build']==build and run['epochs']==prep['epochs']==n and prep['release']==panel.M5 and
             run['proof']==prep['proof']==audit['preflight_sha256']==dose['proof'] and
             prep['draw']==dose['draw'] and prep['control']==old.CONTROL,'different rotation proof or build')
-    table = records(pinned(root/'rotate_draw.csv',dose['draw']))
-    draws = {(r['mode'],int(r['seed']),int(r['epoch'])):r for r in table}
-    summary = records(pinned(root/f'results/rotate_e{n}.csv',run['table_sha256']))
-    require(len(summary)==len(run['fits'])*n and
-            len({(r['arm'],r['seed'],r['epoch']) for r in summary})==len(summary),'incomplete comparison table')
-    for r in summary:
-        ref = draws[r['arm'][1],int(r['seed']),int(r['epoch'])]
-        require(all(r[k]==ref[k] for k in ('draw','uid_fnv','parent_fnv','slot_fnv','low_fnv')) and
-                int(r['updates'])==4096*int(r['epoch']),'different signed native stream')
-    driver = root/'src89/tools/loup_f_gate1/bin/loup_f_forces'
-    pinned(driver,build['builds']['89']['binaries']['loup_f_forces'])
     require(prep['backbone'] in (('both',) if n==24 else ('R','B')),'unexpected backbone')
     arms = [b+m for b in ('RB' if n==24 else prep['backbone']) for m in 'FT']
+    driver,models = terminals(root,arms,prep,run,root/f'results/rotate_e{n}.csv')
+    return driver,arms,models,run
+
+
+def terminals(root,arms,prep,run,csv):
+    n = run['epochs']
+    table = records(pinned(root/'rotate_draw.csv',prep['draw']))
+    draws = {(r['mode'],int(r['seed']),int(r['epoch'])):r for r in table}
+    summary = records(pinned(csv,run['table_sha256']))
+    expected = {(a,s,e) for a in arms for s in old.SEEDS for e in range(1,n+1)}
+    require(len(summary)==len(expected) and
+            {(r['arm'],int(r['seed']),int(r['epoch'])) for r in summary}==expected,'incomplete comparison table')
+    for r in summary:
+        ref = draws[r['arm'][1],int(r['seed']),int(r['epoch'])]
+        require(all(r[k]==ref[k] for k in ('draw','uid_fnv','parent_fnv','slot_fnv','low_fnv','atoms')) and
+                int(r['updates'])==4096*int(r['epoch']) and int(r['structures'])==256*int(r['updates']),
+                'different signed native stream')
+    driver = root/'src89/tools/loup_f_gate1/bin/loup_f_forces'
+    pinned(driver,run['build']['builds']['89']['binaries']['loup_f_forces'])
     models = {}
     for arm in arms:
         for seed in old.SEEDS:
@@ -72,10 +80,11 @@ def study(args,dose):
                     signed['plan']['prepared']==run['prepared'],'different command or plan')
             log = (folder/'train.log').read_text()
             mode = 'base' if arm[1]=='F' else 'rotate'
-            version = 44 if arm[0]=='B' else 42
+            version = {'R':42,'B':44,'M':46}[arm[0]]
+            marker = '[S1] MIRAP-S=1' if version==46 else f'[S1] ACE backbone={int(version==44)}'
             with model.open('rb') as f:
                 require(f.read(12)==f'LOUPFV{version}'.encode()+version.to_bytes(4,'little'),'checkpoint version')
-            require(f'[S1] ACE backbone={int(version==44)}' in log and f'[Parent] mode={mode} anchor=1474560 ' in log,
+            require(marker in log and f'[Parent] mode={mode} anchor=1474560 ' in log,
                     'architecture or sampler not engaged')
             for marker,key in [('Draw','draw'),('ParentDraw','parent_fnv')]:
                 field = 'hash' if marker=='Draw' else 'parent'
@@ -83,10 +92,10 @@ def study(args,dose):
                 require(found==[(str(i),draws[arm[1],seed,i][key]) for i in range(1,n+1)],'native slot mismatch')
             models[name] = model
     require(set(run['fits'])==set(models),'missing comparison cells')
-    return driver,arms,models,run
+    return driver,models
 
 
-def predict(args,driver,models):
+def predict(args,driver,models,*,panels=PANELS):
     dest = Path(f'predictions{args.epochs}')
     dest.mkdir(exist_ok=True)
     pinned(old.GUARD,'4a0dd66cf3efb9ea40f134ca72a54ba8c2739a70735104759d01bd8c50df91e2')
@@ -94,7 +103,7 @@ def predict(args,driver,models):
            'while (( $# )); do "$1" "$2" omat24 "$3" >"$4" 2>"$5"; shift 5; done','terminal']
     outputs = {}
     for name,model in models.items():
-        for label,xyz in PANELS.items():
+        for label,xyz in panels.items():
             file = dest/f'{name}.{label}.csv'
             require(not file.exists() and not file.with_suffix('.stderr').exists(),'existing output')
             cmd.extend((driver,model,xyz,file,file.with_suffix('.stderr')))
@@ -110,16 +119,18 @@ def predict(args,driver,models):
          driver=digest(driver),script=digest(Path(__file__)),files={k:digest(f) for k,f in outputs.items()}))
 
 
-def check_dev(path,dev,model,name,n,ref,original,pred):
+def check_dev(path,dev,model,name,n,ref,original,pred,*,core=2,marker=None):
     rec = dev['points'][name][str(n)]
     folder = path/name/str(n)
     point = load(folder/'inference.json',rec['receipt'])
     require(point['model']==rec['model']==model and point['epoch']==n,'different DEV model')
     log = pinned(folder/'efs.log',point['files']['efs.log']).read_text()
-    require(f"[S1] ACE backbone={int(name[0]=='B')}" in log,'DEV ACE mismatch')
+    if marker is None:
+        marker = f"[S1] ACE backbone={int(name[0]=='B')}"
+    require(marker in log,'DEV architecture mismatch')
     source = pinned(folder/'omat24.csv',point['files']['omat24.csv'])
     with source.open() as f:
-        require(next(f).strip()=='# zbl=2' and next(f).strip()==old.report.be.cf.COLUMNS,'DEV header')
+        require(next(f).strip()==f'# zbl={core}' and next(f).strip()==old.report.be.cf.COLUMNS,'DEV header')
         def general():
             for line in f:
                 if int(line.partition(',')[0])>=2048:
