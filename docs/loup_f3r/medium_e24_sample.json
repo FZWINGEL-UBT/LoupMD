@@ -1,0 +1,16 @@
+{
+  "order": "385cb21e9276dc809327fb66a02f77913303aebd138ec1dd77d73e3aa45e2e28",
+  "prefix": "3d214c972cdfd8dabd7f8149160772c54c156774ba1f40575d7f0364b362eea0",
+  "atoms": 125137,
+  "frames": 10240,
+  "files": {
+    "matpes.xyz": {
+      "rows": 3670,
+      "sha256": "55e435c099087928df0a97a9fb3279b160c0886cd42ada9a26ba5116a2df2748"
+    },
+    "omat24.xyz": {
+      "rows": 6570,
+      "sha256": "8726bfc93215c063869ed56193e12fe79d623d281fb23b4676b005dd8d95ca20"
+    }
+  }
+}
