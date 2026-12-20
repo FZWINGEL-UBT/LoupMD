@@ -1485,3 +1485,20 @@ There is no selection of training length, optimizer or architecture here.
   first centered SOAP step. Reusing these DEV panels tests transfer to a
   known regime, not independent final-test performance. No clock matching,
   interpolation, tuning, automatic H72 or promotion.
+
+Replay the [P evaluator](../../tools/loup_f3r_data/p_development.py) with
+the sealed training reader (`p_transfer.py` SHA-256 `5e98be54d694…`) and
+the original sibling archives. Keep `p-e24` beside `nested-v1`, `mt-e24`,
+`ct-e24` and `rotate-e24` without overwriting those controls. Supply
+`TRAINING` from the independent signature of `results/p_e24.json`.
+Only the guarded `predict` stage uses a GPU, after a direct release
+and clean idle preflight.
+
+```sh
+D=tools/loup_f3r_data/p_development.py
+set -- "$C/loup-f3r-p-e24" "$C/loup-f3r-mature/development/p-e24" --training "$TRAINING"
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" audit "$@"
+python3 "$GUARD" "$PY" -B "$D" predict "$@"
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" score "$@"
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" verify "$@"
+```
