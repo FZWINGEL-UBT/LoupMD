@@ -1,6 +1,6 @@
 # FACTO-S reconstruction: matched fit and transfer on mixed T24
 
-## Held original comparison and prospective supplement
+## Both attempts held — no paired gap estimate
 
 The [original paired run](facto_gap_held.json) on leto (sm89) **failed**
 the RMS parity gate against trillian (sm86) DEV, so it is not scored.
@@ -19,8 +19,26 @@ The separate **same-device supplement** uses the exact trillian sm86 DEV
 driver and original paired input, terminal checkpoints and order. The
 original failure stands. Require component RMS <1e−6 eV/Å and maximum
 absolute discrepancy <1e−4 eV/Å for every seed, without changing DEV.
-Compare against the first joined export on the identical panel to
-distinguish device effects from changes in grouping.
+The [supplement](facto_gap_parity.json) also **failed** RMS parity on all
+three seeds. The table compares 83,163 components per seed per side. The
+first two columns change grouping on trillian; the last two hold the joined
+panel fixed and change device and corresponding native binary. RMS and max
+are in **10⁻⁶ eV/Å**.
+
+| Seed | Trillian DEV RMS | Max abs | Joined DEV across SM, RMS | Joined TRAIN across SM, RMS |
+|---|---:|---:|---:|---:|
+| 42 | 1.093 | 21.46 | 2.417 | 2.373 |
+| 43 | 1.419 | 30.52 | 3.436 | 3.267 |
+| 44 | 1.182 | 24.80 | 2.341 | 2.268 |
+
+Site indices, atomic numbers and reference components matched exactly.
+The same-device matched DEV RMSE shifts were −0.0000131, −0.0000147 and
++0.0000079 meV/Å, respectively. Their small size does not waive the
+component-level criterion. The observed discrepancy is not solely a
+device difference: it persists on the same GPU when export grouping
+changes. Conversely, fixing the paired input does not make the two devices
+agree. The two comparisons are not additive. Neither attempt changes the
+[independent DEV results](facto_development_e24.json).
 
 **Runtime.** Use the [same QA library environment](FACTO_RUN.md#runtime-admission-amendment-before-scoring)
 for all three terminal calls. The FT prediction runner verifies the pinned

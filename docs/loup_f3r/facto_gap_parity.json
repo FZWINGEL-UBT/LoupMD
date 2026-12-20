@@ -1,0 +1,93 @@
+{
+  "guard": "207bd18597b9fbaca5b713be9ccb421300d3411eee766f657d7f5d6732c9aa83",
+  "held": "7243014908c51b808e7fb6a1a76260763b6fb024fbdc32f74c245b06fb034432",
+  "points": {
+    "FT-42": {
+      "joined_DEV_across_SM": {
+        "changed": 80809,
+        "components": 83163,
+        "max_abs_eVA": 3.981590270996094e-05,
+        "mean_eVA": 7.506324005439462e-11,
+        "rms_eVA": 2.4173153541223917e-06
+      },
+      "joined_DEV_vs_reference": {
+        "changed": 44161,
+        "components": 83163,
+        "max_abs_eVA": 2.1457672119140625e-05,
+        "mean_eVA": 7.324103538153042e-11,
+        "rms_eVA": 1.0934350796599004e-06
+      },
+      "joined_TRAIN_across_SM": {
+        "changed": 80917,
+        "components": 83163,
+        "max_abs_eVA": 3.6716461181640625e-05,
+        "mean_eVA": -1.5883946625504776e-10,
+        "rms_eVA": 2.37290168764055e-06
+      }
+    },
+    "FT-43": {
+      "joined_DEV_across_SM": {
+        "changed": 81475,
+        "components": 83163,
+        "max_abs_eVA": 3.719329833984375e-05,
+        "mean_eVA": -1.6131332071567627e-10,
+        "rms_eVA": 3.436145563586242e-06
+      },
+      "joined_DEV_vs_reference": {
+        "changed": 44593,
+        "components": 83163,
+        "max_abs_eVA": 3.0517578125e-05,
+        "mean_eVA": 1.6790298237474672e-10,
+        "rms_eVA": 1.4192486413647134e-06
+      },
+      "joined_TRAIN_across_SM": {
+        "changed": 81385,
+        "components": 83163,
+        "max_abs_eVA": 4.1961669921875e-05,
+        "mean_eVA": 1.4901337355610173e-10,
+        "rms_eVA": 3.2665148904552438e-06
+      }
+    },
+    "FT-44": {
+      "joined_DEV_across_SM": {
+        "changed": 80950,
+        "components": 83163,
+        "max_abs_eVA": 2.9772520065307617e-05,
+        "mean_eVA": -6.708338780691091e-10,
+        "rms_eVA": 2.3409474116291486e-06
+      },
+      "joined_DEV_vs_reference": {
+        "changed": 44421,
+        "components": 83163,
+        "max_abs_eVA": 2.47955322265625e-05,
+        "mean_eVA": 5.1082361633057704e-11,
+        "rms_eVA": 1.1815067802793443e-06
+      },
+      "joined_TRAIN_across_SM": {
+        "changed": 81060,
+        "components": 83163,
+        "max_abs_eVA": 4.1961669921875e-05,
+        "mean_eVA": 2.1962829397671585e-10,
+        "rms_eVA": 2.268033866982718e-06
+      }
+    }
+  },
+  "predictions": "0b4008c53f6041812eb935c039f8ef31c3234065fd74167bd82cf741c53cb9d3",
+  "runtime": {
+    "binaries": {
+      "loup_f_forces": "159a8f767d553dcde264404b2f9fe7c5171342d1a4fc12cfd446217c1e1a6b05",
+      "loup_f_md": "183543eb967a3d0448584c4685d67263ed80570da8c982a5461756f082155310",
+      "loup_f_train": "391e0c4e92fdbaf66fb6774aa3c72593091f2d5b464ec75803ccc0f201c3f138"
+    },
+    "host": "trillian",
+    "libraries": {
+      "libcublas.so.13": "4b884c8d6fd3a30af775172299e5962ead434a71df9e7c608bf02c6fffca1573",
+      "libcublasLt.so.13": "27920274e3f9d3f16df5a35ff611b1ef2eefa6019a2fecc67f3456f4dc9e866d",
+      "libgcc_s.so.1": "5444fbe71e8cfe3bd05cdf2b44bd8c2e553e6e7e276977089b5e4e1a1ceed531",
+      "libstdc++.so.6": "10f0d3c46c070acd4abea2ccf2500ff0ec77e9b90154b82ea2720dba05510cb9"
+    },
+    "library_path": "/mnt/homes/zwingel/benchmark-loup-20261112/prefix/toolchain/lib",
+    "sm": "86",
+    "source": "/mnt/homes/zwingel/loup-f3r-kernel/facto48/src86"
+  }
+}
