@@ -1,0 +1,38 @@
+# MT: MIRAP-S on the signed E24 rotation
+
+The treatment is a **fresh architecture**, not a fine-tune or a replication of the paper's training run. Use [MIRAP, Table S2 and supplement S1](https://arxiv.org/html/2612.16718v1#as1_S1.T2): 6 Å radial and 5 Å angular supports, widths 16/8/6/4, probe ranks 2/2/1, 119 descriptor features, a 32-dimensional element embedding, two 128-wide hidden layers and eight composition-conditioned experts. Retain the elemental linear term and typewise ZBL. The local fit has 83 species and two source-specific outputs. `--load-ckpt` points to the paired G epoch zero **only** for vocabulary/order, head names and weights, and E0. None of the G neural parameters or standardizers are a MIRAP initialization.
+
+For Eq. S12, compute unweighted descriptor means and ranges once at initialization, per seed, over the 63,427,548 atoms of the 4,681,912 distinct eligible T frames. Exclude the 318,088 masked siblings, all repeated draws and all monitors. Freeze the result. The eligible ordinal fingerprint is separate from the per-epoch draw fingerprints. Zero initial linear and nonlinear readouts make a G or CT initial-prediction equality test inappropriate.
+
+## Fixed comparison
+
+| Seed | Host | Accelerator | New | Archived controls only |
+|---|---|---|---|---|
+| 42 | trillian | RTX A4000 | MT | RT, BT, CT |
+| 43 | leto | RTX 4000 Ada | MT | RT, BT, CT |
+| 44 | leeloo | RTX 4000 Ada | MT | RT, BT, CT |
+
+Use the signed RT command with the new executable and `--mirap-s 1`, not any ACE, site-joint or post-pooling switch. M5 bytes, head order, initialization seed, native parent rotation with period 24, and training recipe stay fixed. Per epoch: 315,276 MatPES + 65,536 low replays, 229,325 protected OMat24 and 438,439 ordinary parent slots. Train for 24 epochs × 4,096 updates of 256 frames = 25,165,824 presentations per seed. Centered blocked SOAP, refresh 32, LR .003 → .0001, E/F/S 1/20/100, all-site loss with the fixed 12-site denominator and EMA 0.98 are inherited, not the paper's optimizer. No fresh control, restart, best-epoch choice or adaptive schedule.
+
+Require exact native epoch, draw, parent, frame, update and atom agreement with the signed T stream. UID, low and slot hashes are from its signed ordinal replay, **not** additional independent native observations. Do not equate edges across models: `s1_edges` counts packed 6 Å directed edges, `s2_edges` is zero, `angular_edges` is the independently derived 5 Å subset, not a second list. Verify native work against the TRAIN-only geometry census. Save live and EMA states for epochs 0–24, require byte equality between final and epoch 24, and record both internal VALID heads (512 each) at every epoch. VALID is a monitor, not a selection set.
+
+The primary horizon is terminal EMA at **equal updates**. Secondary: within each seed use the shortest of RT, BT, CT and MT terminal native training seconds. Keep each arm's last complete epoch at or below that budget; no interpolation, nearest-epoch rounding, speed extrapolation or best checkpoint. Report attained epochs because the cosine horizons are truncated unequally. Native update time excludes the one-time descriptor pass; report its cost separately and include it, graph preparation, validation and snapshot writes in executable wall time. Historical controls were not interleaved with MT; these clocks are not inference benchmarks. DEV and physical qualification are separate, with no locked labels or promotion inferred from this ledger.
+
+The independent TRAIN census `298b3327eac04a2a8db6bfc16aff918afddbe220be3916ee01cde13564f22f03` gives an ascending eligible-ordinal FNV of `ca4339cd6a5abccb`. Use 145 GiB minimum available host memory and the existing 14,336 MiB idle GPU floor. The S12 pass has larger 256-frame maxima (6,497 atoms and 838,138 packed edges) than the optimizer draws (3,750 and 178,412); the census excludes runtime and VALID overhead. `radial_fp32` and `angular_fp32` are separate CPU non-contracted FP32 cutoff diagnostics, not GPU counters; near-boundary rounding can change them slightly.
+
+## Reproducible admission
+
+Under `/mnt/homes/zwingel/loup-f3r-mt-e24`, use the signed CT `tools/loup_f3r_screen` dependencies plus `mt.py`, the original rotation draw table and immutable data links, and a fresh `runs/` directory. `src86`, `src89` and `source.tar` link to the approved `loup-f3r-kernel/mirap46` package; `census.json` is the independently signed `loup-f3r-mt-census` result. Leave all control roots untouched. `history` is CPU-only; `prepare` binds the approved native Git pin, digest of `sha256sums`, geometry digest, native QA starts and exact commands. A preflight digest is **not** permission to run.
+
+```sh
+py=../loup-f2-refs/.venv/bin/python
+runner=tools/loup_f3r_screen/mt.py
+"$py" -B "$runner" history "$PWD"
+"$py" -B "$runner" prepare "$PWD" "$pin" "$sums" "$graph"
+# Only after explicit authorization and idle/memory admission, once per host:
+python3 -B ../loupmd-s140-20261119/gpu_guard.py "$py" -B "$runner" fit "$PWD" "$prepared"
+# CPU-only, after all guarded processes return success:
+"$py" -B "$runner" report "$PWD" "$prepared"
+```
+
+Keep temporary files and caches in the study root. `runs/MT-{42,43,44}` retain the command, logs, peak RSS and snapshots. Only an independently checked terminal set can be handed to downstream evaluators; they consume `results/mt_e24.json` and `results/mt_e24.csv`.
