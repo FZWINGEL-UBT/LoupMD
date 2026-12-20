@@ -60,6 +60,41 @@ and strain derivatives: forces, stress, and differences at fixed composition
 cannot change. Absolute energies across stoichiometries can change; a balanced
 reaction cancels the shift if the same references are applied throughout.
 
+## Result: a small MAE gain for C only
+The robust reference shift lowered C's internal monitor MAE by **1.11
+meV/atom** in aggregate, with all three seeds improving. It did not resolve
+a monitor RMSE change. For P, LS **increased** monitor MAE in every seed;
+IRLS showed no clear improvement on either metric. These results do not
+support adding a general reference correction to P. The much larger raw
+C–P energy gap persists after both shifts.
+
+All values are meV/atom. Changes are shifted minus unshifted, with paired
+95% intervals on the monitor. The raw rows here use unrounded sidecars.
+
+| Recipe | Shift | FIT MAE / RMSE | Monitor MAE / RMSE | Monitor Δ MAE | Monitor Δ RMSE |
+|---|---|---:|---:|---:|---:|
+| C | None | 67.719 / 116.148 | 71.844 / 107.364 | — | — |
+| C | LS | 67.779 / 116.120 | 71.833 / 107.349 | −0.010 [−0.077, 0.054] | −0.015 [−0.102, 0.070] |
+| C | IRLS | 66.646 / 117.581 | 70.733 / 107.232 | −1.110 [−1.700, −0.503] | −0.132 [−1.361, 1.026] |
+| P | None | 12.834 / 46.335 | 35.990 / 62.505 | — | — |
+| P | LS | 14.349 / 45.627 | 36.476 / 62.496 | +0.486 [0.219, 0.757] | −0.008 [−0.647, 0.700] |
+| P | IRLS | 12.809 / 46.322 | 36.001 / 62.497 | +0.011 [−0.006, 0.026] | −0.008 [−0.023, 0.008] |
+
+[Aggregate receipt and per-seed errors](ceiling_e0.json), SHA-256
+`4560184faa95893d2daba8893f44c1feba06fe9ce0fa7acca460174afdd82982`.
+The FIT design had rank 77/77 and condition number 5.76. All 12 baseline
+RMSEs reconciled to native logs within 0.00434 meV/atom. Recounting elements
+from the signed XYZ files reproduced both additive-shift digests and every
+monitor metric by seed. An independent normal-equation solve at each of
+the 180 frozen IRLS steps agreed to within 1.3e−13 eV for identical weights.
+Letting the alternate solver recompute its own weights over all 30 steps
+changed individual monitor metrics by up to 0.00086 meV/atom; the estimates
+are finite-step approximations, not exact L1 minima.
+
+Predeclaration `5dfcd7144b`, analyzer `5c0518d8dc`, native exporter
+`1c10e9fae6`, signed 72-fit release SHA-256
+`28bf079bf885ae65c3406c08559cec3a13e81136e31ba04b6d9648cac718b760`.
+
 ## What might transfer beyond reference energies?
 
 A different, conservative candidate is to retain V44's local low-degree
