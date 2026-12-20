@@ -61,3 +61,20 @@ python3 -B ../loupmd-s140-20261119/gpu_guard.py "$py" -B "$amend" fit "$PWD" "$r
 # CPU only after all three signed fits:
 "$py" -B "$amend" report "$PWD" "$relocation"
 ```
+
+## Signed terminal fits
+
+All three runs completed 98,304 updates with unchanged paired TRAIN ordinals and atom counts. The 72 seed-epochs matched the independently counted 6 Å list and T draw/parent hashes. S12 matched `ca4339cd6a5abccb` in every run. The two initial weight arrays matched the respective QA digest; all 30 separately checked groups moved in both live and EMA. All final files were byte-identical to their epoch-24 snapshots.
+
+| Seed | Host | Native train s | S12 s | Executable wall s | Attained RT / BT / CT / MT epochs at minimum train s |
+|---|---|---:|---:|---:|---|
+| 42 | trillian | 422.806190 | 15.715186 | 487.597769 | 18 / 16 / 15 / 24 |
+| 43 | leto | 345.612908 | 15.892378 | 410.794886 | 18 / 16 / 16 / 24 |
+| 44 | leto | 346.620792 | 16.232274 | 412.166470 | 19 / 17 / 16 / 24 (cross-device, descriptive only) |
+
+MT set the shortest terminal native train clock for each seed. At the two paired budgets the archived controls were still mid-schedule; compare the fixed 24-epoch endpoints first. Wall times include S12, not time awaiting an idle device or the interrupted pre-training attempt. No production speed or generalization conclusion follows from these training clocks or internal monitors.
+
+Leto remained occupied at 15:55:30 CET. On 20 December 2026 at 16:00:30, :40 and :50 CET, each sample observed 0% utilization, no compute applications and 20,010 MiB free. The active guard and post-digest check passed, and MT-44 exited successfully at 16:07:54 CET. The archived and completed MT-44 commands are byte-identical. Private `leto44.idle` SHA-256: `190ba3661ed35dd6d0e4d3ed7b23d2c42d2b8e4fa848624f50d14bfcf8e5de33`.
+
+- [Signed command, initialization and terminal ledger](mt_e24.json): `98ad127eaf5490a487b411ec54611456c0de78321f14c9eba59ef510be0c8b23`.
+- [Per-epoch work, loss, head monitors and checkpoint digests](mt_e24.csv): `5edbe02defcbba8edd4e243dcf5e2c097a9c92273ff7f48c7997704bf7bba63a`.
