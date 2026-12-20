@@ -31,6 +31,40 @@ fresh-fit standardization separately from training. Standardization
 still uses the complete TRAIN set in file order. No additional GPU
 processes are started.
 
+## Cavity (experimental LOUPFV49)
+
+Run from the repository root on a reserved CUDA host. Replace `sm_89` with
+the GPU architecture and `dft` with your source name. Supply labelled
+ExtXYZ in eV and Å, including stress in eV/Å³, or set `--wS 0` if absent.
+A fresh fit needs **no other model**. Repeat `--train-head NAME=FILE` for
+a second method, using a distinct name.
+
+```bash
+make -C tools/loup_f_gate1 ARCH=sm_89 bin/loup_f_train bin/loup_f_forces
+trainer=tools/loup_f_gate1/bin/loup_f_train
+$trainer --f4 G --train-head dft=train.xyz --epochs 1 --batch 16 --save-ckpt first.loupf
+$trainer --load-ckpt first.loupf --train-head dft=train.xyz --epochs 1 --save-ckpt next.loupf
+$trainer --load-ckpt next.loupf --valid-head dft=valid.xyz
+```
+
+`G` is the full model: two angular contrast banks with dispersion,
+short-range chemical reconstruction and transverse vector/tensor transfer.
+Controls: `A` local only; `B` contrast with scalar reconstruction;
+`C/D` monotone/degree-balanced ridge instead of contrast; `E/F` add
+transverse transfer to `B/C`; `H` is the v2 control with 16 regression
+channels, pooled response Gram, eight communicated innovations and
+degree 1–4 projected overlap instead of transverse transfer.
+
+V49 uses centered blocked SOAP and cautious Adam, fresh TRAIN-only
+element references by method, fixed scale and no fitted site statistics.
+For a matched study only, adding `--load-ckpt anchor.loupf --seed SEED`
+**with** `--f4` requires the original unfrozen V42 epoch-zero fit at that
+seed. It preserves vocabulary, method weights and E0, not trunk weights.
+Legacy degree limits are metadata only; V49 uses degrees through four
+for every species. For a V49 **continuation or evaluation**, omit `--f4`.
+Continuation restores live and EMA weights, not optimizer moments or
+the data schedule. Evaluation uses EMA. See [MD usage](../loup_f_md/README.md#cavity-loupfv49).
+
 ## Modes (`loup_f_train[_f64]`; `--help` prints the same summary)
 
 | Mode | Invocation | Behaviour |

@@ -61,9 +61,9 @@ inline int read_checkpoint(const std::string& path, const std::string& head, Che
     const auto& c = ck.cfg;
     const bool local = c.p_dim == 0 && c.sw_mode == SW_NONE;
     const bool pair = c.p_dim == 14 && (c.sw_mode == SW_ARITH || c.sw_mode == SW_PROD);
-     require((c.facto_s || c.mirap() || c.s1_kind == 1 || c.valid_wide()) && (c.s1_regime == 0 || c.s1_regime == 1) && (local || pair) &&
+     require((c.f4 || c.facto_s || c.mirap() || c.s1_kind == 1 || c.valid_wide()) && (c.s1_regime == 0 || c.s1_regime == 1) && (local || pair) &&
             !c.coll_on && !c.tail_k, "requires S1-B Reg0/1 or S1-D/E/F Reg1, local or switched P14 without collective or tail");
-     require(c.H1 > 0 && (c.facto_s || c.mirap() || c.H1 <= 64) && c.H_exp >= 0 && (c.H_exp <= 64 || warp_site_shape(c)) &&
+     require(c.H1 > 0 && (c.f4 || c.facto_s || c.mirap() || c.H1 <= 64) && c.H_exp >= 0 && (c.H_exp <= 64 || warp_site_shape(c)) &&
             c.k2 >= 1 && c.k2 <= c.max_k2() &&
             (c.basis_r2 == 0 || c.basis_r2 == 1) &&
             c.rc1 > 0 && c.rc2 > 0 && c.scale > 0 && c.warp1 >= 0 && c.warp2 >= 0 &&
@@ -74,7 +74,7 @@ inline int read_checkpoint(const std::string& path, const std::string& head, Che
             std::memcmp(&c.CG, &layout.CG, offsetof(LoupFConfig,mu1)-offsetof(LoupFConfig,CG)) == 0,
             "checkpoint parameter layout mismatch");
     // MIRAP statistics belong to the vocabulary and are validated on load.
-    for (int k = 0; !c.mirap() && !c.facto_s && k < c.D_in1; ++k)
+    for (int k = 0; !c.mirap() && !c.facto_s && !c.f4 && k < c.D_in1; ++k)
         require(std::isfinite(c.mu1[k]) && std::isfinite(c.istd1[k]) && c.istd1[k] > 0, "bad standardization");
     const Vocab& v = ck.vocab;
     require(v.S == c.S && v.n_heads == c.n_heads && int(v.e0.size()) == v.S*v.n_heads,
@@ -309,6 +309,7 @@ struct Potential {
     Device<float> ace_products;
     Device<float> mirap_stats, mirap_merged;
     loup_f::facto::Engine<float> facto;
+    loup_f::f4::Engine<float> cavity;
     Device<float4> f1, f2, vec;
     Device<ZblPair> core;
     Device<double> energy, forces, W, min_r2, facto_local;
@@ -355,7 +356,7 @@ struct Potential {
         std::vector<int> order(N);
         std::iota(order.begin(),order.end(),0);
         index.upload(order);
-        if (c.facto_s) {
+        if (c.facto_s || c.f4) {
             S=c.S;
             active.upload(fr.sp);
             heads.upload({fr.head_id});
@@ -363,8 +364,13 @@ struct Potential {
             core.upload(ZblTable(4,ck.vocab).pairs);
             facto_local.reserve(size_t(7)*N);
             energy.reserve(1); forces.reserve(3*N); W.reserve(6); min_r2.reserve(N);
-            facto.init(ck.vocab);
-            facto.freeze(params.p);
+            if (c.f4) {
+                cavity.init(ck.vocab,c.f4);
+                cavity.freeze(params.p);
+            } else {
+                facto.init(ck.vocab);
+                facto.freeze(params.p);
+            }
             return;
         }
         if (c.mirap()) {
@@ -569,10 +575,12 @@ struct Potential {
         };
         Geometry g1=geometry(c.rc1,c.warp1,coeff1.p),g2=geometry(c.rc2,c.warp2,coeff2.p);
         g1.shell_phase=c.shell_phase;
-        if (c.facto_s) {
+        if (c.facto_s || c.f4) {
             double* local=facto_local.p;
-            geometry_core<<<groups,128,0,st>>>(N,cell,row,col,shifts,pos,g1,core.p,c.zbl_on,local,forces.p,local+N,min_r2.p,facto.disp.v);
-            facto.run<false,double,true>(active.p,nullptr,heads.p,params.p,nullptr,nullptr,local,forces.p,local+N,true,st);
+            geometry_core<<<groups,128,0,st>>>(N,cell,row,col,shifts,pos,g1,core.p,c.zbl_on,local,forces.p,local+N,min_r2.p,
+                                               c.f4?cavity.disp:facto.disp.v);
+            if (c.f4) cavity.md(active.p,heads.p,params.p,local,forces.p,local+N,st);
+            else facto.run<false,double,true>(active.p,nullptr,heads.p,params.p,nullptr,nullptr,local,forces.p,local+N,true,st);
             finish_facto<<<1,7*32,0,st>>>(N,local,e0,energy.p,W.p);
             CUDA_CHECK_THROW(cudaGetLastError());
             return;

@@ -65,6 +65,30 @@ This does not predict where a trajectory integrated in FP64 would go.
 No energy correction, qualification credit or timing from this tool.
 Exit 2 still means the regular 10 ps peak check failed.
 
+## Cavity (LOUPFV49)
+
+Use a [trained checkpoint](../loup_f_gate1/README.md#cavity-experimental-loupfv49),
+its exact source name and one fully periodic ExtXYZ frame. From the
+repository root on a reserved CUDA host:
+
+```bash
+make -C tools/loup_f_md ARCH=sm_89
+md=build/loup_f_md/sm_89/loup_f_md
+$md --ckpt next.loupf --head dft --xyz cell.xyz --mode check
+$md --ckpt next.loupf --head dft --xyz cell.xyz --mode nve --dt-fs 1 --steps 100
+```
+
+The checkpoint selects the variant. The run prints `F4=Cavity-v3 variant=G`
+for the full model. The ordered quintic splines and isolated references
+are compiled at EMA load. A single directed 6 Å list covers the local
+environment and screened core (`ZBL=4`); the 4.2 Å bridge uses that same
+list. Forces and all six strain derivatives come from the scalar energy.
+Use `--no-graph` for eager execution, `--mode eval` for a single point
+and `--mode check --contact 0.8` for a close-contact check. The short
+example above is not a conservation or throughput qualification.
+
+## Other standalone checkpoints
+
 `LOUPFV48` prints `[S1] FACTO-S=1 reconstruction` and `ZBL=4`.
 Use the usual `--head` and `--mode check` or trajectory flags. This is the
 [five-block FACTO-S reconstruction](../loup_f_gate1/README.md#standalone-facto-s-reconstruction-experimental-loupfv48)

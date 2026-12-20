@@ -12,13 +12,14 @@ template<class T> struct Oracle {
     explicit Oracle(const Checkpoint& ck) : core(ck.cfg.zbl_on,ck.vocab) {
         model.cfg=ck.cfg; model.vocab=ck.vocab;
         if (ck.cfg.facto_s) model.facto.init(ck.vocab);
+        if (ck.cfg.f4) model.cavity.init(ck.vocab,ck.cfg.f4);
         if (ck.cfg.shell_phase>=2) upload_shell_radii();
         ema.upload(std::vector<T>(ck.dE.begin(),ck.dE.end()));
     }
     ~Oracle() { batch.free_all(); }
     Result eval(Frame& f) {
         const auto& c=model.cfg;
-        if (c.facto_s) prepare_frame(f,c.rc1,c.rc2,0.,false,core);
+        if (c.facto_s || c.f4) prepare_frame(f,c.rc1,c.rc2,0.,false,core);
         else {
             build_frame_csr(f,c.rc1,f.csr1); build_frame_csr(f,c.rc2,f.csr2);
             precompute_frame_zbl(f,core);

@@ -30,6 +30,7 @@
 #include "common/extxyz_dataset.hpp"
 #include "common/loup_f_dual.cuh"
 #include "common/loup_f_soap.cuh"
+#include "f4_base.cuh"
 #include "../loup_f_gate0/gate0a/b2p14_math.cuh"
 #include <cmath>
 #include <cstdint>
@@ -208,6 +209,12 @@ struct LoupFConfig {
     alignas(double) int mirap_s = 0; // V46: standalone MIRAP-S; no packet or Loup features
     alignas(double) int mirap_m = 0; // V47: separate degree-four tier, same conventions
     alignas(double) int facto_s = 0; // V48: Liu et al. FACTO-S reconstruction
+    alignas(double) int f4 = 0; // V49: standalone Cavity A..H
+    uint32_t f4tag = 0; // distinguish configurations with identical matrix shapes
+    loup_f::f4::Plan f4_plan() const { return {S,n_heads,f4}; }
+    static LoupFConfig f4_config(const Vocab&,int);
+    void finalize_f4();
+    bool valid_f4() const;
     static LoupFConfig facto_config(const Vocab&);
     void finalize_facto();
     bool valid_facto() const;
@@ -502,6 +509,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (f4) return "LOUPFV49";
         if (facto_s) return "LOUPFV48";
         if (mirap_m) return "LOUPFV47";
         if (mirap_s) return "LOUPFV46";
@@ -542,7 +550,8 @@ struct LoupFConfig {
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version >= 48 ? sizeof(LoupFConfig) : version >= 47 ? offsetof(LoupFConfig,facto_s) :
+        return version >= 49 ? sizeof(LoupFConfig) : version >= 48 ? offsetof(LoupFConfig,f4) :
+               version >= 47 ? offsetof(LoupFConfig,facto_s) :
                version >= 46 ? offsetof(LoupFConfig,mirap_m) :
                version >= 45 ? offsetof(LoupFConfig,mirap_s) :
                version >= 44 ? offsetof(LoupFConfig,ace_high) :
@@ -573,6 +582,7 @@ struct LoupFConfig {
     }
 
     void finalize_layout() {
+        if (f4) return finalize_f4();
         if (facto_s) return finalize_facto();
         if (mirap()) return finalize_mirap();
         if (s1_kind == 0) {
@@ -1890,7 +1900,37 @@ __device__ __forceinline__ T subwarp_sum(T value, unsigned mask, int width) {
 #include "facto.cuh"
 
 namespace loup_f_g1 {
-static_assert(sizeof(LoupFConfig)==2640 && offsetof(LoupFConfig,facto_s)==2632);
+static_assert(sizeof(LoupFConfig)==2648 && offsetof(LoupFConfig,f4)==2640 && offsetof(LoupFConfig,facto_s)==2632);
+inline LoupFConfig LoupFConfig::f4_config(const Vocab& v,int variant) {
+    LoupFConfig c{};
+    c.S=v.S; c.n_heads=v.n_heads;
+    // Keep the signed anchor metadata intact. Cavity uses all four degrees
+    // for every species, irrespective of legacy per-element truncations.
+    for (int i=0;i<v.S;++i) { c.sp_z[i]=v.sp_z[i]; c.sp_lmax[i]=v.sp_lmax[i]; }
+    c.f4=variant; c.f4tag=0x46340000u+variant; c.s1_kind=8;
+    c.p_dim=0; c.sw_mode=SW_NONE; c.zbl_on=4; c.basis_r2=0;
+    c.rc1=c.rc2=6; c.rc_tail=0; c.H1=128; c.H_exp=0; c.k2=2;
+    c.finalize_layout();
+    return c;
+}
+inline void LoupFConfig::finalize_f4() {
+    CG=1; R0=R1=R2=8; R3=R4=1; RTOT=26;
+    OFF1=110; OFF2=134; OFF3=60; OFF4=174; M1=183;
+    K1=K2=K3=K4=0; D_in1=128;
+    n0=has_q=n_tm=0; n_pairs=S*(S+1)/2;
+    off={}; off.total=loup_f::f4::Layout::make(f4_plan()).total;
+}
+inline bool LoupFConfig::valid_f4() const {
+    return f4>=1 && f4<=8 && f4tag==0x46340000u+f4 && !facto_s && !mirap() &&
+        s1_kind==8 && !s1_regime && !p_dim && !sw_mode && !coll_on && !tail_k && !basis_r2 &&
+        zbl_on==4 && rc1==6 && rc2==6 && !rc_tail && !warp1 && !warp2 && scale==1 &&
+        H1==128 && !H_exp && k2==2 && !freeze_s1 && !private_width && !overlap_bank &&
+        !extra_gaunt && !pair_context && !message_pass && !refine && !ordered && !chemical_mix &&
+        cutoff_order==2 && !invariant_compression && !tensor_norm && !relay && !tensor_rank &&
+        !shell_phase && !site_rank && !rotate_channels && !spline_knots && !packet_gates &&
+        spline_degree==3 && !matrix_depth && !bond_joint && !scalar_joint && !site_joint &&
+        !angular_transport && !ace_backbone && !ace_high;
+}
 inline LoupFConfig LoupFConfig::facto_config(const Vocab& v) {
     LoupFConfig c{};
     c.S=v.S; c.n_heads=v.n_heads;
@@ -1926,6 +1966,9 @@ inline bool LoupFConfig::valid_facto() const {
 #include "pooled.cuh"
 #include "compact.cuh"
 #include "angular.cuh"
+} // namespace loup_f_g1
+#include "f4.cuh"
+namespace loup_f_g1 {
 
 // Split S1-B sites distribute independent outputs over warp lanes. Each
 // projection, invariant and dense dot retains its serial summation order.
@@ -4118,6 +4161,7 @@ public:
     Dual<Real> *d_mirap_q = nullptr, *d_mirap_tape = nullptr;
     Real *d_mirap_merged = nullptr, *d_mirap_stats = nullptr;
     loup_f::facto::Engine<Real> facto;
+    loup_f::f4::Engine<Real> cavity;
     // Dual scratch buffers
     Dual<Real> *d_hatEd = nullptr;
     Dual<Real> *d_G1d = nullptr, *d_hG1d = nullptr;
@@ -4146,6 +4190,7 @@ public:
     void destroy() {
         free_scratch();
         facto.release();
+        cavity.release();
         if (d_P)   { cudaFree(d_P); d_P = nullptr; }
         if (d_ema) { cudaFree(d_ema); d_ema = nullptr; }
         if (d_gP)  { cudaFree(d_gP); d_gP = nullptr; }
@@ -4179,7 +4224,7 @@ public:
             LFG1_CUDA_CHECK(cudaMalloc(&p, std::max<size_t>(1, cnt) * sizeof(E)));
         };
         al(d_E, cap_B); al(d_F, 3 * cap_N); al(d_W6, 6 * cap_B); al(d_hatE_r, cap_B);
-        if (cfg.facto_s) {
+        if (cfg.facto_s || cfg.f4) {
             al(d_hatEd,cap_B); al(d_u_at,3*cap_N); al(d_U_fr,6*cap_B); al(d_loss,1);
             return;
         }
@@ -4236,7 +4281,8 @@ public:
         cfg.n_heads = v.n_heads;
         for (int s = 0; s < v.S; ++s) { cfg.sp_z[s] = v.sp_z[s]; cfg.sp_lmax[s] = v.sp_lmax[s]; }
         cfg.finalize_layout();
-        if (cfg.facto_s) facto.init(v);
+        if (cfg.f4) cavity.init(v,cfg.f4);
+        else if (cfg.facto_s) facto.init(v);
         else if (!cfg.mirap()) upload_gaunt_tables(use_site_warp() ? cfg.K1 : 0,cfg.extra_gaunt,cfg.s1_kind);
         if (cfg.shell_phase>=2) upload_shell_radii();
 
@@ -4246,6 +4292,7 @@ public:
     }
 
     static std::vector<Real> initial_weights(const LoupFConfig& cfg, uint64_t seed, double pair_noise) {
+        if (cfg.f4) return loup_f::f4::initial<Real>(cfg.f4_plan(),seed);
         if (cfg.facto_s) return loup_f::facto::initial<Real>(cfg.S,cfg.n_heads,seed);
         if (cfg.mirap()) return mirap::initial<Real>(cfg.S,cfg.n_heads,seed,cfg.mirap_m);
         std::vector<Real> hP(cfg.off.total, Real(0));
@@ -4570,21 +4617,39 @@ public:
                 opt.add_soap_block(pid, (long)b * rows * cols, rows, cols);
         };
 
-        if (cfg.facto_s) {
-            // Keep each parent row-major for cuBLAS and tile both axes in
-            // place. The optimizer orients its small side first, so apply
-            // the parent's leading dimension to that side's original rows.
-            const loup_f::facto::Layout layout(cfg.S,cfg.n_heads);
-            layout.visit([&](int at,int rows,int cols) {
+        if (cfg.facto_s || cfg.f4) {
+            // Keep each parent row-major and tile both axes in place. The
+            // optimizer orients its small side first; preserve the parent
+            // leading dimension on that side's original rows.
+            auto matrix=[&](int at,int rows,int cols) {
                 int pid=opt.add_param(d_P+at,d_gP+at,d_ema+at,rows*cols,true);
                 for (int i=0;i<rows;i+=128) for (int j=0;j<cols;j+=128) {
                     const int m=std::min(rows-i,128),n=std::min(cols-j,128);
                     opt.add_soap_block(pid,i*cols+j,m,n);
                     auto& mt=opt.h_mats.back();
-                    if (!mt.pm || !mt.pn) throw std::logic_error("FACTO-S requires two-sided SOAP");
+                    if (!mt.pm || !mt.pn) throw std::logic_error("Standalone matrix requires two-sided SOAP");
                     (m<=n ? mt.xi : mt.xj)=cols;
                 }
-            },[&](int at,int n,bool){reg_adam(at,n);});
+            };
+            if (cfg.f4) {
+                const auto a=cfg.f4_plan();
+                const auto l=loup_f::f4::Layout::make(a);
+                reg_adam(l.emb,a.s*48);
+                matrix(l.priorW,31,48); matrix(l.left,48,16); matrix(l.right,48,16);
+                matrix(l.base,24,a.channels()); matrix(l.mode,16,24*a.channels());
+                matrix(l.wx,128,128); matrix(l.we,48,128);
+                reg_adam(l.b1,a.heads*128);
+                if (a.bridge()) { matrix(l.wc,128,a.context()); reg_adam(l.bc,a.context()); }
+                matrix(l.wh,128,128);
+                if (a.bridge()) matrix(l.wy,128,128);
+                reg_adam(l.b2,128);
+                reg_adam(l.read1,128*a.heads,1); reg_adam(l.read2,128*a.heads,1);
+                reg_adam(l.shift,a.heads*a.s,1); reg_adam(l.qgain,l.total-l.qgain);
+                opt.finalize();
+                return;
+            }
+            const loup_f::facto::Layout layout(cfg.S,cfg.n_heads);
+            layout.visit(matrix,[&](int at,int n,bool){reg_adam(at,n);});
             reg_adam(layout.w,layout.scale-layout.w,1);
             reg_adam(layout.scale,layout.shift-layout.scale,1);
             reg_adam(layout.shift,layout.total-layout.shift,1);
@@ -4925,6 +4990,7 @@ public:
     }
 
     void eval_stage1(const DevBatch<Real>& batch, const Real* P_ptr, bool save_in1, bool features_only) {
+        if (cfg.f4) throw std::logic_error("Cavity has no Loup S1 features");
         if (cfg.facto_s) throw std::logic_error("FACTO-S has no Loup site features");
         if (cfg.mirap()) return mirap_primal(batch,P_ptr,false,features_only);
         if (batch.E1) prepare_s1_table(P_ptr);
@@ -4954,6 +5020,11 @@ public:
 
     // Primal evaluation: computes E[B], F[3*N], W6[6*B] using weights P_ptr (d_P or d_ema)
     void eval_primal(const DevBatch<Real>& batch, const Real* P_ptr, bool need_forces = true, bool save_in1 = false) {
+        if (cfg.f4) {
+            if (save_in1) throw std::logic_error("Cavity has no Loup S1 features");
+            ensure_scratch(batch.B,batch.N);
+            return cavity.template packed<false>(batch,P_ptr,nullptr,nullptr,nullptr,nullptr,d_E,d_F,d_W6,need_forces);
+        }
         if (cfg.facto_s) {
             if (save_in1) throw std::logic_error("FACTO-S has no Loup site features");
             ensure_scratch(batch.B,batch.N);
@@ -5048,6 +5119,7 @@ public:
 
     // Fit Stage-1 invariant standardization stats (mu1, istd1) over a batch of training frames
     void fit_standardization(const DevBatch<Real>& batch) {
+        if (cfg.f4) throw std::logic_error("Cavity does not use fitted site statistics");
         if (cfg.facto_s) throw std::logic_error("FACTO-S uses coupled RMS, not standard deviation");
         if (cfg.mirap()) throw std::logic_error("MIRAP uses frozen train-only S12, not standard deviation");
         for (int k = 0; k < G1_MAX_IN1; ++k) { cfg.mu1[k] = 0.0; cfg.istd1[k] = 1.0; }
@@ -5071,6 +5143,7 @@ public:
 
     // Chunked standardization fit (handles 1,000+ frames without large VRAM scratch!)
     void fit_standardization_frames(const std::vector<Frame>& frames, int chunk_sz = 32) {
+        if (cfg.f4) throw std::logic_error("Cavity does not use fitted site statistics");
         if (cfg.facto_s) throw std::logic_error("FACTO-S uses coupled RMS, not standard deviation");
         if (cfg.mirap()) throw std::logic_error("MIRAP uses frozen train-only S12, not standard deviation");
         for (int k = 0; k < G1_MAX_IN1; ++k) { cfg.mu1[k] = 0.0; cfg.istd1[k] = 1.0; }
@@ -5123,7 +5196,10 @@ public:
         const DevBatch<Real>& batch, Real wE, Real wF, Real wS,
         bool zero_grad = true, double* loss_accum_ptr = nullptr)
     {
-        if (cfg.facto_s) {
+        if (cfg.f4) {
+            ensure_scratch(batch.B,batch.N);
+            cavity.template packed<false>(batch,d_P,nullptr,nullptr,nullptr,nullptr,d_E,d_F,d_W6,true,true);
+        } else if (cfg.facto_s) {
             ensure_scratch(batch.B,batch.N);
             facto.template packed<false>(batch,d_P,nullptr,nullptr,nullptr,nullptr,d_E,d_F,d_W6,true,true);
         } else eval_primal(batch, d_P, true, false);
@@ -5139,6 +5215,7 @@ public:
             batch.fr_hd, delta_head, center_weight, objective, batch.labels());
 
         if (zero_grad) LFG1_CUDA_CHECK(cudaMemsetAsync(d_gP, 0, (size_t)cfg.off.total * sizeof(Real)));
+        if (cfg.f4) return cavity.template packed<true>(batch,d_P,d_gP,d_hatEd,d_u_at,d_U_fr,d_E,d_F,d_W6,true);
         if (cfg.facto_s) return facto.template packed<true>(batch,d_P,d_gP,d_hatEd,d_u_at,d_U_fr,d_E,d_F,d_W6,true);
         if (cfg.mirap()) return eval_mirap<Dual<Real>>(batch,d_P,true,false);
 
@@ -5295,7 +5372,8 @@ public:
               (ver == 45 && std::memcmp(magic, "LOUPFV45", 8) == 0) ||
               (ver == 46 && std::memcmp(magic, "LOUPFV46", 8) == 0) ||
               (ver == 47 && std::memcmp(magic, "LOUPFV47", 8) == 0) ||
-              (ver == 48 && std::memcmp(magic, "LOUPFV48", 8) == 0)))
+              (ver == 48 && std::memcmp(magic, "LOUPFV48", 8) == 0) ||
+              (ver == 49 && std::memcmp(magic, "LOUPFV49", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -5306,6 +5384,8 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
+        if ((ver==49 && !lc.valid_f4()) || (ver<49 && lc.s1_kind==8))
+            return close_fail("ckpt: invalid Cavity architecture in " + path);
         if ((ver==48 && !lc.valid_facto()) || (ver<48 && lc.s1_kind==7))
             return close_fail("ckpt: invalid FACTO-S architecture in " + path);
         if ((ver==46 || ver==47) && !lc.valid_mirap())
@@ -5380,7 +5460,7 @@ public:
             return close_fail("ckpt: invalid overlap bank layout in " + path);
         if (ver == 5 && (lc.private_width != 16 || lc.H1 != 64))
             return close_fail("ckpt: invalid element-private layout in " + path);
-        if (lc.zbl_on < 0 || lc.zbl_on > (ver==48 ? 4 : ver>=46 ? 3 : 2) ||
+        if (lc.zbl_on < 0 || lc.zbl_on > (ver>=48 ? 4 : ver>=46 ? 3 : 2) ||
             (ver<46 && lc.s1_kind==6) || std::memcmp(magic,lc.checkpoint_magic(),8))
             return close_fail("ckpt: ZBL mode/version mismatch in " + path);
         if (lc.S < 1 || lc.S > G1_MAX_SP || lc.n_heads < 1 || lc.n_heads > G1_MAX_HEADS || lc.off.total <= 0)
@@ -5421,9 +5501,9 @@ public:
         if (ne0 > 0 && std::fread(lv.e0.data(), sizeof(double), ne0, fp) != (size_t)ne0)
             return close_fail("ckpt: truncated e0 in " + path);
 
-        if (lc.mirap() || lc.facto_s) {
+        if (lc.mirap() || lc.facto_s || lc.f4) {
             if (lv.S!=lc.S || lv.n_heads!=nh || ne0!=nh*lc.S ||
-                !std::all_of(lv.sp_lmax.begin(),lv.sp_lmax.end(),[&](int l){return l==(lc.mirap_s?3:4);}) ||
+                (!lc.f4 && !std::all_of(lv.sp_lmax.begin(),lv.sp_lmax.end(),[&](int l){return l==(lc.mirap_s?3:4);})) ||
                 !std::all_of(lv.e0.begin(),lv.e0.end(),[](double x){return std::isfinite(x);}))
                 return close_fail("ckpt: invalid standalone vocabulary in " + path);
         }
@@ -5451,7 +5531,7 @@ public:
             if (!std::isfinite(out.dP[k]) || !std::isfinite(out.dE[k]))
                 return close_fail("ckpt: non-finite weights in " + path);
         }
-        if ((lc.mirap() || lc.facto_s) && std::fgetc(fp)!=EOF) return close_fail("ckpt: trailing standalone data in " + path);
+        if ((lc.mirap() || lc.facto_s || lc.f4) && std::fgetc(fp)!=EOF) return close_fail("ckpt: trailing standalone data in " + path);
         std::fclose(fp);
         out.cfg = lc;
         out.vocab = std::move(lv);
@@ -5459,7 +5539,8 @@ public:
     }
 
     bool save_ckpt(const std::string& path) const {
-        if (cfg.zbl_on < 0 || cfg.zbl_on > (cfg.facto_s ? 4 : cfg.mirap() ? 3 : 2)) return false;
+        if (cfg.zbl_on < 0 || cfg.zbl_on > (cfg.facto_s || cfg.f4 ? 4 : cfg.mirap() ? 3 : 2)) return false;
+        if (cfg.f4 && (!cfg.valid_f4() || !vocab.mirap_stats.empty())) return false;
         if (cfg.facto_s && (!cfg.valid_facto() || !vocab.mirap_stats.empty())) return false;
         if (cfg.mirap() && (!cfg.valid_mirap() || vocab.mirap_stats.size()!=size_t(2*cfg.D_in1))) return false;
         FILE* fp = std::fopen(path.c_str(), "wb");
@@ -5500,7 +5581,8 @@ public:
     }
 
     bool load_ckpt(const std::string& path, std::string* err_out = nullptr, const uint64_t* initial_seed = nullptr,
-                   bool grow_high = false, bool fresh_mirap = false, bool medium = false, bool fresh_facto = false) {
+                   bool grow_high = false, bool fresh_mirap = false, bool medium = false, bool fresh_facto = false,
+                   int fresh_f4 = 0) {
         CkptData ck;
         if (!read_ckpt_file(path, ck, err_out)) return false;
         if (initial_seed) {
@@ -5512,18 +5594,24 @@ public:
             };
             if (!ck.cfg.valid_site_joint() || ck.cfg.ace_backbone || ck.cfg.freeze_s1 ||
                 ck.dP!=ck.dE || !initial()) {
-                if(err_out)*err_out=fresh_facto ? "FACTO-S requires unfrozen V42 epoch-zero metadata and matching seed" :
+                if(err_out)*err_out=fresh_f4 ? "Cavity requires unfrozen V42 epoch-zero metadata and matching seed" :
+                    fresh_facto ? "FACTO-S requires unfrozen V42 epoch-zero metadata and matching seed" :
                     fresh_mirap ? "MIRAP requires unfrozen V42 epoch-zero metadata and matching seed" :
                     "ACE growth needs the original unfrozen V42 epoch-zero weights and matching seed";
                 return false;
             }
-            if (fresh_mirap || fresh_facto) {
+            if (fresh_mirap || fresh_facto || fresh_f4) {
                 auto& v=ck.vocab;
-                if (grow_high || (fresh_facto && (fresh_mirap || medium)) || v.S!=ck.cfg.S || v.n_heads!=ck.cfg.n_heads ||
+                if (grow_high || (fresh_f4 && (fresh_mirap || fresh_facto || medium || fresh_f4<1 || fresh_f4>8)) ||
+                    (fresh_facto && (fresh_mirap || medium)) || v.S!=ck.cfg.S || v.n_heads!=ck.cfg.n_heads ||
                     int(v.e0.size())!=v.S*v.n_heads ||
                     !std::all_of(v.e0.begin(),v.e0.end(),[](double x){return std::isfinite(x);})) {
                     if (err_out) *err_out="Standalone: incomplete G vocabulary or incompatible growth";
                     return false;
+                }
+                if (fresh_f4) {
+                    init(LoupFConfig::f4_config(v,fresh_f4),v,*initial_seed);
+                    return true;
                 }
                 if (fresh_facto) {
                     std::fill(v.sp_lmax.begin(),v.sp_lmax.end(),4);
@@ -5574,7 +5662,8 @@ public:
         auto fail = [&](const std::string& m) -> bool { if (err_out) *err_out = m; return false; };
         CkptData ck;
         if (!read_ckpt_file(path, ck, err_out)) return false;
-        if (ck.cfg.mirap() || cfg.mirap() || ck.cfg.facto_s || cfg.facto_s) return fail("init_trunk: standalone model has no Loup trunk");
+        if (ck.cfg.mirap() || cfg.mirap() || ck.cfg.facto_s || cfg.facto_s || ck.cfg.f4 || cfg.f4)
+            return fail("init_trunk: standalone model has no Loup trunk");
         const LoupFConfig& sc = ck.cfg;
         if (inherited_bank) *inherited_bank = sc.overlap_bank != 0;
 

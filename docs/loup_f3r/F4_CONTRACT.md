@@ -82,12 +82,12 @@ $\|\sum_jT_j\|^2-\sum_j\|T_j\|^2$.
 
 ### 1.5 Readout, smoothness, interface
 
-Local Gram/quartic invariants, contrast/dispersion, and transported
-fields feed the local atom network; the 4.2 Å interaction couples
-both bond ends; a reconstructed equivariant environment (original
-moments contracted with updated moments, isolated-subtraction cross
-terms included) feeds the final network and method-conditioned
-heads, plus the short-range physical core. Default path contains
+The local atom network, prior to the bridge, uses local features
+only (local Gram/quartic invariants and local moments). Contrast
+and dispersion then condition the directed packets; packet-
+conditioned reconstruction plus transported fields feed the final
+readout (method-conditioned heads, plus the short-range physical
+core). The 4.2 Å interaction couples both bond ends. Default path contains
 **no matrix inversion**. Radial envelopes are at least C², preferably
 C³ for the interaction envelope; every derivative is analytical
 (contrast self-exclusion, angular projectors, radial parts), with
@@ -95,7 +95,8 @@ no clamping that silently changes the potential.
 
 CLI: arms are selected explicitly as `--f4 <A|B|C|D|E|F|G|H>` (arm G
 must be spelled out; there is no legacy flag and no implied default),
-model version tag `LOUPFV49`.
+model version tag `LOUPFV49`. Omitting `--f4` keeps legacy (V48 and
+older) models dispatchable, unchanged.
 
 ## 2. Retained challenger: cavity regression
 
@@ -160,8 +161,9 @@ suppression by chemically invisible neighbors.
 | Reference | FACTO-S reconstruction (F3R V48 model) | existing implementation |
 
 Arm letters are F4-local; the reference model is always named
-FACTO-S reconstruction here, never bare "F". Comparisons are made at
-equal optimizer updates and, separately, at equal GPU time. No
+FACTO-S reconstruction here, never bare "F". Screen comparisons are
+made at equal optimizer updates only; equal-GPU-time comparison is
+a separate future requirement (§4). No
 claim of identical learnable parameter counts across arms is made.
 Key comparison: regression vs direct chemical contrast (arm A/B/E/G
 family vs C/D/F/H family) at matched exposure.
@@ -189,7 +191,7 @@ general / rare / low RMSE **150 / 245 / 80 meV/Å**, stretch
 measured** for F4. Any claim must follow the whole-step protocol of
 the 111.36 anchor (5,000-atom STO, 1 fs Verlet, fresh process/cache,
 skin/rebuild/integration/output included, setup excluded):
-[TRAINING_THROUGHPUT.md](../../../LoupMD-loup-f/docs/loup_f/TRAINING_THROUGHPUT.md).
+[TRAINING_THROUGHPUT.md](../loup_f/TRAINING_THROUGHPUT.md).
 
 **Physics.** Absolute 0.02 meV/atom excursion gate, undamped
 1 fs × 10 ps with every-step recording
@@ -213,8 +215,8 @@ transport, cf. [ANGULAR_TWIST_E24.md](ANGULAR_TWIST_E24.md)).
 
 **Falsifiers.** Gate-2 primary contrast (G vs FACTO-S, matched C)
 unresolved or seed-inconsistent; factorization identity failing at
-FP64 reference tolerance; regression arms not beating arm A at equal
-updates and equal GPU time (then regression is excluded from the
+FP64 reference tolerance; regression arms not beating arm A at equal updates in this screen
+(equal-GPU-time comparison is a separate future gate; then regression is excluded from the
 production default — an arm decision, never a deletion of
 reproducibility controls from the code, which are retained
 regardless); live-training instability carried over unresolved;
@@ -231,9 +233,9 @@ gates pass.
   [FACTO_T24.md](FACTO_T24.md),
   [ANGULAR_TWIST_E24.md](ANGULAR_TWIST_E24.md).
 - Timing protocol anchor:
-  [TRAINING_THROUGHPUT.md](../../../LoupMD-loup-f/docs/loup_f/TRAINING_THROUGHPUT.md)
+  [TRAINING_THROUGHPUT.md](../loup_f/TRAINING_THROUGHPUT.md)
   (111.36 ns/atom-step whole-step protocol).
-- Directional message passing: Klicpera et al., *Directional Message
+- Directional message passing: Gasteiger et al., *Directional Message
   Passing for Molecular Graphs* (DimeNet),
   https://arxiv.org/abs/2003.03123.
 - Factorized linear attention: Katharopoulos et al., *Transformers

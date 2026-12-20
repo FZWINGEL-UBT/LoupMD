@@ -1441,6 +1441,8 @@ static void print_usage(FILE* out) {
         "  --mirap-s 1                      Standalone V46; fresh MIRAP-S from V42 epoch-zero vocabulary/E0 only.\n"
         "  --mirap-m 1                      Standalone V47; fresh MIRAP-M from V42 epoch-zero vocabulary/E0 only.\n"
         "  --facto-s 1                      Standalone V48; FACTO-S reconstruction from V42 epoch-zero vocabulary/E0 only.\n"
+        "  --f4 A..H                        Standalone V49 Cavity (G full), centered SOAP. Fresh TRAIN or V42 epoch-zero metadata/E0.\n"
+        "                                    Omit --f4 to evaluate or continue an existing V49 checkpoint.\n"
         "  --init-trunk  PATH                Transfer by Z/head-name into dataset-defined target vocab\n"
         "  --save-ckpt   PATH                Save final (live+EMA) checkpoint at end of training\n"
         "  --save-epochs PREFIX              With --eval-every 1, save PREFIX<epoch>.loupf incl. 0\n"
@@ -1669,6 +1671,13 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--mirap-s") { if (!mark("mirap-s") || !take_int(opt.cfg.mirap_s)) return false; }
         else if (a == "--mirap-m") { if (!mark("mirap-m") || !take_int(opt.cfg.mirap_m)) return false; }
         else if (a == "--facto-s") { if (!mark("facto-s") || !take_int(opt.cfg.facto_s)) return false; }
+        else if (a == "--f4") {
+            if (!mark("f4")) return false;
+            const char* v=take_value();
+            if (!v || v[0]<'A' || v[0]>'H' || v[1]) return fail("--f4 requires one uppercase letter A..H");
+            opt.cfg.f4=v[0]-'A'+1;
+            opt.soap_center=true;
+        }
         else if (a == "--spline-knots") { if (!mark("spline-knots") || !take_int(opt.cfg.spline_knots)) return false; }
         else if (a == "--spline-degree") { if (!mark("spline-degree") || !take_int(opt.cfg.spline_degree)) return false; }
         else if (a == "--packet-gates") { if (!mark("packet-gates") || !take_int(opt.cfg.packet_gates)) return false; }
@@ -1915,6 +1924,12 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         return fail("--ace-backbone 1 requires a V42 epoch-zero training load with --epochs N>0 and unfrozen S1");
     if (has("ace-high") && (c.ace_high!=1 || c.ace_backbone!=1))
         return fail("--ace-high 1 requires --ace-backbone 1 on the same V42 epoch-zero growth");
+    if (has("f4") && (has("mirap-s") || has("mirap-m") || has("facto-s") ||
+        has("ace-backbone") || has("ace-high") || opt.smoke || opt.init_only ||
+        opt.train_heads.empty() || !has("epochs") || opt.epochs<=0 || has("freeze-s1") ||
+        has("pair-basis") || has("pair-noise") || has("check-gate0a-parity") ||
+        !opt.init_trunk.empty() || !opt.mask_train_head.empty() || !opt.paired_head.empty()))
+        return fail("--f4 A..H requires standalone --train-head and --epochs N>0 (optionally --load-ckpt V42 epoch zero)");
     if ((has("mirap-s") || has("mirap-m") || has("facto-s")) &&
         (int(has("mirap-s"))+int(has("mirap-m"))+int(has("facto-s"))!=1 ||
          (has("facto-s")?c.facto_s:has("mirap-m")?c.mirap_m:c.mirap_s)!=1 ||
@@ -1996,14 +2011,16 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     }
 
     const bool load_eval = !opt.load_ckpt.empty() && (!has("epochs") || opt.epochs == 0);
-    if (!opt.load_ckpt.empty()) {
-        // Checkpoint config governs: architecture/geometry flags are rejected, never silently ignored.
+    if (!opt.load_ckpt.empty() || c.f4) {
+        // Checkpoint or standalone family governs: reject ignored architecture overrides.
         static const char* kArch[] = {"s1-kind","s1-regime","p-dim","sw-mode","coll","tail-k","tail-rc",
                                       "basis-r2","warp1","warp2","zbl","rc1","rc2","k2","H1","H-exp","private-width","overlap-bank","extra-gaunt","pair-context","message-pass","refine","ordered","chemical-mix","cutoff-order","invariant-compression","tensor-norm","relay","tensor-rank","shell-phase","site-rank","rotate-channels","spline-knots","spline-degree","packet-gates","matrix-depth","bond-joint","scalar-joint","site-joint","angular-transport","scale"};
         for (const char* f : kArch)
-            if (has(f)) return fail(std::string("--") + f + " is rejected with --load-ckpt: the checkpoint config governs");
-        if (has("lmax-z")) return fail("--lmax-z is rejected with --load-ckpt: checkpoint lmax(Z) governs");
-        if (has("head-weight")) return fail("--head-weight is rejected with --load-ckpt: checkpoint head weights govern");
+            if (has(f)) return fail(std::string("--") + f + (c.f4 ? " is rejected with --f4: fixed Cavity architecture" :
+                                                                       " is rejected with --load-ckpt: the checkpoint config governs"));
+        if (has("lmax-z")) return fail(c.f4 ? "--f4 uses all four degrees" :
+                                             "--lmax-z is rejected with --load-ckpt: checkpoint lmax(Z) governs");
+        if (!opt.load_ckpt.empty() && has("head-weight")) return fail("--head-weight is rejected with --load-ckpt: checkpoint head weights govern");
     }
     if (load_eval) {
         if (!opt.train_heads.empty())
@@ -2624,6 +2641,12 @@ static bool run_gate1_selftests_impl() {
                !try_full({"--train-head","t=x.xyz","--train-head","u=y.xyz","--epoch-samples","4","--mask-train-head","u"},e));
         report("cli: cfg flag with --load-ckpt rejected", !try_full({"--load-ckpt", "a.loupf", "--valid-head", "teacher=v.xyz", "--rc1", "5.0"}, e));
         report("cli: no core override on resume", !try_full({"--load-ckpt", "a.loupf", "--train-head", "teacher=t.xyz", "--epochs", "1", "--zbl", "2"}, e));
+        report("cli: Cavity direct TRAIN and V42 metadata, no geometry or mixed-family overrides",
+               try_full({"--f4","G","--train-head","m=t.xyz","--epochs","1"},e) &&
+               try_full({"--f4","H","--load-ckpt","a.loupf","--train-head","m=t.xyz","--epochs","1"},e) &&
+               !try_full({"--f4","B","--rc1","4","--train-head","m=t.xyz","--epochs","1"},e) &&
+               !try_full({"--f4","I","--train-head","m=t.xyz","--epochs","1"},e) &&
+               !try_full({"--f4","G","--facto-s","1","--load-ckpt","a.loupf","--train-head","m=t.xyz","--epochs","1"},e));
         report("cli: shifted core allowed for target refit", try_full({"--init-trunk", "a.loupf", "--train-head", "teacher=t.xyz", "--zbl", "2"}, e));
         report("cli: pair noise cannot reinitialize transferred gates",
                !try_full({"--init-trunk", "a.loupf", "--train-head", "teacher=t.xyz", "--s1-regime", "1", "--pair-noise", "0.1"}, e));
@@ -3247,7 +3270,7 @@ static bool smoke_same_state(const LoupFModel<TrainReal>& a, const LoupFModel<Tr
         a.cfg.ace_backbone != b.cfg.ace_backbone ||
         a.cfg.ace_high != b.cfg.ace_high ||
         a.cfg.mirap_s != b.cfg.mirap_s || a.cfg.mirap_m != b.cfg.mirap_m || u.mirap_stats != v.mirap_stats ||
-        a.cfg.facto_s != b.cfg.facto_s ||
+        a.cfg.facto_s != b.cfg.facto_s || a.cfg.f4 != b.cfg.f4 || a.cfg.f4tag != b.cfg.f4tag ||
         a.cfg.message_pass != b.cfg.message_pass || a.cfg.refine != b.cfg.refine || a.cfg.ordered != b.cfg.ordered ||
         !std::equal(a.cfg.route, a.cfg.route + a.cfg.S, b.cfg.route) ||
         !std::equal(a.cfg.sp_z, a.cfg.sp_z + a.cfg.S, b.cfg.sp_z) ||
@@ -3384,14 +3407,21 @@ int main(int argc, char** argv) {
     Vocab vocab;
     LoupFConfig geom = opt.cfg; // fresh/smoke geometry; overwritten by checkpoint in load modes
     if (!opt.load_ckpt.empty()) {
-        if (!model.load_ckpt(opt.load_ckpt,&err,(opt.cfg.ace_backbone || opt.cfg.mirap() || opt.cfg.facto_s) ? &opt.seed : nullptr,
-                             opt.cfg.ace_high,opt.cfg.mirap(),opt.cfg.mirap_m,opt.cfg.facto_s)) {
+        if (!model.load_ckpt(opt.load_ckpt,&err,(opt.cfg.ace_backbone || opt.cfg.mirap() || opt.cfg.facto_s || opt.cfg.f4) ? &opt.seed : nullptr,
+                             opt.cfg.ace_high,opt.cfg.mirap(),opt.cfg.mirap_m,opt.cfg.facto_s,opt.cfg.f4)) {
             std::fprintf(stderr, "error: failed to load checkpoint '%s': %s\n", opt.load_ckpt.c_str(), err.c_str());
             return 1;
         }
         vocab = model.vocab;
         geom = model.cfg;
-        if ((geom.mirap() || geom.facto_s) && (has_flag("freeze-s1") || opt.check_gate0a || opt.pair_basis)) {
+        if (geom.f4 && !load_eval) {
+            if (opt.beta1!=opt.beta2 || opt.soap_guard || opt.active_soap || !opt.paired_head.empty() || !opt.mask_train_head.empty()) {
+                std::fprintf(stderr,"error: Cavity training requires centered SOAP, equal betas and ordinary head labels\n");
+                return 1;
+            }
+            opt.soap_center=true;
+        }
+        if ((geom.mirap() || geom.facto_s || geom.f4) && (has_flag("freeze-s1") || opt.check_gate0a || opt.pair_basis)) {
             std::fprintf(stderr,"error: standalone model has no Loup S1 or pair-packet path\n");
             return 1;
         }
@@ -3453,6 +3483,7 @@ int main(int argc, char** argv) {
             }
         }
         apply_lmax_overrides(vocab, opt.lmax_overrides);
+        if (opt.cfg.f4) geom=LoupFConfig::f4_config(vocab,opt.cfg.f4);
     }
 
     BalancedDraw balanced;
@@ -3521,8 +3552,8 @@ int main(int argc, char** argv) {
     // ---- Model init / transfer / standardization ----
     bool inherited_bank = !opt.load_ckpt.empty() && model.cfg.overlap_bank;
     if (opt.load_ckpt.empty()) {
-        LoupFConfig model_cfg = opt.cfg;
-        if (opt.init_trunk.empty()) {
+        LoupFConfig model_cfg = geom;
+        if (opt.init_trunk.empty() && !model_cfg.f4) {
             model_cfg.scale = has_flag("scale") ? opt.scale_override : compute_train_force_rms(train_frames);
         }
         model.init(model_cfg, vocab, opt.seed, opt.pair_noise);
@@ -3545,7 +3576,7 @@ int main(int argc, char** argv) {
             // init_trunk_from_ckpt has copied source mu1/istd1/scale + shared-species
             // weights (by Z) + named heads (by name / explicit --init-head clone).
             if (opt.keep_replay_e0) std::puts("[Init-Trunk] retaining non-cloned same-name head references");
-        } else {
+        } else if (!model_cfg.f4) {
             const auto stats_start=DataClock::now();
             model.fit_standardization_frames(train_frames, std::clamp(opt.batch_size,32,256));
             if (opt.timing) std::printf("[Data] standardization_s=%.6f\n",
@@ -3639,6 +3670,7 @@ int main(int argc, char** argv) {
     if (model.cfg.mirap_s) std::puts("[S1] MIRAP-S=1");
     if (model.cfg.mirap_m) std::puts("[S1] MIRAP-M=1");
     if (model.cfg.facto_s) std::puts("[S1] FACTO-S=1 reconstruction");
+    if (model.cfg.f4) std::printf("[S1] F4=Cavity-v3 variant=%c\n",'A'+model.cfg.f4-1);
     std::printf("[S2] Bond joint=%d\n",model.cfg.bond_joint);
     std::printf("[S2] Scalar joint=%d\n",model.cfg.scalar_joint);
     if (model.cfg.matrix_depth)

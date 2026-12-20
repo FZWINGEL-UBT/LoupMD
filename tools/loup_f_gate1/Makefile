@@ -15,6 +15,7 @@ COMMON_HDRS := common/extxyz_dataset.hpp common/loup_f_dual.cuh common/loup_f_so
 
 COMMON_HDRS += mirap.cuh mirap_moments.cuh mirap_descriptor.cuh mirap_fit.cuh
 COMMON_HDRS += $(wildcard facto*.cuh) facto_elements.hpp facto_core.h
+COMMON_HDRS += $(wildcard f4*.cuh)
 
 .PHONY: all clean
 

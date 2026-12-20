@@ -40,7 +40,7 @@ static std::vector<int> species(const Frame& f,const Checkpoint& ck) {
 static int evaluate(const Options& o,const std::string& model_path,const Checkpoint& ck,Frame& f,
                     double close,NveTiming* timing=nullptr) {
     if (close) contact(f,std::max(ck.cfg.rc1,ck.cfg.rc2),close);
-    const char* path = !ck.cfg.p_dim ? "local" : ck.cfg.field_energy() ? "P14-field" :
+    const char* path = ck.cfg.f4 ? "Cavity" : !ck.cfg.p_dim ? "local" : ck.cfg.field_energy() ? "P14-field" :
                        ck.cfg.radial_bank() ? "radial" : "P14-SIMT8";
     std::printf("%s EMA %s head=%s regime=%d S=%d N=%d frame=%d rc1=%.7g rc2=%.7g scale=%.9g ZBL=%d analytic %s FP32 graph=%d refine=%d ordered=%d\n",
         ck.cfg.checkpoint_magic(),model_path.c_str(),o.head.c_str(),ck.cfg.s1_regime,ck.cfg.S,f.n,
@@ -52,6 +52,7 @@ static int evaluate(const Options& o,const std::string& model_path,const Checkpo
     if (ck.cfg.mirap_s) std::puts("[S1] MIRAP-S=1");
     if (ck.cfg.mirap_m) std::puts("[S1] MIRAP-M=1");
     if (ck.cfg.facto_s) std::puts("[S1] FACTO-S=1 reconstruction");
+    if (ck.cfg.f4) std::printf("[S1] F4=Cavity-v3 variant=%c\n",'A'+ck.cfg.f4-1);
     std::printf("[S2] Bond joint=%d\n",ck.cfg.bond_joint);
     std::printf("[S2] Scalar joint=%d\n",ck.cfg.scalar_joint);
     System system(ck,f,o);
