@@ -93,11 +93,19 @@ The CPU reconstruction from MDAPY features differed by at most
 | All 12 | 3.242e-8 | 8.066e-8 | 3.500e-7 | 2.469e-7 |
 | Six cutoff probes | 6.246e-17 | 2.887e-15 | 5.552e-16 | 3.331e-15 |
 
+Replay with native V46 `da894189d2d45de6cbf7261fff67054e0c37bb0c`.
+The candidate and release archives have byte-identical sets of 31 headers
+(`.h`, `.hpp`, `.cuh`, `.inc` under `tools/loup_f_gate0/` and `tools/loup_f_gate1/`).
+SHA-256 of their `sha256sum` lines in path order, with paths relative to
+the repository root, is `677b5e5e0df2b9e71453a793a1b6615f636beac9df5611884a4f9cdb7b8db249`.
+This binds the packed checker inputs only; no MD executable was used.
+
 SHA-256 receipt (the private output log includes the GPU preflight line):
 
 | Artifact | SHA-256 |
 |---|---|
 | Candidate source archive | `3cc0484b20d555301946c6491b5e32d99113545f332fa152f5e88691a5421e8b` |
+| V46 release source archive | `7b7f565058765536a69ae468c71bc1394054420a246bc06fe9635cea31463f65` |
 | `mirap_public.py` | `987e7c18f69e54540c5564945a8624b9cd5554e32aeaa62f3531e870fc66b4d3` |
 | `mirap_public.cu` | `775afbc6a1faedea4866f164a2f5345807ca3980484f7c95f1b307e0d4b3d434` |
 | `probes.xyz` | `bb9a09dbfe9f2d464513a5d81b9eda42c55a739432e88d8d9d3d4703b77f95c4` |
