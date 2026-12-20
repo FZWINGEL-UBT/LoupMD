@@ -1641,3 +1641,35 @@ training reader and input hashes matched. All three terminal EMAs ran
 in one guarded trillian A4000 job after three idle observations. All
 historical force contrasts, seed deltas and interval limits reproduced
 within 10⁻¹⁰ meV/Å, and CPU replay reproduced the new receipt exactly.
+
+## FACTO-S reconstruction on mixed T24: preregistration
+
+**Question.** On the same two-head T budget and C objective, how do the
+terminal force errors of the native [FACTO-S reconstruction](https://arxiv.org/abs/2611.03276v2)
+(F, V48) compare with the signed M, B and S controls? This is a local
+reconstruction, not a result for the authors' checkpoint or training
+recipe. The model omits ACKS2. Its analytic core, descriptor and energy
+construction differ; the comparison does not isolate a single change.
+
+* Primary: **F−M** general and rare component RMSE and MAE. Secondary:
+  **F−B** with particular attention to low-force protection, and **F−S**.
+  Report all three contrasts on all four long120 masks, both full heads,
+  and native energy and stress by head. A negative change favors F.
+  Report low and validation-low separately; an unresolved change does
+  not establish noninferiority.
+* Fixed C, seeds 42–44, 98,304 updates of 256 frames, E24 EMA only.
+  Require the same ordered T configuration, parent, protected and replay
+  draws and atom counts. Check the 6 Å list against S. F has no M/S
+  angular-subset count or S12 normalization. Verify the V48 branch and
+  restored total force labels with its own core marker, not the M or B
+  convention. Check both trained heads and original energy references.
+* Reuse the previously signed full C panels, not the P fits, shorter
+  subsets or H72 models. Use the same component weighting, paired seeds
+  and 2,000 reduced-formula draws for all contrasts. Report unadjusted
+  95% conditional limits and seed effects for force changes; pool native
+  head RMSEs in quadrature. Reproduce old scores before admitting F.
+* Equal updates do **not** mean equal cost. Preserve actual training
+  clocks, process wall time and resources separately, without checkpoint
+  interpolation or throughput claims. Different devices, executable
+  releases and stochastic trajectories remain caveats. No test labels,
+  model selection, promotion or inference of superiority at matched cost.

@@ -281,3 +281,28 @@ Maximum CSV versus native force discrepancy: 0.004993 meV/Å. CPU replay
 reproduced the score exactly. Independent resampling via a formula-count
 matrix recovered both 16,384 holdout M−S contrasts and their interaction,
 RMSE and MAE including interval bounds, to within 10⁻¹⁰ meV/Å.
+
+## FACTO-S reconstruction: fixed nested comparisons
+
+This diagnostic adds exactly 12 F fits from the native
+[FACTO-S reconstruction](https://arxiv.org/abs/2611.03276v2), not an
+official model. Use **the same C and P tiers as the M study**: 2,048
+and 16,384 FIT frames, seeds 42–44, pass 32 and update 4,096 (one shared
+endpoint at 16,384). Require signed TRAIN-only input hashes, anchors,
+unit weights, order, atom counts and the same 6 Å list as M/S. No 256
+fit, extra optimizer or altered loss. The 256 prefix is for scoring only.
+
+* Primary: **F−M** under C and under P at 16,384 on full FIT and the
+  fixed 2,048 internal holdout. Secondary: F−B, F−S, P−C and the
+  change in each gap under P. Report the same contrasts on the fixed
+  core and at both smaller-tier endpoints. Preserve all original
+  controls; no selecting a tier, pass, seed or recipe by outcome.
+* Use the original pooled component RMSE/MAE, per-seed contrasts and
+  2,000 paired reduced-formula intervals. Report full FIT and holdout
+  energy and tensile-stress RMSE, not energy or stress on the prefix.
+  Validate the distinct F core and original force labels, finite
+  predictions and signed fit/holdout logs within the same 0.01 meV/Å
+  force tolerance. Reproduce the M control receipts before adding F.
+* Report measured costs separately. This is not a matched-time test.
+  The internal holdout is not evidence on mixed T pretraining or a
+  final test set. No GPU launch or scaling follows from these estimates.
