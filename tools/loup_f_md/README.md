@@ -65,6 +65,21 @@ This does not predict where a trajectory integrated in FP64 would go.
 No energy correction, qualification credit or timing from this tool.
 Exit 2 still means the regular 10 ps peak check failed.
 
+`LOUPFV46` prints `[S1] MIRAP-S=1` and `ZBL=3`. Use the usual `--head`
+and `--mode check` or trajectory flags. The [native two-source MIRAP-S](../loup_f_gate1/README.md#standalone-mirap-s-on-the-two-source-corpus-experimental-loupfv46)
+follows [Wu et al., S1, Table S2](https://arxiv.org/abs/2612.16718):
+6 Å radial support, 5 Å angular support, a typewise cosine-switched
+GPUMD ZBL core (S26) and no additional short-range distance transform.
+The full skin list is masked at the physical radii; no second packet
+list or angular neighbor cap is used. On system construction the engine
+folds FiLM into sender Chebyshev coefficients and merges both expert layers
+once for that composition, outside the force graph. Construct a new system
+when changing species, source or composition. Replication preserves the
+element fractions and hence the gate. Combining disconnected fragments of
+different composition can change those fractions and is **not** an
+additivity test at fixed gate. The forces and strain derivatives use fixed
+discrete species and source.
+
 LOUPFV45 prints `[S1] ACE high=1`, `[S1] ACE backbone=1` and
 `[S1] Site joint=1`. Its [additional density products](../loup_f_gate1/README.md#octupole-and-hexadecapole-orientations-experimental-loupfv45)
 use 64 more FP32 values (256 bytes) per atom than V44, with no added

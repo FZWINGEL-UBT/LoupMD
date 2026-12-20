@@ -59,6 +59,7 @@ class ParentDraw {
 public:
     int parents() const { return int(groups_.size()); }
     int eligible() const { return int(members_.size()); }
+    const std::vector<int>& members() const { return members_; }
 
     bool prepare(const std::vector<ParentKey>& keys, const std::vector<int>& pool,
                  int anchor, int quota, uint64_t seed, const std::string& mode,

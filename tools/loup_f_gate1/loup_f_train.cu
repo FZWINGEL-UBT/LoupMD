@@ -1434,6 +1434,7 @@ static void print_usage(FILE* out) {
         "                                    Eval-only unless --epochs N>0 explicit (then resume training)\n"
         "  --ace-backbone 1                 Grow V42 epoch-zero on training load only; use the matching --seed.\n"
         "  --ace-high 1                     With --ace-backbone 1, add the V45 degree-3/4 product bank.\n"
+        "  --mirap-s 1                      Standalone V46; fresh MIRAP-S from V42 epoch-zero vocabulary/E0 only.\n"
         "  --init-trunk  PATH                Transfer by Z/head-name into dataset-defined target vocab\n"
         "  --save-ckpt   PATH                Save final (live+EMA) checkpoint at end of training\n"
         "  --save-epochs PREFIX              With --eval-every 1, save PREFIX<epoch>.loupf incl. 0\n"
@@ -1652,6 +1653,7 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--angular-transport") { if (!mark("angular-transport") || !take_int(opt.cfg.angular_transport)) return false; }
         else if (a == "--ace-backbone") { if (!mark("ace-backbone") || !take_int(opt.cfg.ace_backbone)) return false; }
         else if (a == "--ace-high") { if (!mark("ace-high") || !take_int(opt.cfg.ace_high)) return false; }
+        else if (a == "--mirap-s") { if (!mark("mirap-s") || !take_int(opt.cfg.mirap_s)) return false; }
         else if (a == "--spline-knots") { if (!mark("spline-knots") || !take_int(opt.cfg.spline_knots)) return false; }
         else if (a == "--spline-degree") { if (!mark("spline-degree") || !take_int(opt.cfg.spline_degree)) return false; }
         else if (a == "--packet-gates") { if (!mark("packet-gates") || !take_int(opt.cfg.packet_gates)) return false; }
@@ -1861,6 +1863,10 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         return fail("--ace-backbone 1 requires a V42 epoch-zero training load with --epochs N>0 and unfrozen S1");
     if (has("ace-high") && (c.ace_high!=1 || c.ace_backbone!=1))
         return fail("--ace-high 1 requires --ace-backbone 1 on the same V42 epoch-zero growth");
+    if (has("mirap-s") && (c.mirap_s!=1 || c.ace_backbone || c.ace_high || opt.load_ckpt.empty() ||
+        !has("epochs") || opt.epochs<=0 || has("freeze-s1") || opt.pair_basis || opt.check_gate0a ||
+        !opt.init_trunk.empty() || !opt.mask_train_head.empty() || !opt.paired_head.empty()))
+        return fail("--mirap-s 1 requires standalone fresh training with V42 epoch-zero metadata and --epochs N>0");
     if (has("scale") && !(std::isfinite(opt.scale_override) && opt.scale_override > 0.0))
         return fail("--scale must be finite and > 0");
     if (opt.pair_basis<0 || opt.pair_basis>2)
@@ -3177,6 +3183,7 @@ static bool smoke_same_state(const LoupFModel<TrainReal>& a, const LoupFModel<Tr
         a.cfg.angular_transport != b.cfg.angular_transport ||
         a.cfg.ace_backbone != b.cfg.ace_backbone ||
         a.cfg.ace_high != b.cfg.ace_high ||
+        a.cfg.mirap_s != b.cfg.mirap_s || u.mirap_stats != v.mirap_stats ||
         a.cfg.message_pass != b.cfg.message_pass || a.cfg.refine != b.cfg.refine || a.cfg.ordered != b.cfg.ordered ||
         !std::equal(a.cfg.route, a.cfg.route + a.cfg.S, b.cfg.route) ||
         !std::equal(a.cfg.sp_z, a.cfg.sp_z + a.cfg.S, b.cfg.sp_z) ||
@@ -3311,12 +3318,17 @@ int main(int argc, char** argv) {
     Vocab vocab;
     LoupFConfig geom = opt.cfg; // fresh/smoke geometry; overwritten by checkpoint in load modes
     if (!opt.load_ckpt.empty()) {
-        if (!model.load_ckpt(opt.load_ckpt, &err, opt.cfg.ace_backbone ? &opt.seed : nullptr, opt.cfg.ace_high)) {
+        if (!model.load_ckpt(opt.load_ckpt,&err,(opt.cfg.ace_backbone || opt.cfg.mirap_s) ? &opt.seed : nullptr,
+                             opt.cfg.ace_high,opt.cfg.mirap_s)) {
             std::fprintf(stderr, "error: failed to load checkpoint '%s': %s\n", opt.load_ckpt.c_str(), err.c_str());
             return 1;
         }
         vocab = model.vocab;
         geom = model.cfg;
+        if (geom.mirap_s && (has_flag("freeze-s1") || opt.check_gate0a || opt.pair_basis)) {
+            std::fprintf(stderr,"error: MIRAP-S has no Loup S1 or pair-packet path\n");
+            return 1;
+        }
         if (load_resume && has_flag("freeze-s1")) model.cfg.freeze_s1 = opt.cfg.freeze_s1;
         std::printf("Loaded checkpoint %s (%d params, S=%d heads=%d scale=%.4f freeze_s1=%d)\n",
                     opt.load_ckpt.c_str(), model.cfg.off.total, model.cfg.S, model.cfg.n_heads,
@@ -3475,6 +3487,60 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (opt.cfg.mirap_s) {
+        // S12 on the eligible TRAIN corpus, not the sampled schedule. In
+        // particular the replay pool is a subset of fixed, never a new row.
+        const auto start=DataClock::now();
+        std::vector<unsigned char> eligible;
+        if (!opt.parent_draw.empty()) {
+            eligible.resize(train_frames.size());
+            for (int i:balanced.fixed) eligible[i]=1;
+            for (int i:parent_plan.members()) eligible[i]=1;
+        }
+        double stats[3*119]={};
+        std::fill_n(stats+119,119,HUGE_VAL);
+        std::fill_n(stats+238,119,-HUGE_VAL);
+        double* device=nullptr;
+        LFG1_CUDA_CHECK(cudaMalloc(&device,sizeof(stats)));
+        LFG1_CUDA_CHECK(cudaMemcpy(device,stats,sizeof(stats),cudaMemcpyHostToDevice));
+        std::vector<const Frame*> chunk;
+        chunk.reserve(256);
+        DevBatch<TrainReal> b;
+        size_t rows=0,atoms=0;
+        uint64_t hash=14695981039346656037ULL;
+        auto consume=[&] {
+            b.upload<true>(chunk,model.vocab);
+            model.ensure_scratch(b.B,b.N);
+            if (!rows) mirap::compile_moments<false,TrainReal>(model.cfg.S,model.d_P,nullptr,model.d_table,nullptr);
+            model.eval_mirap<TrainReal>(b,model.d_P,false,true);
+            mirap::ranges<<<1,128>>>(b.N,reinterpret_cast<TrainReal*>(model.d_mirap_q),device);
+            rows+=b.B; atoms+=b.N;
+            chunk.clear();
+        };
+        for (size_t i=0;i<train_frames.size();++i) if (eligible.empty() || eligible[i]) {
+            hash=(hash^uint64_t(i))*1099511628211ULL;
+            chunk.push_back(&train_frames[i]);
+            if (chunk.size()==256) consume();
+        }
+        if (!chunk.empty()) consume();
+        LFG1_CUDA_CHECK(cudaMemcpy(stats,device,sizeof(stats),cudaMemcpyDeviceToHost));
+        LFG1_CUDA_CHECK(cudaFree(device));
+        double max_range=1e-30;
+        for (int k=0;k<119;++k) max_range=std::max(max_range,stats[238+k]-stats[119+k]);
+        for (int k=0;k<119;++k) {
+            double span=stats[238+k]-stats[119+k];
+            if (!atoms || !std::isfinite(stats[k]) || !std::isfinite(span)) {
+                std::fprintf(stderr,"error: invalid MIRAP-S S12 statistics at descriptor %d\n",k);
+                return 1;
+            }
+            model.vocab.mirap_stats[k]=stats[k]/atoms;
+            model.vocab.mirap_stats[119+k]=span>1e-8*max_range ? 1/span : 1;
+        }
+        model.upload_mirap_stats();
+        std::printf("[MIRAP] normalization_s=%.6f frames=%zu atoms=%zu hash=%016llx\n",
+            std::chrono::duration<double>(DataClock::now()-start).count(),rows,atoms,(unsigned long long)hash);
+    }
+
     vocab = model.vocab;
     std::printf("Config: S=%d heads=%d s1_kind=%d reg=%d p_dim=%d sw=%d coll=%d tail_k=%d basis_r2=%d warp=(%.2f,%.2f) zbl=%d k2=%d H1=%d H_exp=%d rc=(%.2f,%.2f,%.2f) scale=%.4f freeze_s1=%d | params=%d | train=%zu valid=%zu test=%zu\n",
                 model.cfg.S, model.cfg.n_heads, model.cfg.s1_kind, model.cfg.s1_regime,
@@ -3502,6 +3568,7 @@ int main(int argc, char** argv) {
     std::printf("[S1] Angular transport=%d\n",model.cfg.angular_transport);
     std::printf("[S1] ACE backbone=%d\n",model.cfg.ace_backbone);
     std::printf("[S1] ACE high=%d\n",model.cfg.ace_high);
+    if (model.cfg.mirap_s) std::puts("[S1] MIRAP-S=1");
     std::printf("[S2] Bond joint=%d\n",model.cfg.bond_joint);
     std::printf("[S2] Scalar joint=%d\n",model.cfg.scalar_joint);
     if (model.cfg.matrix_depth)

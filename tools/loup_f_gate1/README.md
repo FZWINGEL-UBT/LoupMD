@@ -155,6 +155,65 @@ shared one) via `--init-trunk`. This applies to shared elements; the
 target E0 is still refit. The frozen gate-0 kernel probes only the reciprocal pair
 branch; use `loup_f_md --mode check` for end-to-end force and stress parity.
 
+### Standalone MIRAP-S on the two-source corpus (experimental LOUPFV46)
+
+Use `--mirap-s 1 --load-ckpt G-42/epoch-0.loupf --seed 42 --epochs N`
+with the same training, validation, draw and optimizer options as T. Substitute
+the corresponding seed and G archive for each paired run. This **starts a
+new model**: only the species and source order, source weights and E0 are
+retained. The loader requires the matching V42 live and EMA initialization.
+No P14, ACE, residual force scale, fitted G features or pretrained MIRAP
+weights enter the fit. Do not combine with `--init-trunk`, ACE growth or
+Loup architecture flags. To resume or evaluate V46, use `--load-ckpt`
+**without** `--mirap-s`; the frozen normalization and trained weights load
+from that archive. The marker is `[S1] MIRAP-S=1`.
+
+This implements [Wu et al., arXiv:2612.16718](https://arxiv.org/abs/2612.16718),
+Supplement S1A–C, F–G and Table S2,
+[OMat24 S input](https://github.com/mushroomfire/mirap/blob/v1.0.0/examples/omat24/input-s.toml).
+It tests the architecture, **not** the paper's training recipe. The active T
+vocabulary has 83 species. Each source selects its own W and V output rows
+and fixed E0 for a center; it does not change hidden features. Labels, loss,
+blocked SOAP, cautious Adam, schedule and EMA are the native matched recipe,
+without Muon, per-epoch reference corrections or final reference refit.
+
+* One full directed 6 Å list, with 5 Å angular support inside it, uses nine
+  Chebyshev functions, cosine envelopes and four FiLM modes per list. The
+  sender selects the radial response. All centers use widths `[16,8,6,4]`,
+  Schmidt harmonics through degree three and both smooth coordinations.
+  `[Work] s1_edges` counts the 6 Å list; `s2_edges=0` is intentional.
+* The 119 inputs are 16 scalars, 57 independent degree-one/two Gram entries,
+  16 normalized Gaunt bispectra from probes `[2,2,1]`, four 211 coupled norms,
+  four degree-three diagonals, 20 same-channel triples and both coordinations.
+  S12 uses the **initial** atom mean and inverse range, not a standard
+  deviation. As in [v1.0.0 model.py](https://github.com/mushroomfire/mirap/blob/v1.0.0/mirap/model.py),
+  a range at most `1e-8 * max(1e-30, largest_range)` uses scale one.
+  `[MIRAP]` reports seconds, frame count, atom count and the ordered ordinal
+  FNV fold. With parent draws the pass takes the ascending union of eligible
+  ordinary and mandatory TRAIN ordinals exactly once (no replay, excluded
+  siblings, validation or test rows). Other fresh fits use all TRAIN once.
+* A learned 32-vector for the center is appended before two width-128 SiLU
+  layers. The same eight softmax weights mix both layers' matrices and
+  biases. These weights come from the **frame's** mean of a separate learned
+  16-vector per species, through a 32-wide SiLU gate. Experts start as eight
+  copies of one Gaussian draw per layer. Biases and both output rows start
+  at zero, so the initial learned residual is zero. Geometry gradients pass
+  through S12 and both normalizers, not through the discrete composition.
+* The analytic repulsion is S26 with the GPUMD radii, 0.7 typewise factor
+  and 2.5 Å cap. Mode 3 uses the published code's inverse screening factor
+  `2.134563`, not the reciprocal of the rounded number in the paper. No
+  short-range distance remapping (S27). The labels have this core removed
+  once; force export and MD restore it once.
+
+`LOUPFV46` uses a 2,624-byte configuration followed by the usual head and
+E0 metadata, then 119 means and 119 inverse spans (FP64), the parameter count,
+live values and EMA values. The native 345,926-parameter layout on T is:
+radial then angular `[Gamma, Lambda, gamma, beta, u]`, shared `M1,M2,M3`,
+`V1,V2,V3`, center embedding, gate embedding, gate weights and biases by
+layer, expert W1/b1/W2/b2, then head-major element W/V rows. See `mirap.cuh`
+and `mirap_fit.cuh`. The first expert matrix is blocked at the 119/32 input
+boundary for SOAP. This is not a reader for published MIRAP potential files.
+
 ### Octupole and hexadecapole orientations (experimental LOUPFV45)
 
 Use `--ace-backbone 1 --ace-high 1` with the signed V42 G initialization,

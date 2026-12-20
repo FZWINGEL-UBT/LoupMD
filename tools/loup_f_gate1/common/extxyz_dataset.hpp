@@ -160,6 +160,8 @@ struct Vocab {
     std::vector<double> head_weights;
     // Per-head atomic reference energies e0[head * S + sp]
     std::vector<double> e0;
+    // Frozen training-atom mean and inverse span (Wu et al., S12), V46 only.
+    std::vector<double> mirap_stats;
 
     Vocab() {
         for (int z = 0; z <= MAX_Z; ++z) z_to_sp[z] = -1;
@@ -585,6 +587,33 @@ struct ZblPair {
 
 inline ZblPair make_zbl_pair(int zi, int zj, int mode) {
     ZblPair p{};
+    if (mode == 3) {
+        // GPUMD radii (Grimme et al., JCP 132, 154104 (2010), Table I,
+        // including k2=4/3), indexed by atomic number on our H..Ac domain.
+        // Wu et al. arXiv:2612.16718 S26; constants at mirap v1.0.0
+        // mirap/common/constants.py and _zbl_charges in mirap/model.py.
+        static constexpr double radius[] = {0,
+            .426667,.613333,1.6,1.25333,1.02667,1.,.946667,.84,.853333,.893333,
+            1.86667,1.66667,1.50667,1.38667,1.46667,1.36,1.32,1.28,2.34667,2.05333,
+            1.77333,1.62667,1.61333,1.46667,1.42667,1.38667,1.33333,1.32,1.34667,1.45333,
+            1.49333,1.45333,1.53333,1.46667,1.52,1.56,2.52,2.22667,1.96,1.85333,
+            1.76,1.65333,1.53333,1.50667,1.50667,1.44,1.53333,1.64,1.70667,1.68,
+            1.68,1.64,1.76,1.74667,2.78667,2.34667,2.16,1.96,2.10667,2.09333,
+            2.08,2.06667,2.01333,2.02667,2.01333,2.,1.98667,1.98667,1.97333,2.04,
+            1.94667,1.82667,1.74667,1.64,1.57333,1.54667,1.48,1.49333,1.50667,1.76,
+            1.73333,1.73333,1.81333,1.74667,1.84,1.89333,2.68,2.41333,2.22667
+        };
+        static_assert(sizeof(radius)/sizeof(double)==MAX_Z+1);
+        p.rs = std::min(2.5, .7*(radius[zi]+radius[zj]));
+        const double inv_a = 2.134563*(std::pow(double(zi),.23)+std::pow(double(zj),.23));
+        constexpr double w[] = {.18175,.50986,.28022,.02817};
+        constexpr double b[] = {3.1998,.94229,.4029,.20162};
+        for (int k=0;k<4;++k) {
+            p.weight[k] = .5*14.399645*zi*zj*w[k];
+            p.y[k] = -b[k]*inv_a;
+        }
+        return p;
+    }
     p.rs = mode == 2 ? 1.8 * std::sqrt(kCovRad[zi]*kCovRad[zj])
                      : 0.65 * (kCovRad[zi]+kCovRad[zj]);
     p.zz = double(zi*zj);
@@ -625,6 +654,21 @@ __host__ __device__ inline void eval_shifted_zbl(const ZblPair& p, double r, dou
     }
     v = n/r;
     dv_dr = -(dn/p.rs + v)/r;
+}
+
+// Directed half energy. S26 switches from r=0, without an S27 takeover
+// for OMat24. Derive the force from that same cosine and exponential sum.
+__host__ __device__ inline void eval_mirap_zbl(const ZblPair& p,double r,double& v,double& dv) {
+    if (r>=p.rs) { v=dv=0; return; }
+    double u=0, du=0;
+    for (int k=0;k<4;++k) {
+        const double a = p.weight[k]*exp(p.y[k]*r);
+        u+=a; du+=p.y[k]*a;
+    }
+    const double t=3.14159265358979323846/p.rs;
+    const double f=.5*(1+cos(t*r));
+    v=u*f/r;
+    dv=(du*f-.5*t*sin(t*r)*u-v)/r;
 }
 
 struct ZblTable {
@@ -777,8 +821,9 @@ inline void precompute_frame_zbl(Frame& f, const ZblTable& core) {
             double r2 = dx*dx + dy*dy + dz*dz;
             if (r2 >= p.rs*p.rs) continue;
             double r = std::sqrt(r2), v, dv;
-            if (core.mode == 2) eval_shifted_zbl(p,r,v,dv);
-            else eval_legacy_zbl(p,r,v,dv);
+             if (core.mode == 2) eval_shifted_zbl(p,r,v,dv);
+            else if (core.mode == 3) eval_mirap_zbl(p,r,v,dv);
+             else eval_legacy_zbl(p,r,v,dv);
             if (v == 0.0 && dv == 0.0) continue;
             f.E_zbl += v;
             // v already has 0.5 factor -> total pair potential is 2*v, so dE/dd_ij = 2*dv * d/r

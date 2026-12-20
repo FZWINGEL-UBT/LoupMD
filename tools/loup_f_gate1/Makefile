@@ -13,6 +13,8 @@ TARGETS := $(BIN_DIR)/loup_f_train $(BIN_DIR)/loup_f_train_f64 $(BIN_DIR)/gate1a
 GATE0_HDRS := ../loup_f_gate0/common/cuda_helpers.cuh ../loup_f_gate0/common/spline_lut.hpp ../loup_f_gate0/gate0a/b2p14_math.cuh ../loup_f_gate0/gate0a/b2p14_kernels.cuh
 COMMON_HDRS := common/extxyz_dataset.hpp common/loup_f_dual.cuh common/loup_f_soap.cuh common/loup_f_soap_kernels.cuh loup_f_model.cuh message.cuh radial.cuh refine.cuh relay.cuh pooled.cuh compact.cuh site_joint.cuh angular.cuh ace.cuh ace_high.cuh ace_mix.cuh $(GATE0_HDRS)
 
+COMMON_HDRS += mirap.cuh mirap_moments.cuh mirap_descriptor.cuh mirap_fit.cuh
+
 .PHONY: all clean
 
 all: $(TARGETS)
