@@ -15,6 +15,20 @@ This is a new three-fit diagnostic, not an extension of the [12-cell nested stud
 2. [2,046 fixed pairs](MEDIUM_GAP.md): TRAIN, DEV and DEV−TRAIN; same 10,000 paired-group resamples and intervals. Require shared-site parity with DEV before interpretation.
 3. Physics: V47 terminal only against archived S and B, unchanged thresholds and starting states. Six nominal plus six 0.8 Å contact tests, FP64 force and six-strain finite differences, net and O(3) checks. Quarantine numerical failures; never run unsafe motion. For all six safe starts, signed MatPES STO-40 and Si12O4 frame 0, FP32 graph skin 0.5 Å, 300 K initial seed 42, 1 fs Verlet, 10 ps, per-step logs. Use the same-run 200 fs prefix and require peak absolute PE+KE change ≤0.02 meV/atom on every start. Preserve early failures and report paired peaks. No retries.
 
+## Training result
+
+All three starts reached the unique 98,304-update terminal on the assigned GPU; no retries, interruptions or early releases. All three guard processes exited 0. The [training receipt](medium_e24.json) (`58cfd7db8c53d0231af57fe65594dc88131723eb257fe150f1184640a02bc32f`) binds each final checkpoint to the [72 epoch records](medium_e24.csv) (`d3bd331523abe6bebce6c16e0ec39e482fbfef2c4c40d9f9e646f1d50319b743`).
+
+| Seed | Host | M train / wall (s) | Archived S train / wall (s) | M / S train | Atoms | Radial edges |
+|---|---|---:|---:|---:|---:|---:|
+| 42 | trillian | 2342.485936 / 2415.102221 | 422.806190 / 487.597769 | 5.54× | 304,010,124 | 12,192,760,642 |
+| 43 | leto | 1357.095868 / 1429.269240 | 345.612908 / 410.794886 | 3.93× | 304,003,071 | 12,192,152,078 |
+| 44 | leeloo | 1330.922189 / 1400.493434 | 346.620792 / 412.166470 | 3.84× | 304,014,026 | 12,192,868,454 |
+
+Wall includes parsing, S12, internal validation and writes, not queueing, guard checks or external inference. Native train time per update was 23.83, 13.81 and 13.54 ms. The ratios describe these fits only, especially seed 44 where S ran on leto rather than leeloo.
+
+All 72 ordered draws, parent streams and work records matched archived S, as did initial energy zeros, species order and S12 eligibility (`ca4339cd6a5abccb`). Angular counts in the table of epoch records are the signed census values; the native work log directly measures total S1, S2 and tail edges. M's own frozen normalization and seeded weights are not S's. Every parameter group moved in live and EMA, with zero reported guarded or excess SOAP blocks. Checkpoints 1–24 were rehashed against the table, and every final matched epoch 24 byte for byte. Internal VALID is retained for audit only.
+
 ## Admission and reproduction
 
 The [launcher](../../tools/loup_f3r_screen/medium_t24.py) runs in private `/mnt/homes/zwingel/loup-f3r-medium-e24`. Link signed MT24 `docs`, `capacity.csv`, `rotate_{input.bin,draw.csv,hist.csv,uptake.csv}` and `census.json`, and V47 `source.tar`, `src86`, `src89` from `loup-f3r-kernel/mirap47`. Preserve the archived MT72 readers and byte extractor `s29_bridge.py` under `tools/loup_f3r_screen` next to the launcher. Use private `tmp`, `cache`, `smoke`, `pending`, `runs`; all temporary paths and caches stay below this root. Native release `3d548451a94f33ac45ee67874d8cc16ebf0770e9`; `build.json` SHA-256 `1039c5b08a7bf9867173f2828173fa3c6519dc2f135c21143c5da1a9b0831a6a`.
