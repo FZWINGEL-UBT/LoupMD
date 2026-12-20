@@ -23,7 +23,9 @@ def study(training,dose,mt):
     run = load(ROOT/'results/p_e24.json',training)
     prep = load(ROOT/'prepared.json',run['prepared'])
     build = load(ROOT/'build.json',prep['build'])
-    require(run['build']==build and build['pin']==SOURCE and run['release']==prep['release']==M5 and
+    require(run['recipe']==prep['recipe']=='P' and
+            run['controls']==prep['controls']=={'BT':historical.E24,'MT':mt['training']} and
+            run['build']==build and build['pin']==SOURCE and run['release']==prep['release']==M5 and
             run['proof']==prep['proof']==dose['proof'] and run['draw']==prep['draw']==dose['draw'] and
             run['epochs']==prep['epochs']==24 and run['boundary']==prep['boundary']==reader['AUDIT'],
             'different sampling proof, schedule or engine')
@@ -39,9 +41,6 @@ def study(training,dose,mt):
 
 def forecasts(args,dose,mt,errors,ref,original):
     driver,models,run = study(args.training,dose,mt)
-    if args.stage=='predict':
-        reader['predict'](args,driver,models,panels={'matched':old.PROBE/'pool.xyz'})
-        return
     folder = Path('predictions24')
     proof = load(folder/'predictions.json',args.predictions)
     dev = load(DEV/'p_development_e24.json',args.development)
@@ -80,7 +79,8 @@ def main():
             mt['estimator']==digest(historical.SCORE),'different signed control')
     args.dose,args.epochs = archive['dose'],24
     if args.stage=='predict':
-        forecasts(args,dose,mt,None,None,None)
+        driver,models,_ = study(args.training,dose,mt)
+        reader['predict'](args,driver,models,panels={'matched':old.PROBE/'pool.xyz'})
         return
     ref = old.report.pilot_panel(old.report.labels(old.PROBE/'pool.xyz'))
     require(np.array_equal(ref.length,sites.ravel()),'changed sites')
