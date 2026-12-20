@@ -73,3 +73,32 @@ projected products into those site inputs](../../tools/loup_f_gate1/README.md#le
 do not count them as a new feature. Unlike a constant reference, a linear
 **feature** path changes derivatives and needs a separate matched fit, exact
 force/stress adjoints, and MD checks. The present diagnostic cannot validate it.
+
+## Private CPU replay
+
+Use the signed workstation home `/mnt/homes/zwingel`, no GPU, a fresh private
+directory directly inside it, and the approved NumPy environment. From
+`tools/loup_f3r_data` in the matching checkout, with `PY` an absolute path
+to that Python and `RELEASE` the independently received SHA-256 of
+`loup-f3r-ceiling-run-v1/results/ceiling.json`:
+
+```sh
+umask 077
+export CUDA_VISIBLE_DEVICES='' OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+tools=$PWD
+work=$(mktemp -d /mnt/homes/zwingel/ceiling-e0.XXXXXXXX) || exit 1
+cd "$work" || exit 1
+export TMPDIR=$PWD
+"$PY" -B "$tools/ceiling_e0.test.py" &&
+"$PY" -B "$tools/ceiling_e0.py" "$RELEASE"
+```
+
+The [analyzer](../../tools/loup_f3r_data/ceiling_e0.py) pins
+`loup-f3r-ceiling-v1/manifest.json` to
+`88a4bb1b03d12efa28d1326b0972849a87eb377adc9890ad3b1d6fcc405f9b84`.
+It reads the data ledgers and signed terminal runs in place. Its exclusive
+output `ceiling_e0.json` contains aggregate scores, per-seed RMSE reconciliation
+and provenance, not model parameters, fitted offsets or per-frame residuals.
+The coefficient digest uses little-endian FP64 additive shifts in alphabetical
+element order, then C/P and seed order. Preserve the same numerical environment
+for bit-level reproduction. No partial campaign is scored.
