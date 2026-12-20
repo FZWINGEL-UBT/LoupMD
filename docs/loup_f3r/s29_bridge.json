@@ -1,0 +1,391 @@
+{
+  "admission": "83ef82b79335f0d2f2e5c4e1cb5103427c75f630c2cf65c062e03c37d0dc14e6",
+  "scope": "First T24 update only; direct native API, not trainer CLI or a refit",
+  "samples": {
+    "42": {
+      "receipt": "4a19cb05e74b590e804ecfa6be7e33426effb9f0c267e782768f0dbb134305a6",
+      "fit": {
+        "host": "trillian",
+        "device": "GPU-f84d5e4d-89e2-71a1-53b8-7dd5aa731afb, 595.99.02, 8.6",
+        "commands": [
+          [
+            "/mnt/homes/zwingel/loup-f3r-t24-bridge/BT/probe",
+            "/mnt/homes/zwingel/loup-f3r-rotate-e24/runs/BT-42/epoch-0.loupf",
+            "raw/BT-old"
+          ],
+          [
+            "/mnt/homes/zwingel/loup-f3r-t24-bridge/recipe/probe",
+            "/mnt/homes/zwingel/loup-f3r-rotate-e24/runs/BT-42/epoch-0.loupf",
+            "raw/BT-new"
+          ],
+          [
+            "/mnt/homes/zwingel/loup-f3r-t24-bridge/recipe/probe",
+            "/mnt/homes/zwingel/loup-f3r-mt-e24/runs/MT-42/epoch-0.loupf",
+            "raw/MT-new"
+          ],
+          [
+            "/mnt/homes/zwingel/loup-f3r-t24-bridge/MT/probe",
+            "/mnt/homes/zwingel/loup-f3r-mt-e24/runs/MT-42/epoch-0.loupf",
+            "raw/MT-old"
+          ]
+        ],
+        "pins": {
+          "BT": "f4c0b4dafaa2a0d71046cd80d4c3657eb74915149ca23f1372a16177f9946a27",
+          "MT": "0a46836a34a3e2091f30061e83ed8ad09897b943529064c73fd5a4644a371a57",
+          "recipe": "6e99fdde732b4b234d44612302e59a7b58828bc4d90aedd1201379f197ce66bc"
+        },
+        "admission": "83ef82b79335f0d2f2e5c4e1cb5103427c75f630c2cf65c062e03c37d0dc14e6",
+        "script": "db8fc2e5cc28846a0954e04a57a63fee55c2da5f14a64d34b229396a790ebe47",
+        "raw": {
+          "BT-new-0.step": "d0c8408b3fc124869168e7f510bf6dd64d68abe321a919e0d5adf5c54b5b9c13",
+          "BT-new-0.zero": "0e9fbe418c15873b4eacbde61ed8df6dcbf88d037e8c5a612fd548308ac8c939",
+          "BT-new-1.step": "87a83be285a37867ec8e9aa78d344d973549caf900d6b5b489d4b1502b08b37a",
+          "BT-new-2.step": "f9eb04ecfea32f0bc6dbdfd1fb2becb544fd409320aba7fa93702d0d13324e1e",
+          "BT-new-3.step": "23c9b51d2cf15657c097148a68540e723e54975112e64507b9cb0eedff7707a7",
+          "BT-new.bin": "dea66e7f1e3dba7a59b5c4009e0fb5d05377253899e60acd3b465b7097efa82d",
+          "BT-new.log": "307fba3f1f10938fa30a9216d4b9b0edf9e34d89f7b977c453a895045ff4f249",
+          "BT-old-0.step": "dadf129d93084a55a99ae74040036bf5954e856c505f061f4dc27f26cb173c97",
+          "BT-old-0.zero": "0e9fbe418c15873b4eacbde61ed8df6dcbf88d037e8c5a612fd548308ac8c939",
+          "BT-old-1.step": "7a1deed7e1bc2a900fe8aab05748a2017c43bfd5d14a57543c7916aa86e5f921",
+          "BT-old-2.step": "2b38af7ca83862cf4587612c1b139813825728d53bf54b57c258daa08c17307e",
+          "BT-old-3.step": "d8bacbd4741d0903212b2e7e2db2bfd7d8618836242118b06611b0b2fa18a441",
+          "BT-old.bin": "212bbe5013c77145a400c508f11d85d1b426eb248d057c0feaf6923cf723bdc5",
+          "BT-old.log": "22c06c93e278c26728a0a14206017fcd1db88e1ecb16e3249408b9af1b448cad",
+          "MT-new-0.step": "deb36fe0fc2134f0755d88fa6c045c4667cf9758286ce9dd2c812cb9d286aa03",
+          "MT-new-0.zero": "4c7467e78a8625c27cbeff35c1ef4bc317cd08601faa4c954bd4433b31d9c31b",
+          "MT-new-1.step": "008cf9c42351bc77f5a5c4df828a522682a2809bc14774f367a32473118faa01",
+          "MT-new-2.step": "617b8c9e21120ae7701e114fbf1c51bcc26ea28071cb2eefd5233fc40223b71e",
+          "MT-new-3.step": "36dfa8a0b5b166462cdb09d4336a895b7cf1b8fd955f79fd3674b7f3af69f8f4",
+          "MT-new.bin": "3a116b8100391b5e0c0699faba20acea3717c8b7df92d1d4c20b82df4a9c00b6",
+          "MT-new.log": "e949e045f8e6fe516b992c0695fd29b759d4d65bc6796d4bc1e5eeaeb2949e22",
+          "MT-old-0.step": "41541b86d1bcb22b812e8eb0a00051c15089db6bdf34c2b5313b103060429130",
+          "MT-old-0.zero": "4c7467e78a8625c27cbeff35c1ef4bc317cd08601faa4c954bd4433b31d9c31b",
+          "MT-old-1.step": "70ea1da03db328c79c1cf6f2c375d466392203d65ee39896cc22a959dc92883c",
+          "MT-old-2.step": "6ecb7eabd98dc297fa4c3786add80045c514a77c7a09a9472691f24f7c832c6d",
+          "MT-old-3.step": "018fc1ae9b7bec678e0412e06ca4c382d7c834859d25e86b4df3e9ff128207d1",
+          "MT-old.bin": "3cddd35e3fb0209b1458becf254b6633801cdb6f17456120fa49980fa18de628",
+          "MT-old.log": "58a98575a434a722b2667f7ddff3eae3437cc484c9b8df150e968218a72672b5"
+        }
+      },
+      "scores": {
+        "BT": {
+          "parameters": 778123,
+          "losses": {
+            "old": [
+              15496.762459051042,
+              15496.762450796437,
+              15496.762494118015,
+              15496.762430501904
+            ],
+            "new": [
+              15496.762533067309,
+              15496.762422308038,
+              15496.762477130795,
+              15496.76248584289
+            ]
+          },
+          "loss": {
+            "reference_rms": 15496.762459051042,
+            "old_noise_rms": 3.5066972486674786e-05,
+            "new_noise_rms": 0.00011075927068304736,
+            "rms": 7.40162668080302e-05,
+            "relative_rms": 4.776240650497952e-09,
+            "signed_mean": 7.40162668080302e-05,
+            "max_abs": 7.40162668080302e-05,
+            "threshold": 0.15496762459051044,
+            "passed": true
+          },
+          "gradient": {
+            "reference_rms": 14.497254134666935,
+            "old_noise_rms": 4.294516521654398e-06,
+            "new_noise_rms": 3.929203170875732e-06,
+            "rms": 3.889453939172698e-06,
+            "relative_rms": 2.6828900859728605e-07,
+            "signed_mean": -1.154736173541548e-08,
+            "max_abs": 0.00103759765625,
+            "threshold": 0.0002899450826933387,
+            "passed": true
+          },
+          "live_step": {
+            "reference_rms": 4.313151525553222e-07,
+            "old_noise_rms": 1.1033709921308078e-07,
+            "new_noise_rms": 1.1124666284205132e-07,
+            "rms": 1.0993242311354264e-07,
+            "relative_rms": 0.2548772572960842,
+            "signed_mean": -1.577044276055284e-11,
+            "max_abs": 2.810731530189514e-06,
+            "threshold": 3.33739988526154e-07,
+            "passed": true
+          },
+          "ema_step": {
+            "reference_rms": 3.5247876766093797e-07,
+            "old_noise_rms": 9.029734287158966e-08,
+            "new_noise_rms": 9.103783858537832e-08,
+            "rms": 8.996750555486622e-08,
+            "relative_rms": 0.2552423402745473,
+            "signed_mean": -1.2406104963399275e-11,
+            "max_abs": 2.300366759300232e-06,
+            "threshold": 2.7311351575613496e-07,
+            "passed": true
+          },
+          "passed": true
+        },
+        "MT": {
+          "parameters": 345926,
+          "losses": {
+            "old": [
+              29793.190084147936,
+              29793.190084147944,
+              29793.190084147987,
+              29793.19008414795
+            ],
+            "new": [
+              29793.190084147987,
+              29793.190084147944,
+              29793.190084147936,
+              29793.19008414796
+            ]
+          },
+          "loss": {
+            "reference_rms": 29793.190084147936,
+            "old_noise_rms": 5.093170329928398e-11,
+            "new_noise_rms": 5.093170329928398e-11,
+            "rms": 5.093170329928398e-11,
+            "relative_rms": 1.7095082183355455e-15,
+            "signed_mean": 5.093170329928398e-11,
+            "max_abs": 5.093170329928398e-11,
+            "threshold": 0.2979319008414794,
+            "passed": true
+          },
+          "gradient": {
+            "reference_rms": 1.9971332104468342,
+            "old_noise_rms": 1.722705791537626e-07,
+            "new_noise_rms": 1.690367423581716e-07,
+            "rms": 1.708362725212617e-07,
+            "relative_rms": 8.554074992475799e-08,
+            "signed_mean": 2.622586600194607e-10,
+            "max_abs": 2.288818359375e-05,
+            "threshold": 3.994266420893669e-05,
+            "passed": true
+          },
+          "live_step": {
+            "reference_rms": 2.2303701737229903e-07,
+            "old_noise_rms": 7.613406377603299e-13,
+            "new_noise_rms": 5.391707256678672e-13,
+            "rms": 3.9787450272484055e-13,
+            "relative_rms": 1.7838944737173308e-06,
+            "signed_mean": 1.325938646459698e-15,
+            "max_abs": 1.4496492894977564e-10,
+            "threshold": 2.28402191328099e-12,
+            "passed": true
+          },
+          "ema_step": {
+            "reference_rms": 1.8248483068959284e-07,
+            "old_noise_rms": 6.22951916942475e-13,
+            "new_noise_rms": 4.4116100388646336e-13,
+            "rms": 3.2560793516777434e-13,
+            "relative_rms": 1.7843013796671914e-06,
+            "signed_mean": 1.0745252492098923e-15,
+            "max_abs": 1.1861089888043352e-10,
+            "threshold": 1.868855750827425e-12,
+            "passed": true
+          },
+          "passed": true
+        }
+      }
+    },
+    "43": {
+      "receipt": "25d4af6a39a00ff067fcba19f8afd773f9dd57a4840dd995e7c59cb13d3a1852",
+      "fit": {
+        "host": "leeloo",
+        "device": "GPU-6e9769e7-eabd-979d-6ebd-030c76235faf, 595.99.02, 8.9",
+        "commands": [
+          [
+            "/mnt/homes/zwingel/loup-f3r-t24-bridge/BT/probe",
+            "/mnt/homes/zwingel/loup-f3r-rotate-e24/runs/BT-43/epoch-0.loupf",
+            "raw/BT-old"
+          ],
+          [
+            "/mnt/homes/zwingel/loup-f3r-t24-bridge/recipe/probe",
+            "/mnt/homes/zwingel/loup-f3r-rotate-e24/runs/BT-43/epoch-0.loupf",
+            "raw/BT-new"
+          ],
+          [
+            "/mnt/homes/zwingel/loup-f3r-t24-bridge/recipe/probe",
+            "/mnt/homes/zwingel/loup-f3r-mt-e24/runs/MT-43/epoch-0.loupf",
+            "raw/MT-new"
+          ],
+          [
+            "/mnt/homes/zwingel/loup-f3r-t24-bridge/MT/probe",
+            "/mnt/homes/zwingel/loup-f3r-mt-e24/runs/MT-43/epoch-0.loupf",
+            "raw/MT-old"
+          ]
+        ],
+        "pins": {
+          "BT": "f4c0b4dafaa2a0d71046cd80d4c3657eb74915149ca23f1372a16177f9946a27",
+          "MT": "0a46836a34a3e2091f30061e83ed8ad09897b943529064c73fd5a4644a371a57",
+          "recipe": "6e99fdde732b4b234d44612302e59a7b58828bc4d90aedd1201379f197ce66bc"
+        },
+        "admission": "83ef82b79335f0d2f2e5c4e1cb5103427c75f630c2cf65c062e03c37d0dc14e6",
+        "script": "db8fc2e5cc28846a0954e04a57a63fee55c2da5f14a64d34b229396a790ebe47",
+        "raw": {
+          "BT-new-0.step": "03946c97627db3bf072109a4e351c1dcd877a032d5f05618876fcb9e27b95a0d",
+          "BT-new-0.zero": "3946905dcf2f035ad6f44b51515d5c54e517ac2e5a5b252ea73e48890bb73c30",
+          "BT-new-1.step": "714423045efb26d1a18bad7a274faf237505de4aa4ff051f0207ac4ef7d29c1e",
+          "BT-new-2.step": "e21c150ecf1d166ac4f92685ffa5177912716a8d59c094115caa4bf239a519f1",
+          "BT-new-3.step": "a606cabcaa686189354656bf5b306dea8145205b154bb0d96652af268cba236e",
+          "BT-new.bin": "dd4f5494c10efe9985da65cb3997f74a005897da2272aab43a489ef6b04f68d0",
+          "BT-new.log": "1e67bccd4178a0a3c873dbb005ba36b2906294c6eb0a67dda71729e46953fcfd",
+          "BT-old-0.step": "07ca01f3457f691068bacb738f729558bad3e579d0d501e82e543621fdb5579f",
+          "BT-old-0.zero": "3946905dcf2f035ad6f44b51515d5c54e517ac2e5a5b252ea73e48890bb73c30",
+          "BT-old-1.step": "50d5b91c967541c872c93d8796a7e3f18172de0a2ec6ec6306b53bcf60cd533b",
+          "BT-old-2.step": "378df380a65e5297a6179aa69abe7c8f48c371b93a373dd401368582f9dfb716",
+          "BT-old-3.step": "aaad67c24944c0fce54431ba4698768fb0fecfe1fc77f63787d339fef13d5e73",
+          "BT-old.bin": "ed4d6b1fcade8e401fdf4d6469e464c650e60015ddd97f6102add13090c867fc",
+          "BT-old.log": "0c85b80512f21d659be7b67a7809fc68155a3cea3f401e9e36e32462fcde01e1",
+          "MT-new-0.step": "f3781f733d9226db59d0495bfd14b54234a67bd6a183442a1ea40d6d06930e42",
+          "MT-new-0.zero": "8198761af848d90995b422ba8fe27b53eda4ce2c9efd9aa674d71ba59af315ad",
+          "MT-new-1.step": "ec1bc5b46a5b246c5a960f29f5611a17ef5d70705e476b1be00d7de152ee45e3",
+          "MT-new-2.step": "8b9881d23dacb946d7dbfb84ba9a96c6c047a9193fb568f093312b6708466e7f",
+          "MT-new-3.step": "a9cd4d0ac44424aa3990ef6f861f76fb02e2b2cf5226d6573f59c7d9038de9b4",
+          "MT-new.bin": "452f2b31903ae2bab21445cece86f373133d7b35feb0e2df9bfc6d90f038f307",
+          "MT-new.log": "70f6136436b34d93824c308a5c8488f8217aefc0ff9313dc912eae8a510fe4ed",
+          "MT-old-0.step": "c88f60f18383fc3b6623d3c27dfda0f00d8af1af2082670ca0ec02e5f7731fd4",
+          "MT-old-0.zero": "8198761af848d90995b422ba8fe27b53eda4ce2c9efd9aa674d71ba59af315ad",
+          "MT-old-1.step": "26410bcafe0fe69b38b533555fddd04cc8109bfc36f71a6a16dd5850f72e7c97",
+          "MT-old-2.step": "9e79dc0f907dd236637f315dac943c56b88797b1fb035829f94f431add53ffce",
+          "MT-old-3.step": "176382d87c0a49aa63ab4fc80c533be63e9d6d4e989a0f82106d543f9d84ce23",
+          "MT-old.bin": "b0cebaef4c79482ad2d390a5de0a5067b18bd8323a6adcd8d17302f9b1c32ed8",
+          "MT-old.log": "6cff004d81135c700e91d3d0991ac6671602c84b3d099faa7f575274cdf0f02f"
+        }
+      },
+      "scores": {
+        "BT": {
+          "parameters": 778123,
+          "losses": {
+            "old": [
+              13063.357146200855,
+              13063.357019355615,
+              13063.357070137568,
+              13063.357119231496
+            ],
+            "new": [
+              13063.357090696622,
+              13063.357137214767,
+              13063.357081966164,
+              13063.357092772683
+            ]
+          },
+          "loss": {
+            "reference_rms": 13063.357146200855,
+            "old_noise_rms": 0.00012684523971984163,
+            "new_noise_rms": 4.651814560929779e-05,
+            "rms": 5.550423338718247e-05,
+            "relative_rms": 4.248849110224661e-09,
+            "signed_mean": -5.550423338718247e-05,
+            "max_abs": 5.550423338718247e-05,
+            "threshold": 0.13063357146200855,
+            "passed": true
+          },
+          "gradient": {
+            "reference_rms": 12.187611282103058,
+            "old_noise_rms": 2.921548613338471e-06,
+            "new_noise_rms": 3.0882499898811674e-06,
+            "rms": 2.946952038139284e-06,
+            "relative_rms": 2.417989850453096e-07,
+            "signed_mean": -1.093445633924826e-08,
+            "max_abs": 0.000640869140625,
+            "threshold": 0.00024375222564206118,
+            "passed": true
+          },
+          "live_step": {
+            "reference_rms": 4.3026217969246077e-07,
+            "old_noise_rms": 1.1866244892768584e-07,
+            "new_noise_rms": 1.1647815403624914e-07,
+            "rms": 1.1753102692195302e-07,
+            "relative_rms": 0.2731614175476935,
+            "signed_mean": -1.3189767576455892e-10,
+            "max_abs": 2.7529895305633545e-06,
+            "threshold": 3.559873467830575e-07,
+            "passed": true
+          },
+          "ema_step": {
+            "reference_rms": 3.510351761367257e-07,
+            "old_noise_rms": 9.71040616589232e-08,
+            "new_noise_rms": 9.532638572329324e-08,
+            "rms": 9.618133848938841e-08,
+            "relative_rms": 0.273993448599369,
+            "signed_mean": -1.0521709366188786e-10,
+            "max_abs": 2.253800630569458e-06,
+            "threshold": 2.913121849767696e-07,
+            "passed": true
+          },
+          "passed": true
+        },
+        "MT": {
+          "parameters": 345926,
+          "losses": {
+            "old": [
+              20570.606675064984,
+              20570.60667506497,
+              20570.606675064977,
+              20570.60667506499
+            ],
+            "new": [
+              20570.60667506499,
+              20570.60667506498,
+              20570.606675064973,
+              20570.606675065
+            ]
+          },
+          "loss": {
+            "reference_rms": 20570.606675064984,
+            "old_noise_rms": 1.4551915228366852e-11,
+            "new_noise_rms": 1.8189894035458565e-11,
+            "rms": 7.275957614183426e-12,
+            "relative_rms": 3.537065157637331e-16,
+            "signed_mean": 7.275957614183426e-12,
+            "max_abs": 7.275957614183426e-12,
+            "threshold": 0.20570606675064987,
+            "passed": true
+          },
+          "gradient": {
+            "reference_rms": 1.151369316915171,
+            "old_noise_rms": 1.0236980267938975e-07,
+            "new_noise_rms": 1.0308615227480096e-07,
+            "rms": 1.0295565092340689e-07,
+            "relative_rms": 8.942017944272898e-08,
+            "signed_mean": 1.3085469061560417e-10,
+            "max_abs": 9.5367431640625e-06,
+            "threshold": 2.3027386338303425e-05,
+            "passed": true
+          },
+          "live_step": {
+            "reference_rms": 2.216118045226362e-07,
+            "old_noise_rms": 5.299571794897736e-14,
+            "new_noise_rms": 6.99512931890326e-14,
+            "rms": 2.0384924819332747e-14,
+            "relative_rms": 9.198483295257207e-08,
+            "signed_mean": -3.265909327019534e-17,
+            "max_abs": 5.229594535194337e-12,
+            "threshold": 2.098538795670978e-13,
+            "passed": true
+          },
+          "ema_step": {
+            "reference_rms": 1.813187474467422e-07,
+            "old_noise_rms": 4.344253176167663e-14,
+            "new_noise_rms": 5.733510325621727e-14,
+            "rms": 1.7056287147618063e-14,
+            "relative_rms": 9.406797359786481e-08,
+            "signed_mean": -1.8486279209544533e-17,
+            "max_abs": 4.291678123991005e-12,
+            "threshold": 1.720053097686518e-13,
+            "passed": true
+          },
+          "passed": true
+        }
+      }
+    }
+  },
+  "passed": true
+}

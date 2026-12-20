@@ -1,0 +1,128 @@
+{
+  "scope": "CPU first-batch admission only",
+  "release": "cf9e3c0c78883fbf68079a4d7107e57500901b1b7148a6bb4cc48c2d79e3c7a4",
+  "proof": "c452fdd243c3c8a7a89e182a4a86b2d296d940f1103c810d265804ec077b0071",
+  "recipe": "1c10e9fae67cb036cbacb5829ed4df9b593eeb38",
+  "native_qa": "14daad563c390ecc8f378ba0a54bbd186f6a0a7347da4514cd538795cb432afb",
+  "builds": {
+    "BT": {
+      "package": "/mnt/homes/zwingel/loup-f3r-kernel/backbone44",
+      "manifest": "33c09a9999092b96c49bf0d2c65456a0fa1deedbea7b6ceaf2b19bc0f8ae230c",
+      "archive": "7626e8f9e89dd8f5513bf9b79dbb610be5ad024fbc2f2c731c2b7e7b60232e37",
+      "compile": [
+        "g++",
+        "-O2",
+        "-std=c++17",
+        "-pthread",
+        "-D__host__=",
+        "-D__device__=",
+        "-D__forceinline__=inline",
+        "-x",
+        "c++",
+        "-IBT/tools/loup_f_gate1",
+        "s29_bridge.cu",
+        "-o",
+        "BT/reader"
+      ],
+      "reader": "667298ca826f9c210d5e1be0b0db4e4fdc4e26d2e74f512c74ca4d9381cf99aa"
+    },
+    "MT": {
+      "package": "/mnt/homes/zwingel/loup-f3r-kernel/mirap46",
+      "manifest": "2c53dc1fb47811c49603fc30934eef90cd8e100226c6567aadc821e1f527f925",
+      "archive": "7b7f565058765536a69ae468c71bc1394054420a246bc06fe9635cea31463f65",
+      "compile": [
+        "g++",
+        "-O2",
+        "-std=c++17",
+        "-pthread",
+        "-D__host__=",
+        "-D__device__=",
+        "-D__forceinline__=inline",
+        "-x",
+        "c++",
+        "-IMT/tools/loup_f_gate1",
+        "s29_bridge.cu",
+        "-o",
+        "MT/reader"
+      ],
+      "reader": "5ad729df62e7308eeca2c2fe1b7d1d9489083b30664e8a99388e93fafe83baac"
+    },
+    "recipe": {
+      "package": "/mnt/homes/zwingel/loup-f3r-kernel/recipe",
+      "manifest": "a6fc10b12dbafe29f4ac8bdb7f73f26c8004d686d46841c3156b247d8fe2fe4c",
+      "archive": "0f5059c569692700f60605d52b6342b2d24e8d2acd982f0115676784ada86261",
+      "compile": [
+        "g++",
+        "-O2",
+        "-std=c++17",
+        "-pthread",
+        "-D__host__=",
+        "-D__device__=",
+        "-D__forceinline__=inline",
+        "-x",
+        "c++",
+        "-Irecipe/tools/loup_f_gate1",
+        "s29_bridge.cu",
+        "-o",
+        "recipe/reader"
+      ],
+      "reader": "5ad729df62e7308eeca2c2fe1b7d1d9489083b30664e8a99388e93fafe83baac"
+    }
+  },
+  "samples": {
+    "42": {
+      "inputs": {
+        "matpes.xyz": "a380bd3ad8147a11da9954c0c0bfbda5f7c02c2312fa3f629b827f8824370aae",
+        "omat24.xyz": "776b3ed8b0e895dd620f675c2bd25df82263cf62a8dc2524c1e0976a3ae8a3cd",
+        "order.txt": "03806abac4b4e8ee67eb0c143944fa8e5757e66f3478e4b72e21a3a97efb11b2",
+        "vocab.txt": "e2856515aa9aa2111b2b2b49aa62a581834e73a2177d103904cf05d1f025a439"
+      },
+      "anchors": {
+        "BT": {
+          "zero": "/mnt/homes/zwingel/loup-f3r-rotate-e24/runs/BT-42/epoch-0.loupf",
+          "sha256": "0e9fbe418c15873b4eacbde61ed8df6dcbf88d037e8c5a612fd548308ac8c939",
+          "pin": "fee3e1710f0a0b93d675ed01684cba9a33a3aaca",
+          "trainer": "fdd1e81ef9dd2dad850d5eaf89625304d060a60c56df9afdd05f6767654429cf"
+        },
+        "MT": {
+          "zero": "/mnt/homes/zwingel/loup-f3r-mt-e24/runs/MT-42/epoch-0.loupf",
+          "sha256": "4c7467e78a8625c27cbeff35c1ef4bc317cd08601faa4c954bd4433b31d9c31b",
+          "pin": "da894189d2d45de6cbf7261fff67054e0c37bb0c",
+          "trainer": "3aea1c23d7e889f74e9f4e9e86771b8c3d8847468d3fd1c38cfcc4f7923bf6c9"
+        }
+      },
+      "parsed": "[Batch] 78 178 3057 3a06e59223a8ea4e",
+      "nonunit": 2,
+      "stream_sha256": "385cb21e9276dc809327fb66a02f77913303aebd138ec1dd77d73e3aa45e2e28",
+      "interleaved_sha256": "7fa0782191df877e76f2e8be649488fcc931d252eb96b65500f0bfa6eafe0260"
+    },
+    "43": {
+      "inputs": {
+        "matpes.xyz": "822b273952f30d37e970b273176a406c054faf6c1f8e8327c96c77cc98c04afc",
+        "omat24.xyz": "d910d33880def291ce18a17eb1fd06843c32ef4cd4decf90c1bf2510c2b813a1",
+        "order.txt": "1f6f78b19edd211d0cd4bf48133fb7f4fe0c05c578fbe3836f55575ac1f6561d",
+        "vocab.txt": "e2856515aa9aa2111b2b2b49aa62a581834e73a2177d103904cf05d1f025a439"
+      },
+      "anchors": {
+        "BT": {
+          "zero": "/mnt/homes/zwingel/loup-f3r-rotate-e24/runs/BT-43/epoch-0.loupf",
+          "sha256": "3946905dcf2f035ad6f44b51515d5c54e517ac2e5a5b252ea73e48890bb73c30",
+          "pin": "fee3e1710f0a0b93d675ed01684cba9a33a3aaca",
+          "trainer": "afd96d15c9e502b7063a005b9f4eae7cb0a095d140b9d961731446f0b834dddf"
+        },
+        "MT": {
+          "zero": "/mnt/homes/zwingel/loup-f3r-mt-e24/runs/MT-43/epoch-0.loupf",
+          "sha256": "8198761af848d90995b422ba8fe27b53eda4ce2c9efd9aa674d71ba59af315ad",
+          "pin": "da894189d2d45de6cbf7261fff67054e0c37bb0c",
+          "trainer": "dd35708ccf89ace79612acb53e08ec2064be8cbbdb17c45c00d040e1c61d67e5"
+        }
+      },
+      "parsed": "[Batch] 81 175 3078 225da5873e8b1ec5",
+      "nonunit": 1,
+      "stream_sha256": "a2e967676075d2033013fac16f1879206bdb20c92da7c693ffa44eeb480e8f11",
+      "interleaved_sha256": "e55a00255eb193ed26d305ad1cfbf5e0ee56be6bcb22385eb143c773d6cbaa57"
+    }
+  },
+  "script": "2e18b104f55806aeb7291a3a8a2e42c843e0ae74766613d6dfbe08f021ab6a35",
+  "probe": "b12c59dcd1d28f55b7c97fbe382887eee964589361df6d76d82d615e723e81e9"
+}
