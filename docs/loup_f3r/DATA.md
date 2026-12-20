@@ -1246,3 +1246,25 @@ wall time, including setup, is separate. This secondary comparison changes
 update counts and annealing progress and is not an MD benchmark.
 Reuse authenticated predictions where possible. If a valid paired endpoint
 is unavailable, report the limitation rather than replace the control.
+
+### Replay
+
+Use the signed MT runner and [DEV evaluator](../../tools/loup_f3r_data/mirap_development.py).
+Bind the independent census (`298b3327eac0…`, FP64 geometric angular
+membership), the rotation proof and both previous DEV receipts. The
+original CT replay stays available at `5bce19de01`; the explicit core
+check defaults to 2 there and in the current historical readers.
+`TRAINING` is the approved `results/mt_e24.json` SHA-256. Use a fresh
+output directory alongside `rotate-e24` and `ct-e24`. Only `predict`
+needs the explicitly released, idle GPU. It skips archived points.
+
+```sh
+D=tools/loup_f3r_data/mirap_development.py
+set -- "$C/loup-f3r-mt-e24" "$C/loup-f3r-mature/development/mt-e24" --training "$TRAINING"
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" audit "$@"
+for s in 42 43 44; do
+  python3 "$GUARD" "$PY" -B "$D" predict "$@" --runs "BT-$s" "CT-$s" "RT-$s" "MT-$s"
+done
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" score "$@"
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" verify "$@"
+```
