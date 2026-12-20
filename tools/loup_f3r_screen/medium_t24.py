@@ -221,9 +221,22 @@ def metrics(folder,arm):
             '[S1] MIRAP-S=1' not in text,'Wrong width, recipe, budget or terminal')
     norm, = fields(text,'MIRAP')
     seconds = float(norm['normalization_s'])
+    require(math.isfinite(seconds) and seconds>0,'Invalid S12')
+    if not pilot:
+        graph = g.checked(root/'census.json',mt.GRAPH)
+        require(norm['hash']==graph['eligible_fnv'] and int(norm['frames'])==graph['eligible_frames']==4681912
+                and int(norm['atoms'])==graph['eligible_atoms'],'Wrong S12 support')
+    curve,initial_valid = trajectory(folder,text,seed,126,h.GEOMETRY,pilot,norm)
+    return dict(header=header,init=init,terminal=terminal,normalization_s=seconds,support_fnv=norm['hash'],
+                initial_valid=initial_valid,curve=curve)
+
+
+def trajectory(folder,text,seed,blocks,geometry,pilot=False,norm=None):
+    """C objective and T draw replay. Callers opt into geometry fields, not another model's masks."""
+    root = folder.parents[1]
+    n,epochs = (PREFIX,1) if pilot else (1048576,24)
     audit = fields(text,'SOAP-Audit')
-    require(math.isfinite(seconds) and seconds>0 and len(audit)==epochs and
-            all(v['total_blocks']=='126' for v in audit), 'Invalid S12 or SOAP')
+    require(len(audit)==epochs and all(int(v['total_blocks'])==blocks for v in audit),'Invalid SOAP layout')
     require([(int(v['epoch']),int(v['updates']),v['path']) for v in fields(text,'Snapshot')]==
             [(i,i*n//256,f'epoch-{i}.loupf') for i in range(epochs+1)],'Missing checkpoint')
     losses = re.findall(r'\[Epoch\s+(\d+)\] loss=(\S+)',text)
@@ -244,30 +257,25 @@ def metrics(folder,arm):
         curve = [dict(w,loss=float(losses[0][1]),train_s=float(w['train_s']))]
     else:
         graph = g.checked(root/'census.json',mt.GRAPH)
-        require(g.BALANCE in text and norm['hash']==graph['eligible_fnv'] and
-                int(norm['frames'])==graph['eligible_frames']==4681912 and int(norm['atoms'])==graph['eligible_atoms'] and
+        require(g.BALANCE in text and
                 '[Parent] mode=rotate anchor=1474560 parents=1474556 eligible=4137311 excluded=318088 period=24' in text,
-                'Wrong parent stream, S12 or quotas')
+                'Wrong parent stream or quotas')
         curve = []
         geo = (v for v in graph['epochs'] if v['seed']==seed)
         for i,row,w,d,q in zip(range(1,25),geo,work,fields(text,'Draw'),fields(text,'ParentDraw'),strict=True):
-            target = dict(updates=4096*i,structures=1048576*i,tail_edges=0,**{k:row[k] for k in (*h.WORK,*h.GEOMETRY)})
+            target = dict(updates=4096*i,structures=1048576*i,tail_edges=0,**{k:row[k] for k in (*h.WORK,*geometry)})
             clock = float(w['train_s'])
             require(i==row['epoch']==int(d['epoch'])==int(q['epoch']) and d['hash']==row['draw'] and
                     q['parent']==row['parent_fnv'] and all(int(w[k])==target[k] for k in g.train.WORK) and
                     (curve[-1]['train_s'] if curve else 0)<clock<math.inf,f'Wrong T draw, dose, geometry or clock E{i}')
             curve.append(dict(target,loss=float(losses[i-1][1]),train_s=clock,valid=heads(i)))
-    return dict(header=header,init=init,terminal=terminal,normalization_s=seconds,support_fnv=norm['hash'],
-                initial_valid=heads(0),curve=curve)
+    return curve,heads(0)
 
 
 def launch(root,p,build,manifest,pilot,seed):
     name = f'MED-{seed}'
     cfg = plan(root,p,build,name)
     cmd = p['commands'][name]
-    require(platform.node().split('.')[0]==cfg['host'] and sha256(r.anchor(root,seed))==cfg['initial_G'] and
-            sha256(Path(cmd[0]))==cfg['binaries']['loup_f_train'],'Unexpected device, anchor or binary')
-    folder = root/('smoke' if pilot else 'pending')/name
     if pilot:
         sample = g.checked(root/'sample.json',p['sample'])
         require(seed==42 and all(sha256(root/'smoke'/k)==v['sha256'] for k,v in sample['files'].items()),
@@ -276,6 +284,16 @@ def launch(root,p,build,manifest,pilot,seed):
         cmd = [cmd[0],*train,*cmd[cmd.index('--valid-head'):cmd.index('--epoch-samples')],
                '--epoch-samples',str(PREFIX),'--batch','256','--epochs','1',
                *cmd[cmd.index('--load-ckpt'):cmd.index('--parent-draw')],*cmd[-2:]]
+    execute(root,p,manifest,cfg,cmd,metrics,pilot)
+
+
+def execute(root,p,manifest,cfg,cmd,read_fit,pilot=False):
+    """One already-authorized fit, rechecking the hardware immediately before execution."""
+    seed = cfg['seed']
+    name = f"{cfg['arm']}-{seed}"
+    folder = root/('smoke' if pilot else 'pending')/name
+    require(platform.node().split('.')[0]==cfg['host'] and sha256(r.anchor(root,seed))==cfg['initial_G'] and
+            sha256(Path(cmd[0]))==cfg['binaries']['loup_f_train'],'Unexpected device, anchor or binary')
     require(not (root/'runs'/name).exists(),'Existing terminal')
     stamp = r.stamps(root,manifest)
     memory = r.scale.hardware(cfg,p['capacity'])
@@ -300,7 +318,7 @@ def launch(root,p,build,manifest,pilot,seed):
             monitor.terminate()
             readings = monitor.communicate()[0].splitlines()
     require(stamp==r.stamps(root,manifest),'TRAIN changed during run')
-    record = metrics(folder,'MED')
+    record = read_fit(folder,cfg['arm'])
     if pilot:
         save(folder/'free_mib.json',readings)
         memory['min_sample_mib'] = min(map(int,readings))
@@ -315,14 +333,14 @@ def launch(root,p,build,manifest,pilot,seed):
     print('READY',name,files['final.loupf'],wall,record['curve'][-1]['train_s'],flush=True)
 
 
-def admitted(folder,cfg):
+def admitted(folder,cfg,read_fit=metrics):
     receipt = sp.load(folder/'fit.json')
     files = receipt['files']
     require(cfg==sp.load(folder/'plan.json') and all(sha256(folder/k)==v for k,v in files.items()) and
             receipt['final']==files['final.loupf'] and receipt['memory']['peak_kib']==int((folder/'peak_kib').read_text())>0
             and receipt['memory']['util_pct']==0,'Changed terminal or resources')
-    record = metrics(folder,'MED')
-    require(receipt['wall_s']>=record['normalization_s']+record['curve'][-1]['train_s'],'Missing wall time')
+    record = read_fit(folder,cfg['arm'])
+    require(receipt['wall_s']>=record.get('normalization_s',0)+record['curve'][-1]['train_s'],'Missing wall time')
     return dict(plan=cfg,command=sp.load(folder/'command.json'),fit_sha256=sha256(folder/'fit.json'),
                 wall_s=receipt['wall_s'],log_sha256=files['train.log'],final=receipt['final'],
                 initial=files['epoch-0.loupf'],memory=receipt['memory'],**record)
@@ -338,31 +356,41 @@ def gate(root,p,build):
     print('SMOKE',sha256(root/'smoke.json'),work,result['wall_s'],result['memory'])
 
 
-def report(root,p,build,manifest,seal):
-    sp.verify_data(root,manifest)
+def collect(root,p,build,plan_fit,read_fit):
     fits,rows = {},[]
     for name in p['commands']:
         folder = root/'runs'/name
-        cfg = plan(root,p,build,name)
+        cfg = plan_fit(root,p,build,name)
         host = cfg['host']
         require((root/f'{host}.exit').read_text().strip()=='0','Guard did not exit cleanly')
-        item = admitted(folder,cfg)
+        item = admitted(folder,cfg,read_fit)
         files = sp.load(folder/'fit.json')['files']
         require(item['command']==p['commands'][name] and files['epoch-24.loupf']==item['final'] and
                 item['memory']['host_available_bytes']>=p['capacity']['min_available_gib']*sp.GIB and
                 item['memory']['gpu_free_mib']>=14336,'Changed command or resource envelope')
         fits[name] = dict(item,idle=sha256(root/f'{host}.idle'),guard=sha256(root/f'{host}.log'))
         for row in fits[name].pop('curve'):
-            rows.append(dict(arm='MED',architecture='MED',mode='T',seed=cfg['seed'],host=host,
+            rows.append(dict(arm=cfg['arm'],architecture=cfg['architecture'],mode='T',seed=cfg['seed'],host=host,
                 **{k:v for k,v in row.items() if k!='valid'},**g.flattened(row['valid']),
                 checkpoint_sha256=files[f"epoch-{row['epoch']}.loupf"]))
-    out = root/'results'
+    return fits,rows
+
+
+def publish(out,stem,rows):
     out.mkdir()
-    table = out/'medium_e24.csv'
+    table = out/(stem+'.csv')
     with table.open('x',newline='') as f:
         writer = csv.DictWriter(f,fieldnames=rows[0],lineterminator='\n')
         writer.writeheader()
         writer.writerows(rows)
+    return table
+
+
+def report(root,p,build,manifest,seal,out=None):
+    sp.verify_data(root,manifest)
+    fits,rows = collect(root,p,build,plan,metrics)
+    out = out or root/'results'
+    table = publish(out,'medium_e24',rows)
     save(out/'medium_e24.json',dict(scope='MED only vs archived S-C and B-C; internal VALID only.',root=str(root),
         build=build,prepared=sha256(root/'prepared.json'),smoke=seal,table_sha256=sha256(table),fits=fits,
         **{k:p[k] for k in ('epochs','backbone','prior','previous','ct','graph','control','release',
