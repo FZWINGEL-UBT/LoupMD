@@ -1,0 +1,9 @@
+# Did recipe P change fit or transfer on the mixed T stream?
+
+## Fixed comparison
+
+Use the [same 2,046 development–TRAIN pairs](MT_GAP.md), 27,721 sites per side, without reselection. For each of V44 (B) and MIRAP-S (S), measure the change P−C in force-component RMSE on each side and in DEV−TRAIN. Also report S−B under each objective and the change in that difference. Negative P−C means lower error on a given side. A negative change in the gap alone need not mean improvement: TRAIN could instead have worsened. These previously used OMat24 examples have unchanged parents. They do not measure performance on added siblings or on a new test set.
+
+Use [the P objective](S29_BRIDGE.md) only, at 98,304 updates (T24 terminal EMA), seeds 42–44. Before scoring, match every native draw and corresponding initial checkpoint to [the signed historical controls](mt_gap.json). Each matched TRAIN frame must retain the same seven or eight presentations; no extra inference on historical controls. Reproduce the signed C estimates and intervals from archived residuals. Use only six new terminal predictions and verify all overlapping DEV sites against independently signed long120 predictions. No additional checkpoint selection, fitting or labels.
+
+Pool squared force-component residuals over sites and seeds before taking the square root. Retain all seeds, arms, sites and sides within each of 2,046 matched groups in the [same 10,000 paired bootstrap resamples](ROTATE_GAP.md). Report meV/Å, 2.5–97.5 percentiles and per-seed effects. Uncertainty conditions on three fits. The [first-step bridge](S29_BRIDGE.md) does not establish full trajectory equivalence between engine versions, and P changes multiple loss terms at once. This is a diagnostic of the mixed stream, not the [nested experiment](CEILING_RUN.md), a causal decomposition or a promotion gate.
