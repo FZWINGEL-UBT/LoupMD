@@ -1,4 +1,24 @@
 # FACTO-S reconstruction on the original nested prefixes
++
++### Runtime admission amendment (before scoring)
++
++The [admission](facto.prepared.json) pins the native programs. The
++[amendment](facto.amendment.json) also pins their dynamic libraries. Two
++launches stopped in the loader (status 127, no training). On the third host
++the first 16,384-frame seed-43 P process mapped the system CUDA 13.0
++libraries, not the QA versions. Exclude that entire attempted pair without
++scoring; its C launch was blocked. Keep all original evidence outside the
++admissible run directories. Use fresh directories, the *same* original
++anchors, commands and order, and a fresh clearance for the corrected pair.
++
++For **every** admitted pair, use the QA toolchain's `bin` first on `PATH`
++and its `lib` alone on `LD_LIBRARY_PATH`. Run
++[`facto_loader.py`](../../tools/loup_f3r_screen/facto_loader.py) with the
++device class (`86` or `89`) and signed `src86` or `src89` path before the
++idle check and again under the owner guard with `--` and the unmodified
++runner command. Preserve that environment through execution. Bind both
++loader checks and the guard log to both fit receipts. A binary hash alone
++cannot establish identical cuBLAS arithmetic.
 
 ## Fixed comparison
 

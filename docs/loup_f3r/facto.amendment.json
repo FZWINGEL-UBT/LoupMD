@@ -1,0 +1,26 @@
+{
+  "decision": "Before scores, 2026-12-20 20:04 CET. Require the exact NativeEngine V48 QA loader. Exclude first leto 16384/43 pair in full, without scoring; P used system loader, C blocked by exclusive destination. Use fresh directories, pristine archived starts, same seed/order and commands under fresh guards. No changed estimate, cohort, fit, or selection rule.",
+  "excluded": {
+    "host": "leto",
+    "libcublas.so.13.1.1.3": "25cde432108543626df85d887c730bf2cab96803ca16f9654e4abc8d2b45833e",
+    "libcublasLt.so.13.1.1.3": "1489aeb75d55ee55782798343ac66f57771d561cc1fe1e0491568deefa0e6515",
+    "system": "/usr/local/cuda-13.0/targets/x86_64-linux/lib"
+  },
+  "loader_failures": {
+    "failed-loader-127/F-C-16384-42/commands.json": "7a12b1495fc4aba3dcdb00fe961b58ce6e738221357feec256edab8cef011cae",
+    "failed-loader-127/F-C-16384-42/train.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "failed-loader-127/F-C-16384-42/train.log.stderr": "4b1ea8f99a22da25f997d76a8fe0c4c40ebb2b6315e949852a8309ba2545f7ec",
+    "failed-loader-127/F-C-16384-42/usage.txt": "155f441710af375438c53070eb044dd0042204c6b35c2cfa97aa95fe681303b2",
+    "failed-loader-127/F-C-16384-44/commands.json": "780da17727c38adb1aa1778c412fdf51404ee044a202ab2702e0c2e256d0d4c2",
+    "failed-loader-127/F-C-16384-44/train.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "failed-loader-127/F-C-16384-44/train.log.stderr": "289dd43a86133b5aa19644c8e73e08ab824ca0e9514bbe053b3e9ba559b24328",
+    "failed-loader-127/F-C-16384-44/usage.txt": "0ad6dacf7398b9431b16a02e1438dd4d3c01523c257a6d79eddf920419ebd043"
+  },
+  "prepared": "7a8de85dba77c56e3c73d2a69803f676a685158b508eade54ce646360b74ceb3",
+  "qa": "4984b786f70fbe0c1e3eb7f7d4bd1385ddab928710bb33f66867361a5255f904",
+  "runtime": {
+    "libcublas.so.13": "4b884c8d6fd3a30af775172299e5962ead434a71df9e7c608bf02c6fffca1573",
+    "libcublasLt.so.13": "27920274e3f9d3f16df5a35ff611b1ef2eefa6019a2fecc67f3456f4dc9e866d",
+    "prefix": "/mnt/homes/zwingel/benchmark-loup-20261112/prefix/toolchain"
+  }
+}
