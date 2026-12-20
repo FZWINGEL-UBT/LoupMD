@@ -180,17 +180,18 @@ def smoke(root,p,build):
     sample = g.checked(prior/'sample.json',p['sample'])
     c = g.checked(prior/'smoke.json',p['smoke'])
     require(all(sha256(prior/'smoke'/k)==v['sha256'] for k,v in sample['files'].items()),'Changed T42 subset')
-    cmd = g.checked(pkg/'qa/C.args.json',sums['qa/C.args.json'])
+    proof = g.checked(pkg/'qa/receipt.json',build['qa'])['training']['C40']
+    cmd = g.checked(pkg/'qa/C40.args.json',sums['qa/C40.args.json'])
     tokens = c['command'][1:-2]
     for key in ('--save-epochs','--save-ckpt'):
         i = tokens.index(key)+1
-        tokens[i] = 'C/'+tokens[i]
+        tokens[i] = 'C40/'+tokens[i]
     require(cmd[1:]==[*tokens,'--facto-s','1'] and
-            sha256(Path(cmd[0])) in [v['binaries']['loup_f_train'] for v in build['builds'].values()],
-            'Wrong smoke inputs, objective, model or steps')
-    folder = pkg/'qa/C'
+            proof['binary_sha']==sha256(Path(cmd[0]))==build['builds']['86']['binaries']['loup_f_train'],
+            'Wrong final-release trainer, smoke inputs, objective, model or steps')
+    folder = pkg/'qa/C40'
     anchor = r.anchor(root,42)
-    text = ceiling.pinned(pkg/'qa/C.log',sums['qa/C.log']).read_text()
+    text = ceiling.pinned(pkg/'qa/C40.log',sums['qa/C40.log']).read_text()
     banner(text,anchor,med.PREFIX,(med.PREFIX,40),cmd[cmd.index('--save-ckpt')+1])
     engagement(folder,anchor,build['starts']['42'])
     original = ceiling.pinned(prior/'smoke/MED-42/train.log',c['log_sha256']).read_text()
@@ -200,9 +201,11 @@ def smoke(root,p,build):
     audit, = med.fields(text,'SOAP-Audit')
     require(all(work[k]==c['work'][k] for k in g.train.WORK) and 0<float(work['train_s'])<math.inf and
             audit['total_blocks']=='277' and audit['guarded']==audit['excess_blocks']=='0' and
-            sha256(folder/'final.loupf')==sums['qa/C/final.loupf'],'Unverified V48 activation or timing')
-    return dict(sample=p['sample'],work=work,draw=draw['hash'],log=sums['qa/C.log'],command=sums['qa/C.args.json'],
-                final=sums['qa/C/final.loupf'])
+            proof['epoch0']==sums['qa/C40/epoch-0.loupf']==build['starts']['42']['sha'] and
+            proof['trained']==sha256(folder/'final.loupf')==sums['qa/C40/final.loupf'],
+            'Unverified final V48 activation or timing')
+    return dict(sample=p['sample'],work=work,draw=draw['hash'],log=sums['qa/C40.log'],
+                command=sums['qa/C40.args.json'],trainer=proof['binary_sha'],final=proof['trained'])
 
 
 def prepare(root,pin,sums,qa):

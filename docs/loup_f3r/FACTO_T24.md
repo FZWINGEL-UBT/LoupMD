@@ -25,6 +25,8 @@ The immutable M launcher is at revision `68c7f41ea6` (`medium_t24.py` SHA-256 `f
 
 ## Separate launch gate
 
+Only `qa/C40` on the **final precision release** is eligible for the 40-update admission. Its trainer hash must match the released sm86 binary, not just its pathname. `qa/C` used a prerelease binary (`1ccec1cc81e6…`), and `qa/sm86C` covers only four updates. Neither substitutes for `C40`. The initial G anchor, source-specific split, command, ordered draw, work counters and head activity must still match the approved fixture.
+
 Historical eligibility and a frozen comparison do **not** release a GPU job. Require a signed native package, trained numerical and core checks, actual cost and memory on the [same 10,240 signed T42 TRAIN presentations](medium_e24_sample.json) at 256×40, a fitting-resource check at full allocation capacity, and explicit approval. The native release team owns that single smoke; this runner must not duplicate it. No extrapolation of the calibration to actual training results.
 
 The CPU capacity calculation bounds the combined primal/tangent arena at 9,809 sites plus 83 isolated species and 1,257,464 directed edges (rounded up for pair storage). This gives 10,331,122,856 bytes; adding a 3 GiB state/labels/runtime allowance gives 12.62 GiB. This is a planning allowance, not a measured high-water mark. The admission floor is 145 GiB host available and a fully idle original GPU. The shared historical reader recovered every one of the 72 S1-edge and atom counters without importing MIRAP angular masks. The 4,255,308 native parameters include 1,920 linear coefficients and two 83-species arrays per head. The final hidden 384-component bias cancels under isolated subtraction and is excluded from the group movement test.
