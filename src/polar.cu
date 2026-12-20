@@ -963,6 +963,50 @@ __global__ void inv_bwd_kernel(int N, int C, int d, const float* __restrict__ di
     }
 }
 
+// Merged q + v local-electron-energy inv_bwd (non-Schur fallback): eliminates 1x dh[L-1][l] RMW (16 KB/at).
+__global__ void le_inv_bwd_merged_kernel(int N, int C, int d, const float* __restrict__ dx0,
+                                         const float* __restrict__ hL, const float* __restrict__ Zq,
+                                         const float* __restrict__ Zv, float* __restrict__ dhL,
+                                         float* __restrict__ dZq, float* __restrict__ dZv) {
+    const int C4 = C >> 2, ld4 = (2 * C) >> 2;
+    const int a = blockIdx.x;
+    if (a >= N) return;
+    for (int u = threadIdx.x; u < C4; u += blockDim.x) {
+        const float4 gq = reinterpret_cast<const float4*>(dx0)[(int64_t)a * ld4 + u];
+        const float4 gv = reinterpret_cast<const float4*>(dx0)[(int64_t)a * ld4 + C4 + u];
+        const float4* h4  = reinterpret_cast<const float4*>(hL)  + (int64_t)a * d * C4 + u;
+        const float4* zq4 = reinterpret_cast<const float4*>(Zq)  + (int64_t)a * d * C4 + u;
+        const float4* zv4 = reinterpret_cast<const float4*>(Zv)  + (int64_t)a * d * C4 + u;
+        float4* dh4       = reinterpret_cast<float4*>(dhL)       + (int64_t)a * d * C4 + u;
+        float4* dzq4      = reinterpret_cast<float4*>(dZq)       + (int64_t)a * d * C4 + u;
+        float4* dzv4      = reinterpret_cast<float4*>(dZv)       + (int64_t)a * d * C4 + u;
+        for (int m = 0; m < d; ++m) {
+            const float4 hv = h4[(int64_t)m * C4];
+            const float4 qv = zq4[(int64_t)m * C4];
+            const float4 vv = zv4[(int64_t)m * C4];
+            float4 dh = dh4[(int64_t)m * C4];
+            dh.x = fmaf(gq.x, qv.x, fmaf(gv.x, vv.x, dh.x));
+            dh.y = fmaf(gq.y, qv.y, fmaf(gv.y, vv.y, dh.y));
+            dh.z = fmaf(gq.z, qv.z, fmaf(gv.z, vv.z, dh.z));
+            dh.w = fmaf(gq.w, qv.w, fmaf(gv.w, vv.w, dh.w));
+            dh4[(int64_t)m * C4] = dh;
+            dzq4[(int64_t)m * C4] = make_float4(gq.x * hv.x, gq.y * hv.y, gq.z * hv.z, gq.w * hv.w);
+            dzv4[(int64_t)m * C4] = make_float4(gv.x * hv.x, gv.y * hv.y, gv.z * hv.z, gv.w * hv.w);
+        }
+    }
+}
+
+// Per-row hgemm2 exponent helper matching h2r_exp_ceil in hgemm2.cu with mandatory e > -115 underflow guard.
+__device__ __forceinline__ int8_t polar_h2r_exp(float am) {
+    if (!(am > 0.0f) || !isfinite(am)) return (int8_t)-127;
+    const uint32_t u = __float_as_uint(am);
+    int e = (int)((u >> 23) & 0xffu) - 127 + 1;
+    if (e <= -115) return (int8_t)-127;
+    if (e < -108) e = -108;
+    if (e > 108) e = 108;
+    return (int8_t)e;
+}
+
 // Exact SO(3) Schur-Lemma row map for [16, R] pot and [8, R] q weights (MACE-POLAR-1 A1+S4 quad-collapse):
 // pot_m0[0..3] / q_m0[0..1] are the l=0 monopole rows; pot_d1[g][m] / q_d1[g][m] map l=1 component m in {0,1,2}
 // to its unique coupled input row within dipole group g (certified at PolarLR::load).
@@ -1053,12 +1097,16 @@ __global__ LOUP_HIP_BOUNDS(256) void scf_schur_inv_bwd_kernel(
     const float* __restrict__ f0, const float* __restrict__ f1, const float* __restrict__ f2,
     const float* __restrict__ z0, const float* __restrict__ z1, const float* __restrict__ z2,
     float* __restrict__ df0, float* __restrict__ df1, float* __restrict__ df2, float* __restrict__ dz0,
-    float* __restrict__ dz1, float* __restrict__ dz2, float* __restrict__ dpot, float* __restrict__ dq2) {
+    float* __restrict__ dz1, float* __restrict__ dz2, float* __restrict__ dpot, float* __restrict__ dq2,
+    int8_t* __restrict__ eA_z0 = nullptr, int8_t* __restrict__ eA_z1 = nullptr,
+    int8_t* __restrict__ eA_z2 = nullptr) {
     constexpr int BM = 16;
     constexpr int N_OUT = LMAX_W >= 1 ? 24 : 6;
+    constexpr int N_AM = (!DEFER_WNF) ? (LMAX_W >= 2 ? 9 : (LMAX_W == 1 ? 4 : 1)) : 1;
     __shared__ float s_pot[BM][16];
     __shared__ float s_q[BM][8];
     __shared__ float s_red[BM][8][N_OUT];
+    __shared__ float s_am[BM][N_AM][8];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int a0 = blockIdx.x * BM;
     const int cnt = min(BM, n - a0);
@@ -1069,6 +1117,12 @@ __global__ LOUP_HIP_BOUNDS(256) void scf_schur_inv_bwd_kernel(
         s_q[idx >> 3][idx & 7] = qin[(int64_t)(a0 + (idx >> 3)) * 8 + (idx & 7)];
     for (int idx = tid; idx < cnt * 8 * N_OUT; idx += 256)
         (&s_red[0][0][0])[idx] = 0.0f;
+    if constexpr (!DEFER_WNF) {
+        if (eA_z0) {
+            for (int idx = tid; idx < cnt * N_AM * 8; idx += 256)
+                (&s_am[0][0][0])[idx] = 0.0f;
+        }
+    }
     __syncthreads();
     for (int c0 = 0; c0 < C; c0 += 256) {
         const int c = c0 + tid;
@@ -1108,16 +1162,19 @@ __global__ LOUP_HIP_BOUNDS(256) void scf_schur_inv_bwd_kernel(
                 const float gf = g * f0v;
                 float r0 = gf * wp0_0, r1 = gf * wp0_1, r2 = gf * wp0_2, r3 = gf * wp0_3;
                 float r4 = gf * wq0_0, r5 = gf * wq0_1;
+                float am0 = (!DEFER_WNF && eA_z0 && vc) ? fabsf(gf) : 0.0f;
                 #pragma unroll
                 for (int off = 16; off > 0; off >>= 1) {
                     r0 += loup_shfl_xor32(r0, off); r1 += loup_shfl_xor32(r1, off);
                     r2 += loup_shfl_xor32(r2, off); r3 += loup_shfl_xor32(r3, off);
                     r4 += loup_shfl_xor32(r4, off); r5 += loup_shfl_xor32(r5, off);
+                    if constexpr (!DEFER_WNF) { if (eA_z0) am0 = fmaxf(am0, loup_shfl_xor32(am0, off)); }
                 }
                 if (lane == 0) {
                     s_red[i][warp][0] += r0; s_red[i][warp][1] += r1;
                     s_red[i][warp][2] += r2; s_red[i][warp][3] += r3;
                     s_red[i][warp][4] += r4; s_red[i][warp][5] += r5;
+                    if constexpr (!DEFER_WNF) { if (eA_z0) s_am[i][0][warp] = fmaxf(s_am[i][0][warp], am0); }
                 }
             }
             if constexpr (LMAX_W >= 1) {
@@ -1142,27 +1199,38 @@ __global__ LOUP_HIP_BOUNDS(256) void scf_schur_inv_bwd_kernel(
                     const float gf = g * f1v;
                     float r0 = gf * wp1_0, r1 = gf * wp1_1, r2 = gf * wp1_2, r3 = gf * wp1_3;
                     float r4 = gf * wq1_0, r5 = gf * wq1_1;
+                    float am1 = (!DEFER_WNF && eA_z1 && vc) ? fabsf(gf) : 0.0f;
                     #pragma unroll
                     for (int off = 16; off > 0; off >>= 1) {
                         r0 += loup_shfl_xor32(r0, off); r1 += loup_shfl_xor32(r1, off);
                         r2 += loup_shfl_xor32(r2, off); r3 += loup_shfl_xor32(r3, off);
                         r4 += loup_shfl_xor32(r4, off); r5 += loup_shfl_xor32(r5, off);
+                        if constexpr (!DEFER_WNF) { if (eA_z1) am1 = fmaxf(am1, loup_shfl_xor32(am1, off)); }
                     }
                     if (lane == 0) {
                         const int base = 6 + m * 6;
                         s_red[i][warp][base + 0] += r0; s_red[i][warp][base + 1] += r1;
                         s_red[i][warp][base + 2] += r2; s_red[i][warp][base + 3] += r3;
                         s_red[i][warp][base + 4] += r4; s_red[i][warp][base + 5] += r5;
+                        if constexpr (!DEFER_WNF) { if (eA_z1) s_am[i][1 + m][warp] = fmaxf(s_am[i][1 + m][warp], am1); }
                     }
                 }
             }
             if constexpr (LMAX_W >= 2 && !DEFER_WNF) {
-                if (vc) {
-                    #pragma unroll
-                    for (int m = 0; m < 5; ++m) {
-                        const int64_t row = (int64_t)a * 5 + m;
+                #pragma unroll
+                for (int m = 0; m < 5; ++m) {
+                    const int64_t row = (int64_t)a * 5 + m;
+                    float dz2v = 0.0f;
+                    if (vc) {
                         df2[row * C + c] = fmaf(g, z2[row * znf_row_stride + znf_col_off + c], df2[row * C + c]);
-                        dz2[row * C + c] = g * f2[row * C + c];
+                        dz2v = g * f2[row * C + c];
+                        dz2[row * C + c] = dz2v;
+                    }
+                    if (eA_z2) {
+                        float am2 = fabsf(dz2v);
+                        #pragma unroll
+                        for (int off = 16; off > 0; off >>= 1) am2 = fmaxf(am2, loup_shfl_xor32(am2, off));
+                        if (lane == 0) s_am[i][4 + m][warp] = fmaxf(s_am[i][4 + m][warp], am2);
                     }
                 }
             }
@@ -1182,6 +1250,20 @@ __global__ LOUP_HIP_BOUNDS(256) void scf_schur_inv_bwd_kernel(
             const int m = (k - 6) / 6, q = (k - 6) % 6;
             if (q < 4) dpot[(int64_t)a * 16 + sm.pot_d1[q][m]] += tot;
             else dq2[(int64_t)a * 8 + sm.q_d1[q - 4][m]] += tot;
+        }
+    }
+    if constexpr (!DEFER_WNF) {
+        if (eA_z0) {
+            for (int idx = tid; idx < cnt * N_AM; idx += 256) {
+                const int i = idx / N_AM, slot = idx - i * N_AM, a = a0 + i;
+                float mx = 0.0f;
+                #pragma unroll
+                for (int w = 0; w < 8; ++w) mx = fmaxf(mx, s_am[i][slot][w]);
+                const int8_t ev = polar_h2r_exp(mx);
+                if (slot == 0) eA_z0[a] = ev;
+                else if (slot < 4 && eA_z1) eA_z1[(int64_t)a * 3 + (slot - 1)] = ev;
+                else if (slot >= 4 && eA_z2) eA_z2[(int64_t)a * 5 + (slot - 4)] = ev;
+            }
         }
     }
 }
@@ -1411,6 +1493,959 @@ __global__ LOUP_HIP_BOUNDS(256) void pack_dz_cat_and_dfm_kernel(
         zrow[(int64_t)i * C4] = make_float4(g.x * f.x, g.y * f.y, g.z * f.z, g.w * f.w);
     }
     reinterpret_cast<float4*>(dfm)[idx] = df;
+}
+
+// R1: Atom-tiled (128 threads/atom for C == 512) dZ-free / single-load g0,g1 pack_dz_cat_and_dfm_2 + optional fused
+// hgemm2_row exponent emission (with mandatory e > -115 guard). Eliminates 3x/5x redundant dx0 loads on l=1/2 and
+// deletes h2r_row_exp_kernel DRAM scans on Znf_cat[l].
+__global__ LOUP_HIP_BOUNDS(128) void pack_dz_cat_and_dfm_2_tiled_512_kernel(
+    int N, int d, int dx0_ld, bool add_existing_dfm, const float* __restrict__ fm,
+    const float* __restrict__ dx0_0, const float* __restrict__ dx0_1, float* __restrict__ znf_cat,
+    float* __restrict__ dfm, int8_t* __restrict__ eA_out) {
+    constexpr int C4 = 128;
+    const int a = blockIdx.x;
+    if (a >= N) return;
+    const int u = threadIdx.x;
+    const int ld4 = dx0_ld >> 2;
+    const float4 g0 = reinterpret_cast<const float4*>(dx0_0)[(int64_t)a * ld4 + u];
+    const float4 g1 = reinterpret_cast<const float4*>(dx0_1)[(int64_t)a * ld4 + u];
+    __shared__ float s_wmax[4];
+    for (int m = 0; m < d; ++m) {
+        const int64_t row = (int64_t)a * d + m;
+        const int64_t idx = row * C4 + u;
+        const float4 f = reinterpret_cast<const float4*>(fm)[idx];
+        float4 df = add_existing_dfm ? reinterpret_cast<const float4*>(dfm)[idx] : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        float4* zrow = reinterpret_cast<float4*>(znf_cat) + row * (2 * C4) + u;
+        const float4 z0 = zrow[0];
+        const float4 z1 = zrow[C4];
+        df.x = fmaf(g0.x, z0.x, fmaf(g1.x, z1.x, df.x));
+        df.y = fmaf(g0.y, z0.y, fmaf(g1.y, z1.y, df.y));
+        df.z = fmaf(g0.z, z0.z, fmaf(g1.z, z1.z, df.z));
+        df.w = fmaf(g0.w, z0.w, fmaf(g1.w, z1.w, df.w));
+        reinterpret_cast<float4*>(dfm)[idx] = df;
+        const float4 dz0 = make_float4(g0.x * f.x, g0.y * f.y, g0.z * f.z, g0.w * f.w);
+        const float4 dz1 = make_float4(g1.x * f.x, g1.y * f.y, g1.z * f.z, g1.w * f.w);
+        zrow[0] = dz0;
+        zrow[C4] = dz1;
+        if (eA_out) {
+            float am = fmaxf(fmaxf(fabsf(dz0.x), fabsf(dz0.y)), fmaxf(fabsf(dz0.z), fabsf(dz0.w)));
+            am = fmaxf(am, fmaxf(fmaxf(fabsf(dz1.x), fabsf(dz1.y)), fmaxf(fabsf(dz1.z), fabsf(dz1.w))));
+            #pragma unroll
+            for (int off = 16; off > 0; off >>= 1) am = fmaxf(am, loup_shfl_xor32(am, off));
+            if ((u & 31) == 0) s_wmax[u >> 5] = am;
+            __syncthreads();
+            if (u == 0) {
+                const float mx = fmaxf(fmaxf(s_wmax[0], s_wmax[1]), fmaxf(s_wmax[2], s_wmax[3]));
+                eA_out[row] = polar_h2r_exp(mx);
+            }
+            if (m + 1 < d) __syncthreads();
+        }
+    }
+}
+
+// GA-S1 (Full-Depth hL[1] Elimination): float4 LDG.128/STG.128 pack_p (+ optional fused hgemm2 eA_ga_p) for C == 512.
+// 128 threads (4 warps) per atom: reads y1 ONCE (3 LDG.128), writes 6 float4 contractions, emits eA_out w/ e > -115 guard.
+__global__ LOUP_HIP_BOUNDS(128) void ga_s1_pack_p_512_kernel(
+    int n, SchurMap sm, const float* __restrict__ qle, const float* __restrict__ pot,
+    const float* __restrict__ y1, float* __restrict__ p_out, int8_t* __restrict__ eA_out) {
+    constexpr int C4 = 128;
+    const int a = blockIdx.x;
+    if (a >= n) return;
+    const int u = threadIdx.x;
+    __shared__ float s_q[8];
+    __shared__ float s_pot[16];
+    __shared__ float s_wmax[4];
+    if (u < 8) s_q[u] = qle[(int64_t)a * 8 + u];
+    if (u < 16) s_pot[u] = pot[(int64_t)a * 16 + u];
+    __syncthreads();
+    const float4* y4 = reinterpret_cast<const float4*>(y1 + (int64_t)a * 3 * 512);
+    const float4 y0 = y4[0 * C4 + u];
+    const float4 y1v = y4[1 * C4 + u];
+    const float4 y2 = y4[2 * C4 + u];
+    float4* dst = reinterpret_cast<float4*>(p_out + (int64_t)a * 6 * 512);
+    float am = 0.0f;
+    #pragma unroll
+    for (int j = 0; j < 6; ++j) {
+        const float c0 = (j < 2) ? s_q[sm.q_d1[j][0]] : s_pot[sm.pot_d1[j - 2][0]];
+        const float c1 = (j < 2) ? s_q[sm.q_d1[j][1]] : s_pot[sm.pot_d1[j - 2][1]];
+        const float c2 = (j < 2) ? s_q[sm.q_d1[j][2]] : s_pot[sm.pot_d1[j - 2][2]];
+        const float4 pv = make_float4(
+            fmaf(c0, y0.x, fmaf(c1, y1v.x, c2 * y2.x)),
+            fmaf(c0, y0.y, fmaf(c1, y1v.y, c2 * y2.y)),
+            fmaf(c0, y0.z, fmaf(c1, y1v.z, c2 * y2.z)),
+            fmaf(c0, y0.w, fmaf(c1, y1v.w, c2 * y2.w)));
+        dst[j * C4 + u] = pv;
+        if (eA_out) {
+            am = fmaxf(am, fmaxf(fmaxf(fabsf(pv.x), fabsf(pv.y)), fmaxf(fabsf(pv.z), fabsf(pv.w))));
+        }
+    }
+    if (eA_out) {
+        #pragma unroll
+        for (int off = 16; off > 0; off >>= 1) am = fmaxf(am, loup_shfl_xor32(am, off));
+        if ((u & 31) == 0) s_wmax[u >> 5] = am;
+        __syncthreads();
+        if (u == 0) {
+            const float mx = fmaxf(fmaxf(s_wmax[0], s_wmax[1]), fmaxf(s_wmax[2], s_wmax[3]));
+            eA_out[a] = polar_h2r_exp(mx);
+        }
+    }
+}
+
+// GA-S1 backward: float4 LDG.128/STG.128 scatter_dp for C == 512 (128 threads/atom, 384 B SMEM, 0 atomics, STACK:0).
+__global__ LOUP_HIP_BOUNDS(128) void ga_s1_scatter_dp_512_kernel(
+    int n, SchurMap sm, const float* __restrict__ qle, const float* __restrict__ pot,
+    const float* __restrict__ y1, const float* __restrict__ dp_in, float* __restrict__ dy1,
+    float* __restrict__ dq0, float* __restrict__ dpot) {
+    constexpr int C4 = 128;
+    const int a = blockIdx.x;
+    if (a >= n) return;
+    const int u = threadIdx.x, lane = u & 31, warp = u >> 5;
+    __shared__ float s_q[8];
+    __shared__ float s_pot[16];
+    __shared__ float s_red[4][18];
+    if (u < 8) s_q[u] = qle[(int64_t)a * 8 + u];
+    if (u < 16) s_pot[u] = pot[(int64_t)a * 16 + u];
+    __syncthreads();
+    const float4* dp4 = reinterpret_cast<const float4*>(dp_in + (int64_t)a * 6 * 512);
+    const float4 d0 = dp4[0 * C4 + u], d1 = dp4[1 * C4 + u];
+    const float4 d2 = dp4[2 * C4 + u], d3 = dp4[3 * C4 + u];
+    const float4 d4 = dp4[4 * C4 + u], d5 = dp4[5 * C4 + u];
+    const float4* y4 = reinterpret_cast<const float4*>(y1 + (int64_t)a * 3 * 512);
+    float4* dy4 = reinterpret_cast<float4*>(dy1 + (int64_t)a * 3 * 512);
+    #pragma unroll
+    for (int m = 0; m < 3; ++m) {
+        const float q0 = s_q[sm.q_d1[0][m]], q1 = s_q[sm.q_d1[1][m]];
+        const float p0 = s_pot[sm.pot_d1[0][m]], p1 = s_pot[sm.pot_d1[1][m]];
+        const float p2 = s_pot[sm.pot_d1[2][m]], p3 = s_pot[sm.pot_d1[3][m]];
+        float4 cur = dy4[m * C4 + u];
+        cur.x = fmaf(d0.x, q0, fmaf(d1.x, q1, fmaf(d2.x, p0, fmaf(d3.x, p1, fmaf(d4.x, p2, fmaf(d5.x, p3, cur.x))))));
+        cur.y = fmaf(d0.y, q0, fmaf(d1.y, q1, fmaf(d2.y, p0, fmaf(d3.y, p1, fmaf(d4.y, p2, fmaf(d5.y, p3, cur.y))))));
+        cur.z = fmaf(d0.z, q0, fmaf(d1.z, q1, fmaf(d2.z, p0, fmaf(d3.z, p1, fmaf(d4.z, p2, fmaf(d5.z, p3, cur.z))))));
+        cur.w = fmaf(d0.w, q0, fmaf(d1.w, q1, fmaf(d2.w, p0, fmaf(d3.w, p1, fmaf(d4.w, p2, fmaf(d5.w, p3, cur.w))))));
+        dy4[m * C4 + u] = cur;
+        const float4 yv = y4[m * C4 + u];
+        float r0 = fmaf(d0.x, yv.x, fmaf(d0.y, yv.y, fmaf(d0.z, yv.z, d0.w * yv.w)));
+        float r1 = fmaf(d1.x, yv.x, fmaf(d1.y, yv.y, fmaf(d1.z, yv.z, d1.w * yv.w)));
+        float r2 = fmaf(d2.x, yv.x, fmaf(d2.y, yv.y, fmaf(d2.z, yv.z, d2.w * yv.w)));
+        float r3 = fmaf(d3.x, yv.x, fmaf(d3.y, yv.y, fmaf(d3.z, yv.z, d3.w * yv.w)));
+        float r4 = fmaf(d4.x, yv.x, fmaf(d4.y, yv.y, fmaf(d4.z, yv.z, d4.w * yv.w)));
+        float r5 = fmaf(d5.x, yv.x, fmaf(d5.y, yv.y, fmaf(d5.z, yv.z, d5.w * yv.w)));
+        #pragma unroll
+        for (int off = 16; off > 0; off >>= 1) {
+            r0 += loup_shfl_xor32(r0, off); r1 += loup_shfl_xor32(r1, off);
+            r2 += loup_shfl_xor32(r2, off); r3 += loup_shfl_xor32(r3, off);
+            r4 += loup_shfl_xor32(r4, off); r5 += loup_shfl_xor32(r5, off);
+        }
+        if (lane == 0) {
+            const int b = m * 6;
+            s_red[warp][b + 0] = r0; s_red[warp][b + 1] = r1;
+            s_red[warp][b + 2] = r2; s_red[warp][b + 3] = r3;
+            s_red[warp][b + 4] = r4; s_red[warp][b + 5] = r5;
+        }
+    }
+    __syncthreads();
+    if (u < 18) {
+        const float tot = s_red[0][u] + s_red[1][u] + s_red[2][u] + s_red[3][u];
+        const int m = u / 6, q = u - m * 6;
+        if (q < 2) dq0[(int64_t)a * 8 + sm.q_d1[q][m]] += tot;
+        else dpot[(int64_t)a * 16 + sm.pot_d1[q - 2][m]] += tot;
+    }
+}
+
+// General-C fallback GA-S1 pack_p / scatter_dp (when C != 512)
+__global__ LOUP_HIP_BOUNDS(256) void ga_s1_pack_p_kernel(
+    int n, int C, SchurMap sm, const float* __restrict__ qle, const float* __restrict__ pot,
+    const float* __restrict__ y1, float* __restrict__ p_out) {
+    constexpr int BM = 16;
+    __shared__ float s_q[BM][8];
+    __shared__ float s_pot[BM][16];
+    const int a0 = blockIdx.x * BM;
+    const int cnt = min(BM, n - a0);
+    if (cnt <= 0) return;
+    for (int idx = threadIdx.x; idx < cnt * 8; idx += blockDim.x)
+        s_q[idx >> 3][idx & 7] = qle[(int64_t)(a0 + (idx >> 3)) * 8 + (idx & 7)];
+    for (int idx = threadIdx.x; idx < cnt * 16; idx += blockDim.x)
+        s_pot[idx >> 4][idx & 15] = pot[(int64_t)(a0 + (idx >> 4)) * 16 + (idx & 15)];
+    __syncthreads();
+    const int c = blockIdx.y * blockDim.x + threadIdx.x;
+    if (c >= C) return;
+    for (int i = 0; i < cnt; ++i) {
+        const int a = a0 + i;
+        const float* qq = s_q[i];
+        const float* pp = s_pot[i];
+        const float y0 = y1[((int64_t)a * 3 + 0) * C + c];
+        const float y1v = y1[((int64_t)a * 3 + 1) * C + c];
+        const float y2 = y1[((int64_t)a * 3 + 2) * C + c];
+        float* dst = p_out + (int64_t)a * 6 * C + c;
+        dst[0 * C] = fmaf(qq[sm.q_d1[0][0]], y0, fmaf(qq[sm.q_d1[0][1]], y1v, qq[sm.q_d1[0][2]] * y2));
+        dst[1 * C] = fmaf(qq[sm.q_d1[1][0]], y0, fmaf(qq[sm.q_d1[1][1]], y1v, qq[sm.q_d1[1][2]] * y2));
+        dst[2 * C] = fmaf(pp[sm.pot_d1[0][0]], y0, fmaf(pp[sm.pot_d1[0][1]], y1v, pp[sm.pot_d1[0][2]] * y2));
+        dst[3 * C] = fmaf(pp[sm.pot_d1[1][0]], y0, fmaf(pp[sm.pot_d1[1][1]], y1v, pp[sm.pot_d1[1][2]] * y2));
+        dst[4 * C] = fmaf(pp[sm.pot_d1[2][0]], y0, fmaf(pp[sm.pot_d1[2][1]], y1v, pp[sm.pot_d1[2][2]] * y2));
+        dst[5 * C] = fmaf(pp[sm.pot_d1[3][0]], y0, fmaf(pp[sm.pot_d1[3][1]], y1v, pp[sm.pot_d1[3][2]] * y2));
+    }
+}
+
+__global__ LOUP_HIP_BOUNDS(256) void ga_s1_scatter_dp_kernel(
+    int n, int C, SchurMap sm, const float* __restrict__ qle, const float* __restrict__ pot,
+    const float* __restrict__ y1, const float* __restrict__ dp_in, float* __restrict__ dy1,
+    float* __restrict__ dq0, float* __restrict__ dpot) {
+    constexpr int BM = 16;
+    __shared__ float s_q[BM][8];
+    __shared__ float s_pot[BM][16];
+    __shared__ float s_red[BM][8][18];
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const int a0 = blockIdx.x * BM;
+    const int cnt = min(BM, n - a0);
+    if (cnt <= 0) return;
+    for (int idx = tid; idx < cnt * 8; idx += 256)
+        s_q[idx >> 3][idx & 7] = qle[(int64_t)(a0 + (idx >> 3)) * 8 + (idx & 7)];
+    for (int idx = tid; idx < cnt * 16; idx += 256)
+        s_pot[idx >> 4][idx & 15] = pot[(int64_t)(a0 + (idx >> 4)) * 16 + (idx & 15)];
+    for (int idx = tid; idx < cnt * 8 * 18; idx += 256)
+        (&s_red[0][0][0])[idx] = 0.0f;
+    __syncthreads();
+    for (int c0 = 0; c0 < C; c0 += 256) {
+        const int c = c0 + tid;
+        const bool vc = c < C;
+        for (int i = 0; i < cnt; ++i) {
+            const int a = a0 + i;
+            const float* qq = s_q[i];
+            const float* pp = s_pot[i];
+            const float* dp = dp_in + (int64_t)a * 6 * C + c;
+            const float d0 = vc ? dp[0 * C] : 0.0f, d1 = vc ? dp[1 * C] : 0.0f;
+            const float d2 = vc ? dp[2 * C] : 0.0f, d3 = vc ? dp[3 * C] : 0.0f;
+            const float d4 = vc ? dp[4 * C] : 0.0f, d5 = vc ? dp[5 * C] : 0.0f;
+            #pragma unroll
+            for (int m = 0; m < 3; ++m) {
+                const int64_t row = (int64_t)a * 3 + m;
+                const float yv = vc ? y1[row * C + c] : 0.0f;
+                if (vc) {
+                    const float g = fmaf(d0, qq[sm.q_d1[0][m]],
+                                    fmaf(d1, qq[sm.q_d1[1][m]],
+                                    fmaf(d2, pp[sm.pot_d1[0][m]],
+                                    fmaf(d3, pp[sm.pot_d1[1][m]],
+                                    fmaf(d4, pp[sm.pot_d1[2][m]], d5 * pp[sm.pot_d1[3][m]])))));
+                    dy1[row * C + c] += g;
+                }
+                float r0 = d0 * yv, r1 = d1 * yv, r2 = d2 * yv, r3 = d3 * yv, r4 = d4 * yv, r5 = d5 * yv;
+                #pragma unroll
+                for (int off = 16; off > 0; off >>= 1) {
+                    r0 += loup_shfl_xor32(r0, off); r1 += loup_shfl_xor32(r1, off);
+                    r2 += loup_shfl_xor32(r2, off); r3 += loup_shfl_xor32(r3, off);
+                    r4 += loup_shfl_xor32(r4, off); r5 += loup_shfl_xor32(r5, off);
+                }
+                if (lane == 0) {
+                    const int b = m * 6;
+                    s_red[i][warp][b + 0] += r0; s_red[i][warp][b + 1] += r1;
+                    s_red[i][warp][b + 2] += r2; s_red[i][warp][b + 3] += r3;
+                    s_red[i][warp][b + 4] += r4; s_red[i][warp][b + 5] += r5;
+                }
+            }
+        }
+    }
+    __syncthreads();
+    for (int idx = tid; idx < cnt * 18; idx += 256) {
+        const int i = idx / 18, k = idx - i * 18, a = a0 + i;
+        float tot = 0.0f;
+        #pragma unroll
+        for (int w = 0; w < 8; ++w) tot += s_red[i][w][k];
+        const int m = k / 6, q = k - m * 6;
+        if (q < 2) dq0[(int64_t)a * 8 + sm.q_d1[q][m]] += tot;
+        else dpot[(int64_t)a * 16 + sm.pot_d1[q - 2][m]] += tot;
+    }
+}
+
+// DA-S3 Part A (V3): 4-blk/SM float2 LDS.64 fused U.mlp middle forward (H = 64: ln0 -> W1 -> ln1 -> W2 -> ln2).
+// Single shared 16 KB s_w2[64][32] buffer (total SMEM = 20 KB -> 4 blk/SM!), 0 bank conflicts, STACK:0.
+__global__ LOUP_HIP_BOUNDS(128) void u_mlp_mid_fwd_64_kernel(
+    int n, const float* __restrict__ b0_sp, const int* __restrict__ sp, const float* __restrict__ b0_flat,
+    const float* __restrict__ g0, const float* __restrict__ be0,
+    const float* __restrict__ W1, const float* __restrict__ b1,
+    const float* __restrict__ g1, const float* __restrict__ be1,
+    const float* __restrict__ W2, const float* __restrict__ b2,
+    const float* __restrict__ g2, const float* __restrict__ be2,
+    float* __restrict__ z0, float* __restrict__ act2) {
+    constexpr int BM_W = 4;
+    constexpr int BM = 4 * BM_W;  // 16 atoms per CTA
+    __shared__ float2 s_w2[64][32];  // 16 KB: reused for W1 then W2!
+    __shared__ float s_a[BM][64];    // 4 KB
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+    const int a0 = blockIdx.x * BM;
+    if (a0 >= n) return;
+    const int a_base = a0 + warp * BM_W;
+
+    const float2 lg0 = reinterpret_cast<const float2*>(g0)[lane];
+    const float2 lbe0 = reinterpret_cast<const float2*>(be0)[lane];
+    const float2 lb0 = b0_flat ? reinterpret_cast<const float2*>(b0_flat)[lane] : make_float2(0.0f, 0.0f);
+    // Stage 0: bias + LN0 + SiLU0 -> s_a
+    #pragma unroll
+    for (int r = 0; r < BM_W; ++r) {
+        const int a = a_base + r;
+        float2* sa2 = reinterpret_cast<float2*>(s_a[warp * BM_W + r]);
+        if (a < n) {
+            float2* zr2 = reinterpret_cast<float2*>(z0 + (int64_t)a * 64);
+            const float2 zv = zr2[lane];
+            const float2 bv = b0_sp ? reinterpret_cast<const float2*>(b0_sp + (int64_t)sp[a] * 64)[lane] : lb0;
+            const float vx = zv.x + bv.x, vy = zv.y + bv.y;
+            zr2[lane] = make_float2(vx, vy);
+            float s = vx + vy;
+            #pragma unroll
+            for (int off = 16; off > 0; off >>= 1) s += loup_shfl_xor32(s, off);
+            const float mean = s * (1.0f / 64.0f);
+            const float dx = vx - mean, dy = vy - mean;
+            float s2 = dx * dx + dy * dy;
+            #pragma unroll
+            for (int off = 16; off > 0; off >>= 1) s2 += loup_shfl_xor32(s2, off);
+            const float rstd = rsqrtf(s2 * (1.0f / 64.0f) + 1e-5f);
+            sa2[lane] = make_float2(silu_f(lg0.x * dx * rstd + lbe0.x), silu_f(lg0.y * dy * rstd + lbe0.y));
+        } else {
+            sa2[lane] = make_float2(0.0f, 0.0f);
+        }
+    }
+    // Load W1 [64, 64] = 1024 float4s -> 8 float4s per thread into s_w2
+    {
+        const float4* W4 = reinterpret_cast<const float4*>(W1);
+        float4* dst4 = reinterpret_cast<float4*>(&s_w2[0][0]);
+        #pragma unroll
+        for (int t = 0; t < 8; ++t) dst4[tid + t * 128] = W4[tid + t * 128];
+    }
+    __syncthreads();
+
+    // Stage 1: z1 = a0 @ W1 + b1 -> LN1 + SiLU1 -> s_a
+    float2 acc[BM_W];
+    {
+        const float2 lb1 = reinterpret_cast<const float2*>(b1)[lane];
+        #pragma unroll
+        for (int r = 0; r < BM_W; ++r) acc[r] = lb1;
+        #pragma unroll 8
+        for (int k = 0; k < 64; ++k) {
+            const float2 w = s_w2[k][lane];
+            #pragma unroll
+            for (int r = 0; r < BM_W; ++r) {
+                const float av = s_a[warp * BM_W + r][k];
+                acc[r].x = fmaf(av, w.x, acc[r].x);
+                acc[r].y = fmaf(av, w.y, acc[r].y);
+            }
+        }
+        const float2 lg1 = reinterpret_cast<const float2*>(g1)[lane];
+        const float2 lbe1 = reinterpret_cast<const float2*>(be1)[lane];
+        loup_sync32();
+        #pragma unroll
+        for (int r = 0; r < BM_W; ++r) {
+            float s = acc[r].x + acc[r].y;
+            #pragma unroll
+            for (int off = 16; off > 0; off >>= 1) s += loup_shfl_xor32(s, off);
+            const float mean = s * (1.0f / 64.0f);
+            const float dx = acc[r].x - mean, dy = acc[r].y - mean;
+            float s2 = dx * dx + dy * dy;
+            #pragma unroll
+            for (int off = 16; off > 0; off >>= 1) s2 += loup_shfl_xor32(s2, off);
+            const float rstd = rsqrtf(s2 * (1.0f / 64.0f) + 1e-5f);
+            reinterpret_cast<float2*>(s_a[warp * BM_W + r])[lane] =
+                make_float2(silu_f(lg1.x * dx * rstd + lbe1.x), silu_f(lg1.y * dy * rstd + lbe1.y));
+        }
+    }
+    __syncthreads();
+    // Load W2 [64, 64] into s_w2
+    {
+        const float4* W4 = reinterpret_cast<const float4*>(W2);
+        float4* dst4 = reinterpret_cast<float4*>(&s_w2[0][0]);
+        #pragma unroll
+        for (int t = 0; t < 8; ++t) dst4[tid + t * 128] = W4[tid + t * 128];
+    }
+    __syncthreads();
+
+    // Stage 2: z2 = a1 @ W2 + b2 -> LN2 + SiLU2 -> act2
+    const float2 lb2 = reinterpret_cast<const float2*>(b2)[lane];
+    #pragma unroll
+    for (int r = 0; r < BM_W; ++r) acc[r] = lb2;
+    #pragma unroll 8
+    for (int k = 0; k < 64; ++k) {
+        const float2 w = s_w2[k][lane];
+        #pragma unroll
+        for (int r = 0; r < BM_W; ++r) {
+            const float av = s_a[warp * BM_W + r][k];
+            acc[r].x = fmaf(av, w.x, acc[r].x);
+            acc[r].y = fmaf(av, w.y, acc[r].y);
+        }
+    }
+    const float2 lg2 = reinterpret_cast<const float2*>(g2)[lane];
+    const float2 lbe2 = reinterpret_cast<const float2*>(be2)[lane];
+    #pragma unroll
+    for (int r = 0; r < BM_W; ++r) {
+        const int a = a_base + r;
+        if (a < n) {
+            float s = acc[r].x + acc[r].y;
+            #pragma unroll
+            for (int off = 16; off > 0; off >>= 1) s += loup_shfl_xor32(s, off);
+            const float mean = s * (1.0f / 64.0f);
+            const float dx = acc[r].x - mean, dy = acc[r].y - mean;
+            float s2 = dx * dx + dy * dy;
+            #pragma unroll
+            for (int off = 16; off > 0; off >>= 1) s2 += loup_shfl_xor32(s2, off);
+            const float rstd = rsqrtf(s2 * (1.0f / 64.0f) + 1e-5f);
+            reinterpret_cast<float2*>(act2 + (int64_t)a * 64)[lane] =
+                make_float2(silu_f(lg2.x * dx * rstd + lbe2.x), silu_f(lg2.y * dy * rstd + lbe2.y));
+        }
+    }
+}
+
+// DA-S3 Part A (V3): 4-blk/SM float2 LDS.64 fused U.mlp middle backward (H = 64, 24 KB SMEM, pre-transposed W1T/W2T).
+__global__ LOUP_HIP_BOUNDS(128) void u_mlp_mid_bwd_64_kernel(
+    int n, const float* __restrict__ z0,
+    const float* __restrict__ g0, const float* __restrict__ be0,
+    const float* __restrict__ W1, const float* __restrict__ W1T, const float* __restrict__ b1,
+    const float* __restrict__ g1, const float* __restrict__ be1,
+    const float* __restrict__ W2, const float* __restrict__ W2T, const float* __restrict__ b2,
+    const float* __restrict__ g2, const float* __restrict__ be2,
+    const float* __restrict__ da2, float* __restrict__ dz0) {
+    constexpr int BM_W = 4;
+    constexpr int BM = 4 * BM_W;  // 16 atoms per CTA
+    __shared__ float2 s_w2[64][32];  // 16 KB: W1 -> W2 -> W2T -> W1T
+    __shared__ float s_a[BM][64];    // 4 KB
+    __shared__ float2 s_z1[BM][32];  // 4 KB
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+    const int a0 = blockIdx.x * BM;
+    if (a0 >= n) return;
+    const int a_base = a0 + warp * BM_W;
+
+    auto load_w = [&](const float* __restrict__ W) {
+        const float4* W4 = reinterpret_cast<const float4*>(W);
+        float4* dst4 = reinterpret_cast<float4*>(&s_w2[0][0]);
+        #pragma unroll
+        for (int t = 0; t < 8; ++t) dst4[tid + t * 128] = W4[tid + t * 128];
+    };
+
+    float m0[BM_W], r0[BM_W], m1[BM_W], r1[BM_W];
+    const float2 lg0 = reinterpret_cast<const float2*>(g0)[lane];
+    const float2 lbe0 = reinterpret_cast<const float2*>(be0)[lane];
+    #pragma unroll
+    for (int r = 0; r < BM_W; ++r) {
+        const int a = a_base + r;
+        float2* sa2 = reinterpret_cast<float2*>(s_a[warp * BM_W + r]);
+        if (a < n) {
+            const float2 zv = reinterpret_cast<const float2*>(z0 + (int64_t)a * 64)[lane];
+            float s = zv.x + zv.y;
+            #pragma unroll
+            for (int off = 16; off > 0; off >>= 1) s += loup_shfl_xor32(s, off);
+            const float mean = s * (1.0f / 64.0f);
+            const float dx = zv.x - mean, dy = zv.y - mean;
+            float s2 = dx * dx + dy * dy;
+            #pragma unroll
+            for (int off = 16; off > 0; off >>= 1) s2 += loup_shfl_xor32(s2, off);
+            const float rstd = rsqrtf(s2 * (1.0f / 64.0f) + 1e-5f);
+            m0[r] = mean; r0[r] = rstd;
+            sa2[lane] = make_float2(silu_f(lg0.x * dx * rstd + lbe0.x), silu_f(lg0.y * dy * rstd + lbe0.y));
+        } else {
+            m0[r] = 0.0f; r0[r] = 1.0f;
+            sa2[lane] = make_float2(0.0f, 0.0f);
+        }
+    }
+    load_w(W1);
+    __syncthreads();
+
+    float2 acc[BM_W];
+    auto mm_64 = [&](const float2 init) {
+        #pragma unroll
+        for (int r = 0; r < BM_W; ++r) acc[r] = init;
+        #pragma unroll 8
+        for (int k = 0; k < 64; ++k) {
+            const float2 w = s_w2[k][lane];
+            #pragma unroll
+            for (int r = 0; r < BM_W; ++r) {
+                const float av = s_a[warp * BM_W + r][k];
+                acc[r].x = fmaf(av, w.x, acc[r].x);
+                acc[r].y = fmaf(av, w.y, acc[r].y);
+            }
+        }
+    };
+
+    // Recompute z1 -> s_z1, a1 -> s_a
+    mm_64(reinterpret_cast<const float2*>(b1)[lane]);
+    {
+        const float2 lg1 = reinterpret_cast<const float2*>(g1)[lane];
+        const float2 lbe1 = reinterpret_cast<const float2*>(be1)[lane];
+        loup_sync32();
+        #pragma unroll
+        for (int r = 0; r < BM_W; ++r) {
+            s_z1[warp * BM_W + r][lane] = acc[r];
+            float s = acc[r].x + acc[r].y;
+            #pragma unroll
+            for (int off = 16; off > 0; off >>= 1) s += loup_shfl_xor32(s, off);
+            const float mean = s * (1.0f / 64.0f);
+            const float dx = acc[r].x - mean, dy = acc[r].y - mean;
+            float s2 = dx * dx + dy * dy;
+            #pragma unroll
+            for (int off = 16; off > 0; off >>= 1) s2 += loup_shfl_xor32(s2, off);
+            const float rstd = rsqrtf(s2 * (1.0f / 64.0f) + 1e-5f);
+            m1[r] = mean; r1[r] = rstd;
+            reinterpret_cast<float2*>(s_a[warp * BM_W + r])[lane] =
+                make_float2(silu_f(lg1.x * dx * rstd + lbe1.x), silu_f(lg1.y * dy * rstd + lbe1.y));
+        }
+    }
+    __syncthreads();
+    load_w(W2);
+    __syncthreads();
+
+    // Recompute z2 -> immediate LN2+SiLU2 bwd -> dz2 in s_a
+    mm_64(reinterpret_cast<const float2*>(b2)[lane]);
+    {
+        const float2 lg2 = reinterpret_cast<const float2*>(g2)[lane];
+        const float2 lbe2 = reinterpret_cast<const float2*>(be2)[lane];
+        loup_sync32();
+        #pragma unroll
+        for (int r = 0; r < BM_W; ++r) {
+            const int a = a_base + r;
+            float2* sa2 = reinterpret_cast<float2*>(s_a[warp * BM_W + r]);
+            if (a < n) {
+                float s = acc[r].x + acc[r].y;
+                #pragma unroll
+                for (int off = 16; off > 0; off >>= 1) s += loup_shfl_xor32(s, off);
+                const float mean = s * (1.0f / 64.0f);
+                const float dx = acc[r].x - mean, dy = acc[r].y - mean;
+                float s2 = dx * dx + dy * dy;
+                #pragma unroll
+                for (int off = 16; off > 0; off >>= 1) s2 += loup_shfl_xor32(s2, off);
+                const float rstd = rsqrtf(s2 * (1.0f / 64.0f) + 1e-5f);
+                const float xhx = dx * rstd, xhy = dy * rstd;
+                const float2 gr = reinterpret_cast<const float2*>(da2 + (int64_t)a * 64)[lane];
+                const float dxhx = gr.x * dsilu_f(lg2.x * xhx + lbe2.x) * lg2.x;
+                const float dxhy = gr.y * dsilu_f(lg2.y * xhy + lbe2.y) * lg2.y;
+                float mm1 = dxhx + dxhy, mm2 = dxhx * xhx + dxhy * xhy;
+                #pragma unroll
+                for (int off = 16; off > 0; off >>= 1) {
+                    mm1 += loup_shfl_xor32(mm1, off);
+                    mm2 += loup_shfl_xor32(mm2, off);
+                }
+                mm1 *= (1.0f / 64.0f); mm2 *= (1.0f / 64.0f);
+                sa2[lane] = make_float2(rstd * (dxhx - mm1 - xhx * mm2), rstd * (dxhy - mm1 - xhy * mm2));
+            } else {
+                sa2[lane] = make_float2(0.0f, 0.0f);
+            }
+        }
+    }
+    __syncthreads();
+    load_w(W2T);
+    __syncthreads();
+
+    // da1 = dz2 @ W2^T -> LN1+SiLU1 bwd -> dz1 in s_a
+    mm_64(make_float2(0.0f, 0.0f));
+    {
+        const float2 lg1 = reinterpret_cast<const float2*>(g1)[lane];
+        const float2 lbe1 = reinterpret_cast<const float2*>(be1)[lane];
+        loup_sync32();
+        #pragma unroll
+        for (int r = 0; r < BM_W; ++r) {
+            const float2 z1v = s_z1[warp * BM_W + r][lane];
+            const float xhx = (z1v.x - m1[r]) * r1[r], xhy = (z1v.y - m1[r]) * r1[r];
+            const float dxhx = acc[r].x * dsilu_f(lg1.x * xhx + lbe1.x) * lg1.x;
+            const float dxhy = acc[r].y * dsilu_f(lg1.y * xhy + lbe1.y) * lg1.y;
+            float mm1 = dxhx + dxhy, mm2 = dxhx * xhx + dxhy * xhy;
+            #pragma unroll
+            for (int off = 16; off > 0; off >>= 1) {
+                mm1 += loup_shfl_xor32(mm1, off);
+                mm2 += loup_shfl_xor32(mm2, off);
+            }
+            mm1 *= (1.0f / 64.0f); mm2 *= (1.0f / 64.0f);
+            reinterpret_cast<float2*>(s_a[warp * BM_W + r])[lane] =
+                make_float2(r1[r] * (dxhx - mm1 - xhx * mm2), r1[r] * (dxhy - mm1 - xhy * mm2));
+        }
+    }
+    __syncthreads();
+    load_w(W1T);
+    __syncthreads();
+
+    // da0 = dz1 @ W1^T -> LN0+SiLU0 bwd -> write dz0
+    mm_64(make_float2(0.0f, 0.0f));
+    #pragma unroll
+    for (int r = 0; r < BM_W; ++r) {
+        const int a = a_base + r;
+        if (a < n) {
+            const float2 zv = reinterpret_cast<const float2*>(z0 + (int64_t)a * 64)[lane];
+            const float xhx = (zv.x - m0[r]) * r0[r], xhy = (zv.y - m0[r]) * r0[r];
+            const float dxhx = acc[r].x * dsilu_f(lg0.x * xhx + lbe0.x) * lg0.x;
+            const float dxhy = acc[r].y * dsilu_f(lg0.y * xhy + lbe0.y) * lg0.y;
+            float mm1 = dxhx + dxhy, mm2 = dxhx * xhx + dxhy * xhy;
+            #pragma unroll
+            for (int off = 16; off > 0; off >>= 1) {
+                mm1 += loup_shfl_xor32(mm1, off);
+                mm2 += loup_shfl_xor32(mm2, off);
+            }
+            mm1 *= (1.0f / 64.0f); mm2 *= (1.0f / 64.0f);
+            reinterpret_cast<float2*>(dz0 + (int64_t)a * 64)[lane] =
+                make_float2(r0[r] * (dxhx - mm1 - xhx * mm2), r0[r] * (dxhy - mm1 - xhy * mm2));
+        }
+    }
+}
+
+// DA-S3 Part B: L2-streaming fused terminal le_mlp forward+backward AD (H = 128, 4 layers: W1, W2, W3).
+// Takes raw z0 (without b0) -> adds b0 -> LN0+SiLU -> W1 -> LN1+SiLU -> W2 -> LN2+SiLU -> W3+b3 -> atomicAdd(energy)
+// -> immediately reverses W3^T -> bwd2 -> W2^T -> bwd1 -> W1^T -> bwd0 -> dz0. SMEM ~33 KB (<48 KB, 3 blk/SM).
+__global__ LOUP_HIP_BOUNDS(128) void le_mlp_fused_ad_128_kernel(
+    int n, const float* __restrict__ z0_in,
+    const float* __restrict__ b0, const float* __restrict__ g0, const float* __restrict__ be0,
+    const float* __restrict__ W1, const float* __restrict__ W1T, const float* __restrict__ b1,
+    const float* __restrict__ g1, const float* __restrict__ be1,
+    const float* __restrict__ W2, const float* __restrict__ W2T, const float* __restrict__ b2,
+    const float* __restrict__ g2, const float* __restrict__ be2,
+    const float* __restrict__ W3, const float* __restrict__ b3,
+    double* __restrict__ energy, float* __restrict__ dz0_out) {
+    constexpr int BM_W = 4;
+    constexpr int BM = 4 * BM_W;  // 16 atoms per CTA, lane owns 4 consecutive cols via float4 LDS.128!
+    __shared__ float4 s_z1[BM][32];
+    __shared__ float s_a[BM][128];
+    __shared__ float4 s_wt4[16][32];  // 8 KB: 1 LDS.128 per kk (4x fewer LDS insts, 0 runtime transpose!)
+    __shared__ double s_e[4];
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+    const int a0 = blockIdx.x * BM;
+    if (a0 >= n) return;
+    const int a_base = a0 + warp * BM_W;
+
+    float m0[BM_W], r0[BM_W], m1[BM_W], r1[BM_W];
+    const float4 lb0 = reinterpret_cast<const float4*>(b0)[lane];
+    const float4 lg0 = reinterpret_cast<const float4*>(g0)[lane];
+    const float4 lbe0 = reinterpret_cast<const float4*>(be0)[lane];
+    // Stage 0: z0_in + b0 -> LN0 + SiLU0 -> s_a (1 LDG.128 per atom!)
+    #pragma unroll
+    for (int r = 0; r < BM_W; ++r) {
+        const int a = a_base + r;
+        float4* sa4 = reinterpret_cast<float4*>(s_a[warp * BM_W + r]);
+        if (a < n) {
+            const float4 zv = reinterpret_cast<const float4*>(z0_in + (int64_t)a * 128)[lane];
+            const float vx = zv.x + lb0.x, vy = zv.y + lb0.y, vz = zv.z + lb0.z, vw = zv.w + lb0.w;
+            float s = vx + vy + vz + vw;
+            #pragma unroll
+            for (int off = 16; off > 0; off >>= 1) s += loup_shfl_xor32(s, off);
+            const float mean = s * (1.0f / 128.0f);
+            const float dx = vx - mean, dy = vy - mean, dz = vz - mean, dw = vw - mean;
+            float s2 = dx * dx + dy * dy + dz * dz + dw * dw;
+            #pragma unroll
+            for (int off = 16; off > 0; off >>= 1) s2 += loup_shfl_xor32(s2, off);
+            const float rstd = rsqrtf(s2 * (1.0f / 128.0f) + 1e-5f);
+            m0[r] = mean; r0[r] = rstd;
+            sa4[lane] = make_float4(silu_f(lg0.x * dx * rstd + lbe0.x), silu_f(lg0.y * dy * rstd + lbe0.y),
+                                    silu_f(lg0.z * dz * rstd + lbe0.z), silu_f(lg0.w * dw * rstd + lbe0.w));
+        } else {
+            m0[r] = 0.0f; r0[r] = 1.0f;
+            sa4[lane] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        }
+    }
+    __syncthreads();
+
+    auto matmul_128 = [&](const float* __restrict__ W, const float* __restrict__ b, float4 acc[BM_W]) {
+        const float4 bv = b ? reinterpret_cast<const float4*>(b)[lane] : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        #pragma unroll
+        for (int r = 0; r < BM_W; ++r) acc[r] = bv;
+        for (int k0 = 0; k0 < 128; k0 += 16) {
+            const float4* W4 = reinterpret_cast<const float4*>(W + (int64_t)k0 * 128);
+            #pragma unroll
+            for (int t = 0; t < 4; ++t) {
+                const int idx4 = tid + t * 128;
+                s_wt4[idx4 >> 5][idx4 & 31] = W4[idx4];
+            }
+            __syncthreads();
+            #pragma unroll
+            for (int kk = 0; kk < 16; ++kk) {
+                const float4 w = s_wt4[kk][lane];
+                #pragma unroll
+                for (int r = 0; r < BM_W; ++r) {
+                    const float av = s_a[warp * BM_W + r][k0 + kk];
+                    acc[r].x = fmaf(av, w.x, acc[r].x); acc[r].y = fmaf(av, w.y, acc[r].y);
+                    acc[r].z = fmaf(av, w.z, acc[r].z); acc[r].w = fmaf(av, w.w, acc[r].w);
+                }
+            }
+            __syncthreads();
+        }
+    };
+
+    float4 acc[BM_W];
+    // Stage 1: z1 = a0 @ W1 + b1 -> save s_z1, LN1 + SiLU1 -> s_a
+    matmul_128(W1, b1, acc);
+    {
+        const float4 lg1 = reinterpret_cast<const float4*>(g1)[lane];
+        const float4 lbe1 = reinterpret_cast<const float4*>(be1)[lane];
+        #pragma unroll
+        for (int r = 0; r < BM_W; ++r) {
+            s_z1[warp * BM_W + r][lane] = acc[r];
+            float s = acc[r].x + acc[r].y + acc[r].z + acc[r].w;
+            #pragma unroll
+            for (int off = 16; off > 0; off >>= 1) s += loup_shfl_xor32(s, off);
+            const float mean = s * (1.0f / 128.0f);
+            const float dx = acc[r].x - mean, dy = acc[r].y - mean, dz = acc[r].z - mean, dw = acc[r].w - mean;
+            float s2 = dx * dx + dy * dy + dz * dz + dw * dw;
+            #pragma unroll
+            for (int off = 16; off > 0; off >>= 1) s2 += loup_shfl_xor32(s2, off);
+            const float rstd = rsqrtf(s2 * (1.0f / 128.0f) + 1e-5f);
+            m1[r] = mean; r1[r] = rstd;
+            reinterpret_cast<float4*>(s_a[warp * BM_W + r])[lane] = make_float4(
+                silu_f(lg1.x * dx * rstd + lbe1.x), silu_f(lg1.y * dy * rstd + lbe1.y),
+                silu_f(lg1.z * dz * rstd + lbe1.z), silu_f(lg1.w * dw * rstd + lbe1.w));
+        }
+    }
+    __syncthreads();
+
+    // Stage 2: z2 = a1 @ W2 + b2 -> LN2 + SiLU2 -> W3 dot -> energy + immediate bwd2 -> dz2 in s_a!
+    matmul_128(W2, b2, acc);
+    {
+        const float4 lg2 = reinterpret_cast<const float4*>(g2)[lane];
+        const float4 lbe2 = reinterpret_cast<const float4*>(be2)[lane];
+        const float4 lw3 = reinterpret_cast<const float4*>(W3)[lane];
+        const float b3v = b3[0];
+        double e_warp = 0.0;
+        #pragma unroll
+        for (int r = 0; r < BM_W; ++r) {
+            const int a = a_base + r;
+            float4* sa4 = reinterpret_cast<float4*>(s_a[warp * BM_W + r]);
+            if (a < n) {
+                float s = acc[r].x + acc[r].y + acc[r].z + acc[r].w;
+                #pragma unroll
+                for (int off = 16; off > 0; off >>= 1) s += loup_shfl_xor32(s, off);
+                const float mean = s * (1.0f / 128.0f);
+                const float dx = acc[r].x - mean, dy = acc[r].y - mean, dz = acc[r].z - mean, dw = acc[r].w - mean;
+                float s2 = dx * dx + dy * dy + dz * dz + dw * dw;
+                #pragma unroll
+                for (int off = 16; off > 0; off >>= 1) s2 += loup_shfl_xor32(s2, off);
+                const float rstd = rsqrtf(s2 * (1.0f / 128.0f) + 1e-5f);
+                const float xhx = dx * rstd, xhy = dy * rstd, xhz = dz * rstd, xhw = dw * rstd;
+                const float yx = lg2.x * xhx + lbe2.x, yy = lg2.y * xhy + lbe2.y;
+                const float yz = lg2.z * xhz + lbe2.z, yw = lg2.w * xhw + lbe2.w;
+                const float sgx = sig_f(yx), sgy = sig_f(yy), sgz = sig_f(yz), sgw = sig_f(yw);
+                float es = fmaf(yx * sgx, lw3.x, fmaf(yy * sgy, lw3.y, fmaf(yz * sgz, lw3.z, (yw * sgw) * lw3.w)));
+                const float dxx = lw3.x * (sgx * (1.0f + yx * (1.0f - sgx))) * lg2.x;
+                const float dxy = lw3.y * (sgy * (1.0f + yy * (1.0f - sgy))) * lg2.y;
+                const float dxz = lw3.z * (sgz * (1.0f + yz * (1.0f - sgz))) * lg2.z;
+                const float dxw = lw3.w * (sgw * (1.0f + yw * (1.0f - sgw))) * lg2.w;
+                float mm1 = dxx + dxy + dxz + dxw;
+                float mm2 = dxx * xhx + dxy * xhy + dxz * xhz + dxw * xhw;
+                #pragma unroll
+                for (int off = 16; off > 0; off >>= 1) {
+                    es += loup_shfl_xor32(es, off);
+                    mm1 += loup_shfl_xor32(mm1, off);
+                    mm2 += loup_shfl_xor32(mm2, off);
+                }
+                if (lane == 0) e_warp += (double)(es + b3v);
+                mm1 *= (1.0f / 128.0f); mm2 *= (1.0f / 128.0f);
+                sa4[lane] = make_float4(rstd * (dxx - mm1 - xhx * mm2), rstd * (dxy - mm1 - xhy * mm2),
+                                        rstd * (dxz - mm1 - xhz * mm2), rstd * (dxw - mm1 - xhw * mm2));
+            } else {
+                sa4[lane] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            }
+        }
+        if (lane == 0) s_e[warp] = e_warp;
+    }
+    __syncthreads();
+    if (tid == 0) atomicAdd(energy, s_e[0] + s_e[1] + s_e[2] + s_e[3]);
+
+    // Backward Stage 1: da1 = dz2 @ W2^T (using pre-transposed W2T!) -> bwd1 -> dz1 in s_a
+    matmul_128(W2T, nullptr, acc);
+    {
+        const float4 lg1 = reinterpret_cast<const float4*>(g1)[lane];
+        const float4 lbe1 = reinterpret_cast<const float4*>(be1)[lane];
+        #pragma unroll
+        for (int r = 0; r < BM_W; ++r) {
+            const float4 z1v = s_z1[warp * BM_W + r][lane];
+            const float xhx = (z1v.x - m1[r]) * r1[r], xhy = (z1v.y - m1[r]) * r1[r];
+            const float xhz = (z1v.z - m1[r]) * r1[r], xhw = (z1v.w - m1[r]) * r1[r];
+            const float dxx = acc[r].x * dsilu_f(lg1.x * xhx + lbe1.x) * lg1.x;
+            const float dxy = acc[r].y * dsilu_f(lg1.y * xhy + lbe1.y) * lg1.y;
+            const float dxz = acc[r].z * dsilu_f(lg1.z * xhz + lbe1.z) * lg1.z;
+            const float dxw = acc[r].w * dsilu_f(lg1.w * xhw + lbe1.w) * lg1.w;
+            float mm1 = dxx + dxy + dxz + dxw;
+            float mm2 = dxx * xhx + dxy * xhy + dxz * xhz + dxw * xhw;
+            #pragma unroll
+            for (int off = 16; off > 0; off >>= 1) {
+                mm1 += loup_shfl_xor32(mm1, off);
+                mm2 += loup_shfl_xor32(mm2, off);
+            }
+            mm1 *= (1.0f / 128.0f); mm2 *= (1.0f / 128.0f);
+            reinterpret_cast<float4*>(s_a[warp * BM_W + r])[lane] = make_float4(
+                r1[r] * (dxx - mm1 - xhx * mm2), r1[r] * (dxy - mm1 - xhy * mm2),
+                r1[r] * (dxz - mm1 - xhz * mm2), r1[r] * (dxw - mm1 - xhw * mm2));
+        }
+    }
+    __syncthreads();
+
+    // Backward Stage 0: da0 = dz1 @ W1^T (using pre-transposed W1T!) -> bwd0 -> write dz0_out
+    matmul_128(W1T, nullptr, acc);
+    #pragma unroll
+    for (int r = 0; r < BM_W; ++r) {
+        const int a = a_base + r;
+        if (a < n) {
+            const float4 zv = reinterpret_cast<const float4*>(z0_in + (int64_t)a * 128)[lane];
+            const float xhx = (zv.x + lb0.x - m0[r]) * r0[r], xhy = (zv.y + lb0.y - m0[r]) * r0[r];
+            const float xhz = (zv.z + lb0.z - m0[r]) * r0[r], xhw = (zv.w + lb0.w - m0[r]) * r0[r];
+            const float dxx = acc[r].x * dsilu_f(lg0.x * xhx + lbe0.x) * lg0.x;
+            const float dxy = acc[r].y * dsilu_f(lg0.y * xhy + lbe0.y) * lg0.y;
+            const float dxz = acc[r].z * dsilu_f(lg0.z * xhz + lbe0.z) * lg0.z;
+            const float dxw = acc[r].w * dsilu_f(lg0.w * xhw + lbe0.w) * lg0.w;
+            float mm1 = dxx + dxy + dxz + dxw;
+            float mm2 = dxx * xhx + dxy * xhy + dxz * xhz + dxw * xhw;
+            #pragma unroll
+            for (int off = 16; off > 0; off >>= 1) {
+                mm1 += loup_shfl_xor32(mm1, off);
+                mm2 += loup_shfl_xor32(mm2, off);
+            }
+            mm1 *= (1.0f / 128.0f); mm2 *= (1.0f / 128.0f);
+            reinterpret_cast<float4*>(dz0_out + (int64_t)a * 128)[lane] = make_float4(
+                r0[r] * (dxx - mm1 - xhx * mm2), r0[r] * (dxy - mm1 - xhy * mm2),
+                r0[r] * (dxz - mm1 - xhz * mm2), r0[r] * (dxw - mm1 - xhw * mm2));
+        }
+    }
+}
+
+// T1: Exact SO(3) Schur-compacted LR.src_t forward & backward (l=0: cols 0,4 only; l=1: m-tied cols 1..3, 5..7).
+struct SrcSchurArgs {
+    int nL;
+    const float* h0[4];
+    const float* w0[4];  // [2, C]: row 0 = col 0, row 1 = col 4
+    const float* h1[4];
+    const float* w1[4];  // [2, C]: row 0 = m-tied col 1..3, row 1 = m-tied col 5..7
+};
+
+__global__ LOUP_HIP_BOUNDS(256) void src_schur_fwd_kernel(
+    int N, int C, SrcSchurArgs args, const float* __restrict__ qsrc_bias,
+    const int* __restrict__ sp, float* __restrict__ qsrc) {
+    constexpr int BM = 16;
+    __shared__ float s_red[BM][8][8];
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const int a0 = blockIdx.x * BM;
+    const int cnt = min(BM, N - a0);
+    if (cnt <= 0) return;
+    for (int idx = tid; idx < cnt * 64; idx += 256) (&s_red[0][0][0])[idx] = 0.0f;
+    __syncthreads();
+    for (int c0 = 0; c0 < C; c0 += 256) {
+        const int c = c0 + tid;
+        const bool vc = c < C;
+        for (int t = 0; t < args.nL; ++t) {
+            if (args.w0[t]) {
+                const float wa = vc ? args.w0[t][c] : 0.0f;
+                const float wb = vc ? args.w0[t][C + c] : 0.0f;
+                const float* ht = args.h0[t];
+                for (int i = 0; i < cnt; ++i) {
+                    const float hv = vc ? ht[(int64_t)(a0 + i) * C + c] : 0.0f;
+                    float r0 = hv * wa, r4 = hv * wb;
+                    #pragma unroll
+                    for (int off = 16; off > 0; off >>= 1) {
+                        r0 += loup_shfl_xor32(r0, off);
+                        r4 += loup_shfl_xor32(r4, off);
+                    }
+                    if (lane == 0) {
+                        s_red[i][warp][0] += r0;
+                        s_red[i][warp][4] += r4;
+                    }
+                }
+            }
+            if (args.w1[t]) {
+                const float wa = vc ? args.w1[t][c] : 0.0f;
+                const float wb = vc ? args.w1[t][C + c] : 0.0f;
+                const float* ht = args.h1[t];
+                for (int i = 0; i < cnt; ++i) {
+                    const int64_t base = (int64_t)(a0 + i) * 3 * C + c;
+                    #pragma unroll
+                    for (int m = 0; m < 3; ++m) {
+                        const float hv = vc ? ht[base + (int64_t)m * C] : 0.0f;
+                        float ra = hv * wa, rb = hv * wb;
+                        #pragma unroll
+                        for (int off = 16; off > 0; off >>= 1) {
+                            ra += loup_shfl_xor32(ra, off);
+                            rb += loup_shfl_xor32(rb, off);
+                        }
+                        if (lane == 0) {
+                            s_red[i][warp][1 + m] += ra;
+                            s_red[i][warp][5 + m] += rb;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    __syncthreads();
+    for (int idx = tid; idx < cnt * 8; idx += 256) {
+        const int i = idx >> 3, k = idx & 7, a = a0 + i;
+        float tot = qsrc_bias ? qsrc_bias[(int64_t)sp[a] * 8 + k] : 0.0f;
+        #pragma unroll
+        for (int w = 0; w < 8; ++w) tot += s_red[i][w][k];
+        qsrc[(int64_t)a * 8 + k] = tot;
+    }
+}
+
+__global__ LOUP_HIP_BOUNDS(256) void src_schur_bwd_l0_kernel(
+    int N, int C, const float* __restrict__ dq2, const float* __restrict__ w0, float* __restrict__ dh0) {
+    constexpr int BM = 16;
+    __shared__ float s_dq[BM][2];
+    const int a0 = blockIdx.x * BM;
+    const int cnt = min(BM, N - a0);
+    if (cnt <= 0) return;
+    if (threadIdx.x < cnt) {
+        const int a = a0 + threadIdx.x;
+        s_dq[threadIdx.x][0] = dq2[(int64_t)a * 8 + 0];
+        s_dq[threadIdx.x][1] = dq2[(int64_t)a * 8 + 4];
+    }
+    __syncthreads();
+    const int c = blockIdx.y * blockDim.x + threadIdx.x;
+    if (c >= C) return;
+    const float wa = w0[c], wb = w0[C + c];
+    for (int i = 0; i < cnt; ++i)
+        dh0[(int64_t)(a0 + i) * C + c] = fmaf(s_dq[i][0], wa, fmaf(s_dq[i][1], wb, dh0[(int64_t)(a0 + i) * C + c]));
+}
+
+// Merged src_schur_bwd(L-1, l=0) + fk_W1^T: single RMW on dh[L-1][0]!
+__global__ LOUP_HIP_BOUNDS(256) void src_fk_bwd_l0_kernel(
+    int N, int C, const float* __restrict__ dq2, const float* __restrict__ w0,
+    const float* __restrict__ dfx, const float* __restrict__ fk_W1T, float* __restrict__ dh0) {
+    constexpr int BM = 16;
+    __shared__ float s_dq[BM][2];
+    __shared__ float s_dfx[BM][16];
+    const int a0 = blockIdx.x * BM;
+    const int cnt = min(BM, N - a0);
+    if (cnt <= 0) return;
+    if (w0 && threadIdx.x < cnt) {
+        const int a = a0 + threadIdx.x;
+        s_dq[threadIdx.x][0] = dq2[(int64_t)a * 8 + 0];
+        s_dq[threadIdx.x][1] = dq2[(int64_t)a * 8 + 4];
+    }
+    for (int idx = threadIdx.x; idx < cnt * 16; idx += 256)
+        s_dfx[idx >> 4][idx & 15] = dfx[(int64_t)(a0 + (idx >> 4)) * 16 + (idx & 15)];
+    __syncthreads();
+    const int c = blockIdx.y * blockDim.x + threadIdx.x;
+    if (c >= C) return;
+    const float wa = w0 ? w0[c] : 0.0f, wb = w0 ? w0[C + c] : 0.0f;
+    float wf[16];
+    #pragma unroll
+    for (int k = 0; k < 16; ++k) wf[k] = fk_W1T[(size_t)k * C + c];
+    for (int i = 0; i < cnt; ++i) {
+        float acc = dh0[(int64_t)(a0 + i) * C + c];
+        if (w0) acc = fmaf(s_dq[i][0], wa, fmaf(s_dq[i][1], wb, acc));
+        const float* fx = s_dfx[i];
+        #pragma unroll
+        for (int k = 0; k < 16; ++k) acc = fmaf(fx[k], wf[k], acc);
+        dh0[(int64_t)(a0 + i) * C + c] = acc;
+    }
+}
+
+__global__ LOUP_HIP_BOUNDS(256) void src_schur_bwd_l1_kernel(
+    int N, int C, const float* __restrict__ dq2, const float* __restrict__ w1, float* __restrict__ dh1) {
+    constexpr int BM = 16;
+    __shared__ float s_dq[BM][6];
+    const int a0 = blockIdx.x * BM;
+    const int cnt = min(BM, N - a0);
+    if (cnt <= 0) return;
+    if (threadIdx.x < cnt) {
+        const float* r = dq2 + (int64_t)(a0 + threadIdx.x) * 8;
+        s_dq[threadIdx.x][0] = r[1]; s_dq[threadIdx.x][1] = r[2]; s_dq[threadIdx.x][2] = r[3];
+        s_dq[threadIdx.x][3] = r[5]; s_dq[threadIdx.x][4] = r[6]; s_dq[threadIdx.x][5] = r[7];
+    }
+    __syncthreads();
+    const int c = blockIdx.y * blockDim.x + threadIdx.x;
+    if (c >= C) return;
+    const float wa = w1[c], wb = w1[C + c];
+    for (int i = 0; i < cnt; ++i) {
+        float* dst = dh1 + (int64_t)(a0 + i) * 3 * C + c;
+        dst[0 * C] = fmaf(s_dq[i][0], wa, fmaf(s_dq[i][3], wb, dst[0 * C]));
+        dst[1 * C] = fmaf(s_dq[i][1], wa, fmaf(s_dq[i][4], wb, dst[1 * C]));
+        dst[2 * C] = fmaf(s_dq[i][2], wa, fmaf(s_dq[i][5], wb, dst[2 * C]));
+    }
 }
 
 // Component 4: BM=32 tiled FP32 SIMT fused bcast_mul -> ro_W1 forward for l = 0 (NOUT = 32 or 64; W & s0 stride 64).
@@ -1787,6 +2822,147 @@ __global__ LOUP_HIP_BOUNDS(128) void ro_bwd_kernel(int N, RoConsts rc, int has_v
     ds0[(int64_t)a * 64 + 32 + h] = dg1 * rc.cg * sg1 * (1.0f - sg1);
 }
 
+// T2: SO(3) Schur-compacted ro_W2 (1280 -> 192 floats, layout [6][32] lane-contiguous: rows 0..3 = scalar cols 0,4,8,9;
+// rows 4..5 = m-tied dipole cols 1..3 and 5..7). All 32 lanes stay active via warp-shuffle reduction (zero 2nd SMEM sync).
+__global__ LOUP_HIP_BOUNDS(128) void ro_fwd_schur_kernel(
+    int N, RoConsts rc, int has_v, const float* __restrict__ s0, const float* __restrict__ v1,
+    const float* __restrict__ Wm0, const float* __restrict__ bm, const float* __restrict__ Wm1,
+    const float* __restrict__ W2s, const float* __restrict__ b2,
+    float* __restrict__ smid, float* __restrict__ vmid, float* __restrict__ out) {
+    const int a = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5), h = threadIdx.x & 31;
+    if (a >= N) return;
+    __shared__ float sh[4][4][32];
+    float (*S)[32] = sh[threadIdx.x >> 5];
+    const float x = s0[(int64_t)a * 64 + h];
+    S[0][h] = rc.cs * silu_f(x);
+    if (!has_v) {
+        loup_sync32();
+        float sm0 = bm[h];
+        for (int k = 0; k < 32; ++k) sm0 = fmaf(S[0][k], Wm0[k * 64 + h], sm0);
+        smid[(int64_t)a * 64 + h] = sm0;
+        const float b0 = rc.cs * silu_f(sm0);
+        float o0 = b0 * W2s[0 * 32 + h], o4 = b0 * W2s[1 * 32 + h];
+        float o8 = b0 * W2s[2 * 32 + h], o9 = b0 * W2s[3 * 32 + h];
+        #pragma unroll
+        for (int off = 16; off > 0; off >>= 1) {
+            o0 += loup_shfl_xor32(o0, off); o4 += loup_shfl_xor32(o4, off);
+            o8 += loup_shfl_xor32(o8, off); o9 += loup_shfl_xor32(o9, off);
+        }
+        if (h < 10) {
+            float v = b2[h];
+            if (h == 0) v += o0;
+            else if (h == 4) v += o4;
+            else if (h == 8) v += o8;
+            else if (h == 9) v += o9;
+            out[(int64_t)a * 10 + h] = v;
+        }
+        return;
+    }
+    const float g = rc.cg * sig_f(s0[(int64_t)a * 64 + 32 + h]);
+    for (int m = 0; m < 3; ++m) S[1 + m][h] = g * v1[((int64_t)a * 3 + m) * 32 + h];
+    loup_sync32();
+    float sm0 = bm[h], sm1 = bm[32 + h], vm0 = 0.0f, vm1 = 0.0f, vm2 = 0.0f;
+    for (int k = 0; k < 32; ++k) {
+        const float s0k = S[0][k];
+        sm0 = fmaf(s0k, Wm0[k * 64 + h], sm0);
+        sm1 = fmaf(s0k, Wm0[k * 64 + 32 + h], sm1);
+        const float w1 = Wm1[k * 32 + h];
+        vm0 = fmaf(S[1][k], w1, vm0);
+        vm1 = fmaf(S[2][k], w1, vm1);
+        vm2 = fmaf(S[3][k], w1, vm2);
+    }
+    smid[(int64_t)a * 64 + h] = sm0;
+    smid[(int64_t)a * 64 + 32 + h] = sm1;
+    vmid[((int64_t)a * 3 + 0) * 32 + h] = vm0;
+    vmid[((int64_t)a * 3 + 1) * 32 + h] = vm1;
+    vmid[((int64_t)a * 3 + 2) * 32 + h] = vm2;
+    const float b0 = rc.cs * silu_f(sm0), g2 = rc.cg * sig_f(sm1);
+    const float b1_0 = g2 * vm0, b1_1 = g2 * vm1, b1_2 = g2 * vm2;
+    const float w4 = W2s[4 * 32 + h], w5 = W2s[5 * 32 + h];
+    float o0 = b0 * W2s[0 * 32 + h], o4 = b0 * W2s[1 * 32 + h];
+    float o8 = b0 * W2s[2 * 32 + h], o9 = b0 * W2s[3 * 32 + h];
+    float o1 = b1_0 * w4, o2 = b1_1 * w4, o3 = b1_2 * w4;
+    float o5 = b1_0 * w5, o6 = b1_1 * w5, o7 = b1_2 * w5;
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1) {
+        o0 += loup_shfl_xor32(o0, off); o1 += loup_shfl_xor32(o1, off);
+        o2 += loup_shfl_xor32(o2, off); o3 += loup_shfl_xor32(o3, off);
+        o4 += loup_shfl_xor32(o4, off); o5 += loup_shfl_xor32(o5, off);
+        o6 += loup_shfl_xor32(o6, off); o7 += loup_shfl_xor32(o7, off);
+        o8 += loup_shfl_xor32(o8, off); o9 += loup_shfl_xor32(o9, off);
+    }
+    if (h < 10) {
+        float v = b2[h];
+        switch (h) {
+            case 0: v += o0; break; case 1: v += o1; break; case 2: v += o2; break; case 3: v += o3; break;
+            case 4: v += o4; break; case 5: v += o5; break; case 6: v += o6; break; case 7: v += o7; break;
+            case 8: v += o8; break; default: v += o9; break;
+        }
+        out[(int64_t)a * 10 + h] = v;
+    }
+}
+
+__global__ LOUP_HIP_BOUNDS(128) void ro_bwd_schur_kernel(
+    int N, RoConsts rc, int has_v, const float* __restrict__ s0, const float* __restrict__ v1,
+    const float* __restrict__ Wm0T, const float* __restrict__ Wm1T, const float* __restrict__ W2s,
+    const float* __restrict__ smid, const float* __restrict__ vmid, const float* __restrict__ dout,
+    float* __restrict__ ds0, float* __restrict__ dv1) {
+    const int a = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5), h = threadIdx.x & 31;
+    if (a >= N) return;
+    __shared__ float sh[4][4][32];
+    __shared__ float sdo[4][10];
+    float (*S)[32] = sh[threadIdx.x >> 5];
+    if (h < 10) sdo[threadIdx.x >> 5][h] = dout[(int64_t)a * 10 + h];
+    loup_sync32();
+    const float* d = sdo[threadIdx.x >> 5];
+    const float db0 = fmaf(d[0], W2s[0 * 32 + h],
+                      fmaf(d[4], W2s[1 * 32 + h],
+                      fmaf(d[8], W2s[2 * 32 + h], d[9] * W2s[3 * 32 + h])));
+    if (!has_v) {
+        S[0][h] = db0 * rc.cs * dsilu_f(smid[(int64_t)a * 64 + h]);
+        loup_sync32();
+        float da0 = 0.0f;
+        for (int o = 0; o < 32; ++o) da0 = fmaf(S[0][o], Wm0T[o * 32 + h], da0);
+        ds0[(int64_t)a * 64 + h] = da0 * rc.cs * dsilu_f(s0[(int64_t)a * 64 + h]);
+        return;
+    }
+    const float w4 = W2s[4 * 32 + h], w5 = W2s[5 * 32 + h];
+    const float db1_0 = fmaf(d[1], w4, d[5] * w5);
+    const float db1_1 = fmaf(d[2], w4, d[6] * w5);
+    const float db1_2 = fmaf(d[3], w4, d[7] * w5);
+    const float sm0 = smid[(int64_t)a * 64 + h], sm1 = smid[(int64_t)a * 64 + 32 + h];
+    const float sg2 = sig_f(sm1), g2 = rc.cg * sg2;
+    const float vm0 = vmid[((int64_t)a * 3 + 0) * 32 + h];
+    const float vm1 = vmid[((int64_t)a * 3 + 1) * 32 + h];
+    const float vm2 = vmid[((int64_t)a * 3 + 2) * 32 + h];
+    const float dgate2 = fmaf(db1_0, vm0, fmaf(db1_1, vm1, db1_2 * vm2));
+    S[0][h] = db0 * rc.cs * dsilu_f(sm0);
+    S[1][h] = dgate2 * rc.cg * sg2 * (1.0f - sg2);
+    loup_sync32();
+    float da0 = 0.0f;
+    for (int o = 0; o < 32; ++o) da0 = fmaf(S[0][o], Wm0T[o * 32 + h], fmaf(S[1][o], Wm0T[(32 + o) * 32 + h], da0));
+    loup_sync32();
+    const float dvm[3] = {db1_0 * g2, db1_1 * g2, db1_2 * g2};
+    float da1[3];
+    for (int m = 0; m < 3; ++m) {
+        loup_sync32();
+        S[0][h] = dvm[m];
+        loup_sync32();
+        float acc = 0.0f;
+        for (int o = 0; o < 32; ++o) acc = fmaf(S[0][o], Wm1T[o * 32 + h], acc);
+        da1[m] = acc;
+    }
+    const float x = s0[(int64_t)a * 64 + h], gt = s0[(int64_t)a * 64 + 32 + h];
+    const float sg1 = sig_f(gt), g1 = rc.cg * sg1;
+    float dg1 = 0.0f;
+    for (int m = 0; m < 3; ++m) {
+        dg1 = fmaf(da1[m], v1[((int64_t)a * 3 + m) * 32 + h], dg1);
+        dv1[((int64_t)a * 3 + m) * 32 + h] = da1[m] * g1;
+    }
+    ds0[(int64_t)a * 64 + h] = da0 * rc.cs * dsilu_f(x);
+    ds0[(int64_t)a * 64 + 32 + h] = dg1 * rc.cg * sg1 * (1.0f - sg1);
+}
+
 // Fukui readout tail (H = 16): fk = W2 . c silu(Wm . c silu(x) + bm) + b2; one warp per atom (lanes 0..15).
 __global__ LOUP_HIP_BOUNDS(128) void fk_fwd_kernel(int N, float c, const float* __restrict__ x, const float* __restrict__ Wm,
                               const float* __restrict__ bm, const float* __restrict__ W2, const float* __restrict__ b2,
@@ -2047,6 +3223,10 @@ struct PolarLR::Impl {
               *ro_b2 = nullptr;
         // ro_bwd_kernel's lane-contiguous copies (list 29 item 3): Wm0T [64][32], Wm1T [32][32], W2T [10][128]
         float *ro_Wm0T = nullptr, *ro_Wm1T = nullptr, *ro_W2T = nullptr;
+        float *ro_W2_schur = nullptr;  // T2: [6][32] packed Schur ro_W2 (192 floats vs 1280)
+        bool ro_schur_ok = false;
+        float *u_W1T = nullptr, *u_W2T = nullptr;
+        bool u_mlp_fused_ok = false;   // DA-S3 Part A: H=64, n=4, tpo_fold
         RoConsts rc{1.0f, 1.0f};
     };
     struct Step {  // saved forward state of one SCF step
@@ -2131,6 +3311,20 @@ struct PolarLR::Impl {
     // A1+S4 quad-collapse controls & packed buffers
     bool quad_emb_fold = true, quad_schur = true, quad_wnf_fwd = true, quad_wnf_bwd = false, quad_ro_fuse = true;
     bool all_schur_scf = false, le_schur_ok = false, wnf_fwd_ready = false, wnf_bwd_ready = false;
+    // Wave 2 exact controls & buffers (T1, T2, GA-S1, DA-S3, R1)
+    bool opt_ro_schur = true, opt_src_schur_fwd = true, opt_src_schur_bwd = true;
+    int opt_gas1 = 1;             // 0: off, 1: chunked float4 GA-S1 + fused eA_ga_p
+    bool opt_gas1_h2 = true, opt_u_mlp_fused = true, opt_le_mlp_fused = true, opt_r1 = true;
+    int opt_gas1_nc = 2048;
+    bool ga_s1_ready = false, ga_s1_active = false, le_mlp_fused_ok = false;
+    std::vector<float*> ga_M;     // [L] each [6, C, H_le] FP64-composed GA-S1 matrices
+    float* ga_p = nullptr;        // [Nc_le, 6*C] L2-resident chunk buffer
+    int8_t* ga_eA = nullptr;      // [Nc_le] fused hgemm2 row exponents for ga_p
+    float *le_W1T = nullptr, *le_W2T = nullptr;  // pre-transposed [128, 128] for LDS.128 le_mlp_fused_ad
+    float* fk_W1T = nullptr;      // [16, C] transposed fk_W1 for coalesced src+fk merged bwd
+    std::vector<std::vector<float*>> src_schur;    // [L][2] each [2, C] packed Schur src_t (l=0, l=1)
+    std::vector<std::vector<char>> src_schur_ok;   // [L][2]
+    bool all_src_schur_ok = false;
     float *le_schur_w = nullptr;  // [14, C] packed LE Schur vectors + le_bv_dot + le_bq_dot
     SchurMap le_schur_map{};
     float *Wnf_cat[3] = {};       // [C, n_rec * C] concatenated [u0.Wnf_dot[l] | ... | u_{n_rec-1}.Wnf_dot[l]]
@@ -2235,6 +3429,99 @@ struct PolarLR::Impl {
         const size_t n = (size_t)(2 * l + 1) * C * 8;
         for (size_t i = 0; i < n; ++i)
             if (blk[i] != 0.0f) return false;
+        return true;
+    }
+    // T1: certify exact SO(3) Schur sparsity & m-tying on a degree-l src_t block (l=0: cols 0,4; l=1: m-tied cols 1..3,5..7).
+    bool certify_src_schur_block(int t, int l, const float* block) {
+        if (l > 1) return false;
+        if (src_zero[t][l]) {
+            src_schur_ok[t][l] = 1;
+            src_schur[t][l] = nullptr;
+            return true;
+        }
+        std::vector<float> packed((size_t)2 * C, 0.0f);
+        if (l == 0) {
+            for (int c = 0; c < C; ++c) {
+                for (int k = 0; k < 8; ++k) {
+                    const float v = block[(size_t)c * 8 + k];
+                    if (k == 0) packed[c] = v;
+                    else if (k == 4) packed[C + c] = v;
+                    else if (v != 0.0f) { src_schur_ok[t][l] = 0; return false; }
+                }
+            }
+        } else {
+            float max_abs = 0.0f;
+            for (size_t i = 0; i < (size_t)3 * C * 8; ++i) max_abs = std::max(max_abs, std::fabs(block[i]));
+            const float tol = 1e-6f * max_abs;
+            for (int m = 0; m < 3; ++m) {
+                for (int c = 0; c < C; ++c) {
+                    for (int k = 0; k < 8; ++k) {
+                        const float v = block[((size_t)m * C + c) * 8 + k];
+                        if (k == 1 + m) {
+                            if (m == 0) packed[c] = v;
+                            else if (std::fabs(v - packed[c]) > tol) { src_schur_ok[t][l] = 0; return false; }
+                        } else if (k == 5 + m) {
+                            if (m == 0) packed[C + c] = v;
+                            else if (std::fabs(v - packed[C + c]) > tol) { src_schur_ok[t][l] = 0; return false; }
+                        } else if (v != 0.0f) {
+                            src_schur_ok[t][l] = 0;
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        if (!src_schur[t][l]) {
+            src_schur[t][l] = up(packed);
+        } else {
+            CUDA_CHECK_THROW(cudaMemcpy(src_schur[t][l], packed.data(), packed.size() * sizeof(float),
+                                        cudaMemcpyHostToDevice));
+        }
+        src_schur_ok[t][l] = 1;
+        return true;
+    }
+    void refresh_all_src_schur() {
+        bool ok = (L <= 4);
+        for (int t = 0; t < L && ok; ++t)
+            for (int l = 0; l <= std::min(lmax, 1); ++l)
+                if (!src_schur_ok[t][l]) ok = false;
+        // Also require l=2 src blocks to be zero (if lmax==2) for single-kernel fwd
+        for (int t = 0; t < L && ok; ++t)
+            for (int l = 2; l <= lmax; ++l)
+                if (!src_zero[t][l]) ok = false;
+        all_src_schur_ok = ok;
+    }
+    // T2: certify exact SO(3) Schur sparsity & m-tying on ro_W2 [128, 10] -> [6][32].
+    static bool certify_ro_w2_schur(const std::vector<float>& w2, std::vector<float>& packed) {
+        if (w2.size() != 1280) return false;
+        packed.assign(6 * 32, 0.0f);
+        float max_abs = 0.0f;
+        for (float v : w2) max_abs = std::max(max_abs, std::fabs(v));
+        const float tol = 1e-6f * max_abs;
+        const int scols[4] = {0, 4, 8, 9};
+        for (int k = 0; k < 32; ++k) {
+            for (int j = 0; j < 10; ++j) {
+                const float v = w2[(size_t)k * 10 + j];
+                int si = -1;
+                for (int q = 0; q < 4; ++q) if (scols[q] == j) si = q;
+                if (si >= 0) packed[(size_t)si * 32 + k] = v;
+                else if (v != 0.0f) return false;
+            }
+            for (int m = 0; m < 3; ++m) {
+                for (int j = 0; j < 10; ++j) {
+                    const float v = w2[(size_t)(32 + k * 3 + m) * 10 + j];
+                    if (j == 1 + m) {
+                        if (m == 0) packed[4 * 32 + k] = v;
+                        else if (std::fabs(v - packed[4 * 32 + k]) > tol) return false;
+                    } else if (j == 5 + m) {
+                        if (m == 0) packed[5 * 32 + k] = v;
+                        else if (std::fabs(v - packed[5 * 32 + k]) > tol) return false;
+                    } else if (v != 0.0f) {
+                        return false;
+                    }
+                }
+            }
+        }
         return true;
     }
     // W [rows, ld] uploaded with each block's columns [col0, col0 + ncols) composed with its D^T (fold_dotT_kernel).
@@ -2500,7 +3787,33 @@ void PolarLR::load(const Bundle& b, int S, int n_layers, int max_lmax_x) {
         // Deferred backward Wnf_cat^T wins on FP32 SIMT (!h2_row, e.g. POLAR-1-L); in-register dZ wins on h2_row
         P.quad_wnf_bwd = env_bool("LOUP_POLAR_WNF_BWD", wnf_def && !P.h2_row);
         P.quad_ro_fuse = env_bool("LOUP_POLAR_RO_FUSE", quad_on);
+        P.opt_ro_schur = env_bool("LOUP_POLAR_RO_SCHUR", quad_on);
+        {
+            int src_m = quad_on ? 3 : 0;
+            if (const char* e = std::getenv("LOUP_POLAR_SRC_SCHUR"); e && *e) src_m = std::atoi(e);
+            P.opt_src_schur_fwd = (src_m & 1) != 0;
+            P.opt_src_schur_bwd = (src_m & 2) != 0;
+        }
+        {
+            int gm = quad_on ? 1 : 0;
+            if (const char* e = std::getenv("LOUP_POLAR_GAS1"); e && *e) gm = std::atoi(e);
+            P.opt_gas1 = gm;
+        }
+        P.opt_gas1_h2 = env_bool("LOUP_POLAR_GAS1_H2", true);
+        if (const char* e = std::getenv("LOUP_POLAR_GAS1_NC"); e && *e) {
+            const int v = std::atoi(e);
+            if (v >= 32) P.opt_gas1_nc = v;
+        }
+        {
+            int fm = quad_on ? 3 : 0;
+            if (const char* e = std::getenv("LOUP_POLAR_FUSED_MLP"); e && *e) fm = std::atoi(e);
+            P.opt_u_mlp_fused = (fm & 1) != 0;
+            P.opt_le_mlp_fused = (fm & 2) != 0;
+        }
+        P.opt_r1 = env_bool("LOUP_POLAR_R1", quad_on);
     }
+    P.src_schur.assign(n_layers, std::vector<float*>(2, nullptr));
+    P.src_schur_ok.assign(n_layers, std::vector<char>(2, 0));
     for (int t = 0; t < n_layers; ++t) {
         const std::vector<float> src = b.f32("LR.src_" + std::to_string(t), {R, 8});
         P.src.push_back(P.up(src));
@@ -2509,9 +3822,18 @@ void PolarLR::load(const Bundle& b, int S, int n_layers, int max_lmax_x) {
         for (int l = 0; l <= P.lmax; ++l) {
             P.src_zero.back().push_back(P.src_block_zero(src.data() + (size_t)P.off[l] * 8, l));
             P.mix.back().push_back(P.up(b.f32("LR.mix_" + std::to_string(t) + "_" + std::to_string(l), {C, C})));
+            if (l <= 1) P.certify_src_schur_block(t, l, src.data() + (size_t)P.off[l] * 8);
         }
     }
-    P.fk_W1 = P.up(b.f32("LR.fk_W1", {C, 16}));
+    P.refresh_all_src_schur();
+    {
+        const std::vector<float> fkw1 = b.f32("LR.fk_W1", {C, 16});
+        P.fk_W1 = P.up(fkw1);
+        std::vector<float> fkw1T((size_t)16 * C);
+        for (int c = 0; c < C; ++c)
+            for (int k = 0; k < 16; ++k) fkw1T[(size_t)k * C + c] = fkw1[(size_t)c * 16 + k];
+        P.fk_W1T = P.up(fkw1T);
+    }
     P.fk_act = (float)b.f64("LR.fk_act", {1})[0];
     P.fk_Wm = P.up(b.f32("LR.fk_Wm", {16, 16}));
     P.fk_bm = P.up(b.f32("LR.fk_bm", {16}));
@@ -2783,6 +4105,26 @@ void PolarLR::load(const Bundle& b, int S, int n_layers, int max_lmax_x) {
             U.ro_Wm1T = P.up(t1);
             U.ro_W2T = P.up(t2);
         }
+        if (P.opt_ro_schur) {
+            std::vector<float> w2s;
+            if (Impl::certify_ro_w2_schur(w2, w2s)) {
+                U.ro_W2_schur = P.up(w2s);
+                U.ro_schur_ok = true;
+            }
+        }
+        U.u_mlp_fused_ok = P.opt_u_mlp_fused && U.tpo_fold && U.mlp.n == 4 &&
+                           U.mlp.out[0] == 64 && U.mlp.out[1] == 64 && U.mlp.out[2] == 64;
+        if (U.u_mlp_fused_ok) {
+            auto up_T64 = [&](const std::string& key) {
+                const std::vector<float> W = b.f32(key, {64, 64});
+                std::vector<float> WT(64 * 64);
+                for (int r = 0; r < 64; ++r)
+                    for (int c = 0; c < 64; ++c) WT[(size_t)c * 64 + r] = W[(size_t)r * 64 + c];
+                return P.up(WT);
+            };
+            U.u_W1T = up_T64(p + "mlp_W1");
+            U.u_W2T = up_T64(p + "mlp_W2");
+        }
         U.ro_b2 = P.up(b.f32(p + "ro_b2", {10}));
         P.upd.push_back(U);
     }
@@ -2835,6 +4177,127 @@ void PolarLR::load(const Bundle& b, int S, int n_layers, int max_lmax_x) {
     }
     P.load_mlp(b, "LR.le_mlp_", b.meta_int("LR.le_mlp_n"), P.le_mlp);
     if (P.le_mlp.in[0] != 2 * C || P.le_mlp.out.back() != 1) throw std::runtime_error("polar bundle: electron MLP shape");
+    P.le_mlp_fused_ok = P.opt_le_mlp_fused && P.add_le && P.le_mlp.n == 4 &&
+                        P.le_mlp.out[0] == 128 && P.le_mlp.out[1] == 128 && P.le_mlp.out[2] == 128 &&
+                        P.le_mlp.out[3] == 1;
+    if (P.le_mlp_fused_ok) {
+        auto up_T128 = [&](const std::string& key) {
+            const std::vector<float> W = b.f32(key, {128, 128});
+            std::vector<float> WT(128 * 128);
+            for (int r = 0; r < 128; ++r)
+                for (int c = 0; c < 128; ++c) WT[(size_t)c * 128 + r] = W[(size_t)r * 128 + c];
+            return P.up(WT);
+        };
+        P.le_W1T = up_T128("LR.le_mlp_W1");
+        P.le_W2T = up_T128("LR.le_mlp_W2");
+    }
+    // GA-S1: Exact FP64 composition of M_le[v] [6*C, H_le] for full-depth hL[1] elimination (POLAR-1-M/L).
+    // Activated only when GenericModel::setup_lr_fold folds l=1 all the way to layer L-1 (set_hidden_fold(L-1, 1)).
+    if (P.opt_gas1 && P.add_le && P.fold && P.le_schur_ok && P.lmax >= 1 &&
+        std::max(P.le_lq, P.le_lv) == 1 && n_layers >= 2 && !b.has("L0.W_sc_1")) {
+        bool ok = true;
+        for (int u = 0; u < n_layers; ++u) {
+            const std::string kp = "L" + std::to_string(u) + ".W_p_1";
+            if (!b.has(kp)) { ok = false; break; }
+            const auto& ep = b.entry(kp);
+            if (ep.dims.size() != 2 || ep.dims[0] != C || ep.dims[1] != C) { ok = false; break; }
+            if (u > 0) {
+                const std::string ks = "L" + std::to_string(u) + ".W_sc_1";
+                if (b.has(ks)) {
+                    const auto& es = b.entry(ks);
+                    if (es.dims.size() != 3 || es.dims[0] != 1 || es.dims[1] != C || es.dims[2] != C) {
+                        ok = false; break;
+                    }
+                }
+            }
+        }
+        if (ok) {
+            const int H_le = P.le_mlp.out[0];
+            auto mm64 = [](const std::vector<double>& A, int M, int K, const std::vector<double>& B, int N) {
+                std::vector<double> out((size_t)M * N, 0.0);
+                for (int i = 0; i < M; ++i) {
+                    const double* ai = A.data() + (size_t)i * K;
+                    double* oi = out.data() + (size_t)i * N;
+                    for (int k = 0; k < K; ++k) {
+                        const double a = ai[k];
+                        const double* bk = B.data() + (size_t)k * N;
+                        for (int j = 0; j < N; ++j) oi[j] += a * bk[j];
+                    }
+                }
+                return out;
+            };
+            auto to_d = [](const std::vector<float>& f) {
+                std::vector<double> d(f.size());
+                for (size_t i = 0; i < f.size(); ++i) d[i] = (double)f[i];
+                return d;
+            };
+            // Compute exact FP64 l=1 Schur vectors u_s (s=0..1) and v_r (r=0..3) directly from bundle weights
+            const std::vector<double> le_Wq_d = to_d(b.f32("LR.le_Wq", {8, R}));
+            const std::vector<double> le_Wv_d = to_d(b.f32("LR.le_Wv", {16, R}));
+            const std::vector<double> dotq1_d = to_d(b.f32("LR.le_dotq_1", {C, C}));
+            const std::vector<double> dotv1_d = to_d(b.f32("LR.le_dotv_1", {C, C}));
+            const std::vector<double> W0_d = to_d(b.f32("LR.le_mlp_W0", {2 * C, H_le}));
+            std::vector<double> w_vec[6];
+            for (int s = 0; s < 2; ++s) {
+                w_vec[s].assign(C, 0.0);
+                const int row = P.le_schur_map.q_d1[s][0];
+                const double* src_r = le_Wq_d.data() + (size_t)row * R + C;  // m=0 block
+                for (int c = 0; c < C; ++c) {
+                    double acc = 0.0;
+                    const double* dc = dotq1_d.data() + (size_t)c * C;
+                    for (int k = 0; k < C; ++k) acc += src_r[k] * dc[k];
+                    w_vec[s][c] = acc;
+                }
+            }
+            for (int r = 0; r < 4; ++r) {
+                w_vec[2 + r].assign(C, 0.0);
+                const int row = P.le_schur_map.pot_d1[r][0];
+                const double* src_r = le_Wv_d.data() + (size_t)row * R + C;  // m=0 block
+                for (int c = 0; c < C; ++c) {
+                    double acc = 0.0;
+                    const double* dc = dotv1_d.data() + (size_t)c * C;
+                    for (int k = 0; k < C; ++k) acc += src_r[k] * dc[k];
+                    w_vec[2 + r][c] = acc;
+                }
+            }
+            // Build diag(w_vec[j]) @ W0_{q|v} [C, H_le] once for j=0..5
+            std::vector<double> dW[6];
+            for (int j = 0; j < 6; ++j) {
+                dW[j].resize((size_t)C * H_le);
+                const double* W0_half = W0_d.data() + (j < 2 ? 0 : (size_t)C * H_le);
+                for (int c = 0; c < C; ++c) {
+                    const double w = w_vec[j][c];
+                    for (int h = 0; h < H_le; ++h) dW[j][(size_t)c * H_le + h] = w * W0_half[(size_t)c * H_le + h];
+                }
+            }
+            // Chain G[v] from right to left: G[L-1] = W_p_{L-1}, G[v] = W_p_v @ W_sc_{v+1} @ ... @ W_sc_{L-1}
+            P.ga_M.assign(n_layers, nullptr);
+            std::vector<double> S_chain;  // empty means identity
+            bool chain_alive = true;
+            for (int v = n_layers - 1; v >= 0; --v) {
+                if (v < n_layers - 1) {
+                    const std::string ks = "L" + std::to_string(v + 1) + ".W_sc_1";
+                    if (!b.has(ks)) {
+                        chain_alive = false;
+                    } else {
+                        const std::vector<double> Wsc = to_d(b.f32(ks, {1, C, C}));
+                        S_chain = S_chain.empty() ? Wsc : mm64(Wsc, C, C, S_chain, C);
+                    }
+                }
+                if (!chain_alive) continue;
+                const std::vector<double> Wp = to_d(b.f32("L" + std::to_string(v) + ".W_p_1", {C, C}));
+                const std::vector<double> Gv = S_chain.empty() ? Wp : mm64(Wp, C, C, S_chain, C);
+                std::vector<float> M_f32((size_t)6 * C * H_le);
+                for (int j = 0; j < 6; ++j) {
+                    const std::vector<double> Mj = mm64(Gv, C, C, dW[j], H_le);
+                    float* dst = M_f32.data() + (size_t)j * C * H_le;
+                    for (size_t idx = 0; idx < Mj.size(); ++idx) dst[idx] = (float)Mj[idx];
+                }
+                P.ga_M[v] = P.up(M_f32);
+            }
+            P.ga_s1_ready = true;
+        }
+    }
     // S118 (`mono`): the sources' and the readouts' dipole columns q[ch * 4 + m], m = 1..3, are exactly zero (lmax 0:
     // the readout reads its scalar rows only; the Fukui constraint and the SCF add write the monopoles only), so the
     // charges stay monopoles; and every pot row that reads a raw feature other than ch * 8 + {0, 4} is exactly zero
@@ -2911,16 +4374,26 @@ void PolarLR::load(const Bundle& b, int S, int n_layers, int max_lmax_x) {
             P.add_h2(P.le_dotq[l], C, C);
             P.add_h2(P.le_dotv[l], C, C);
         }
+        if (P.ga_s1_ready && P.opt_gas1_h2) {
+            for (int v = 0; v < n_layers; ++v)
+                if (P.ga_M[v]) P.add_h2(P.ga_M[v], 6 * C, P.le_mlp.out[0]);
+        }
         CUDA_CHECK_THROW(cudaStreamSynchronize(nullptr));
         hgemm2_row_init();
     }
     if (const char* dq = std::getenv("LOUP_DEBUG_POLAR_QUAD"); dq && dq[0] == '1') {
         const bool any_emb = std::any_of(P.upd.begin(), P.upd.end(), [](const Impl::Update& U) { return U.emb_fold; });
+        const bool any_ro_s = std::any_of(P.upd.begin(), P.upd.end(), [](const Impl::Update& U) { return U.ro_schur_ok; });
+        const bool any_umlp = std::any_of(P.upd.begin(), P.upd.end(), [](const Impl::Update& U) { return U.u_mlp_fused_ok; });
         std::fprintf(stderr,
-                     "loupmd: POLAR quad-collapse: emb_fold=%d schur_scf=%d schur_le=%d wnf_fwd=%d wnf_bwd=%d "
-                     "ro_fuse=%d (C=%d lmax=%d n_rec=%d fold=%d h2_row=%d)\n",
+                     "loupmd: POLAR quad+w2: emb_fold=%d schur_scf=%d schur_le=%d wnf_fwd=%d wnf_bwd=%d "
+                     "ro_fuse=%d ro_schur=%d src_schur=%d/%d gas1_rdy=%d u_mlp=%d le_mlp=%d r1=%d "
+                     "(C=%d lmax=%d n_rec=%d fold=%d h2_row=%d)\n",
                      (int)any_emb, (int)P.all_schur_scf, (int)P.le_schur_ok, (int)P.wnf_fwd_ready,
-                     (int)P.wnf_bwd_ready, (int)P.quad_ro_fuse, C, P.lmax, P.n_rec, (int)P.fold, (int)P.h2_row);
+                     (int)P.wnf_bwd_ready, (int)P.quad_ro_fuse, (int)any_ro_s,
+                     (int)(P.opt_src_schur_fwd && P.all_src_schur_ok), (int)(P.opt_src_schur_bwd && P.all_src_schur_ok),
+                     (int)P.ga_s1_ready, (int)any_umlp, (int)P.le_mlp_fused_ok, (int)P.opt_r1,
+                     C, P.lmax, P.n_rec, (int)P.fold, (int)P.h2_row);
     }
 }
 
@@ -2933,6 +4406,16 @@ void PolarLR::set_hidden_fold(int t, int l, const float* mix, const float* src_b
     std::vector<float> host(n);
     CUDA_CHECK_THROW(cudaMemcpy(host.data(), dst, n * sizeof(float), cudaMemcpyDeviceToHost));
     P.src_zero[t][l] = P.src_block_zero(host.data(), l);
+    if (l <= 1) {
+        P.certify_src_schur_block(t, l, host.data());
+        P.refresh_all_src_schur();
+    }
+    if (l == 1 && t == P.L - 1 && P.ga_s1_ready) {
+        P.ga_s1_active = true;
+        if (const char* dq = std::getenv("LOUP_DEBUG_POLAR_QUAD"); dq && dq[0] == '1')
+            std::fprintf(stderr, "loupmd: POLAR GA-S1 ACTIVE (hL[1] eliminated, Nc_le=%d, h2=%d)\n",
+                         P.opt_gas1_nc, (int)P.opt_gas1_h2);
+    }
     // the replaced mixer is never read again
     for (auto it = P.w_.begin(); it != P.w_.end(); ++it)
         if (*it == P.mix[t][l]) {
@@ -2968,11 +4451,17 @@ size_t PolarLR::kspace_bytes() const {
 }
 int PolarLR::widest_row_floats() const {
     const Impl& P = *p_;
-    return std::max({(2 * P.lmax + 1) * P.C, std::max(2, P.n_rec) * P.C, P.max_mlp_w});
+    int w = std::max({(2 * P.lmax + 1) * P.C, std::max(2, P.n_rec) * P.C, P.max_mlp_w});
+    if (P.ga_s1_active) w = std::max(w, 6 * P.C);
+    return w;
 }
 int PolarLR::rows() const { return p_->N; }
 
-int PolarLR::le_lmax() const { return p_->add_le ? std::max(p_->le_lq, p_->le_lv) : -1; }
+int PolarLR::le_lmax() const {
+    if (!p_->add_le) return -1;
+    if (p_->ga_s1_ready) return 0;
+    return std::max(p_->le_lq, p_->le_lv);
+}
 void PolarLR::disable_h2_row() { p_->h2_row = false; }
 // After ERStream (Yu, Chen, Zhong, arXiv:2611.37665v1), Methods Eq. 7 (ERSTREAM_IDEAS.md item 3): the Born passes' seed
 void PolarLR::set_charge_seed(const float* seed) { p_->charge_seed = seed; }
@@ -3202,6 +4691,8 @@ void PolarLR::free_system() {
     }
     P.steps.clear();
     for (int l = 0; l < 3; ++l) P.Znf_cat[l] = nullptr;
+    P.ga_p = nullptr;
+    P.ga_eA = nullptr;
     P.h2_eA_buf = nullptr;
     P.h2_eA_cap = 0;
     P.free_ext();
@@ -3290,21 +4781,25 @@ void PolarLR::alloc_system(int N) {
     b_mark = tot();
     P.mlp_d1 = P.rsys(nc * std::max<size_t>(P.max_mlp_w, 2 * C));
     P.mlp_d2 = P.rsys(nc * std::max<size_t>(P.max_mlp_w, 2 * C));
+    const size_t nc_le = P.ga_s1_active ? std::min<size_t>(nc, (size_t)P.opt_gas1_nc) : nc;
+    P.ga_p = P.ga_s1_active ? P.rsys(nc_le * 6 * C) : nullptr;
+    P.ga_eA = (P.ga_s1_active && P.h2_row) ? reinterpret_cast<int8_t*>(P.rsys((nc_le + 255u) / 4u)) : nullptr;
     P.qin_le = P.sys(n * 8);
-    P.lex0 = P.rsys(nc * 2 * C);
-    P.le_e = P.sys(n);
+    P.lex0 = P.rsys(nc_le * 2 * C);
+    P.le_e = P.le_mlp_fused_ok ? nullptr : P.sys(n);
     P.le_z.clear();
     P.le_act.clear();
     for (int k = 0; k < P.le_mlp.n; ++k) {
-        P.le_z.push_back(P.rsys(nc * P.le_mlp.out[k]));
-        P.le_act.push_back(k < P.le_mlp.n - 1 ? P.rsys(nc * P.le_mlp.out[k]) : nullptr);
+        const bool skip_le = P.le_mlp_fused_ok && k > 0;
+        P.le_z.push_back(skip_le ? nullptr : P.rsys(nc_le * P.le_mlp.out[k]));
+        P.le_act.push_back((!P.le_mlp_fused_ok && k < P.le_mlp.n - 1) ? P.rsys(nc_le * P.le_mlp.out[k]) : nullptr);
     }
-    P.le_stat = P.rsys(nc * 2 * P.le_mlp.n);
+    P.le_stat = P.le_mlp_fused_ok ? nullptr : P.rsys(nc_le * 2 * P.le_mlp.n);
     b_mlp = tot() - b_mark;
     if (P.h2_row && P.C != 128 && !chunked) {  // chunked: no row-exponent cache
         size_t need = 0;
         for (int l = 0; l <= P.lmax; ++l)
-            need += (size_t)(P.L + 2) * align256(n * (size_t)(2 * l + 1));
+            need += (size_t)(P.L + 3) * align256(n * (size_t)(2 * l + 1));
         P.h2_eA_buf = reinterpret_cast<int8_t*>(P.sys((need + 3u) / 4u));
         P.h2_eA_cap = need;
     }
@@ -3352,11 +4847,13 @@ void PolarLR::alloc_system(int N) {
         s.z.clear();
         s.act.clear();
         for (int k = 0; k < U.mlp.n; ++k) {
-            // folded (tpo_fold): the last layer's output nl is never formed
-            s.z.push_back(k < U.mlp.n - 1 || !U.tpo_fold ? P.rsys(nc * U.mlp.out[k]) : nullptr);
-            s.act.push_back(k < U.mlp.n - 1 ? P.rsys(nc * U.mlp.out[k]) : nullptr);
+            // folded (tpo_fold): the last layer's output nl is never formed; u_mlp_fused only needs z[0] and act[2]
+            const bool need_z = U.u_mlp_fused_ok ? (k == 0) : (k < U.mlp.n - 1 || !U.tpo_fold);
+            const bool need_a = U.u_mlp_fused_ok ? (k == U.mlp.n - 2) : (k < U.mlp.n - 1);
+            s.z.push_back(need_z ? P.rsys(nc * U.mlp.out[k]) : nullptr);
+            s.act.push_back(need_a ? P.rsys(nc * U.mlp.out[k]) : nullptr);
         }
-        s.stat = P.rsys(nc * 2 * U.mlp.n);
+        s.stat = U.u_mlp_fused_ok ? nullptr : P.rsys(nc * 2 * U.mlp.n);
         s.s0 = P.rsys(nc * 64);
         s.v1 = P.rsys(nc * 96);
         s.smid = P.rsys(nc * 64);
@@ -3388,30 +4885,42 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
                      double* energy, double* forces, int compute_stress, double* virial,
                      const GemmH2RowFn& gemm_h2_row) {
     Impl& P = *p_;
-    std::unordered_map<const float*, const int8_t*> h_eA;
+    struct EAKey {
+        const float* p;
+        int K;
+        bool operator==(const EAKey& o) const { return p == o.p && K == o.K; }
+    };
+    struct EAHash {
+        size_t operator()(const EAKey& k) const {
+            return std::hash<const void*>{}(k.p) ^ (size_t(k.K) * 2654435761u);
+        }
+    };
+    std::unordered_map<EAKey, const int8_t*, EAHash> h_eA;
     int8_t* fm_eA[3] = {nullptr, nullptr, nullptr};
     int8_t* dfm_eA[3] = {nullptr, nullptr, nullptr};
+    int8_t* dz_eA[3] = {nullptr, nullptr, nullptr};
     if (P.h2_row && gemm_h2_row && P.C != 128 && P.h2_eA_buf) {
         size_t off = 0;
         for (size_t t = 0; t < h.size(); ++t) {
             for (int l = 0; l < (int)h[t].size() && l <= P.lmax; ++l) {
                 const float* hp = h[t][l];
-                if (!hp || h_eA.count(hp)) continue;
+                if (!hp || h_eA.count({hp, P.C})) continue;
                 const int M = N * (2 * l + 1);
                 if (M < P.h2_min_m) continue;
                 const size_t sz = ((size_t)M + 255u) & ~255u;
                 if (off + sz > P.h2_eA_cap) continue;
                 int8_t* dst = P.h2_eA_buf + off;
                 hgemm2_row_exp(M, P.C, hp, dst, st);
-                h_eA[hp] = dst;
+                h_eA[{hp, P.C}] = dst;
                 off += sz;
             }
         }
         for (int l = 0; l <= P.lmax; ++l) {
             const size_t sz = ((size_t)(N * (2 * l + 1)) + 255u) & ~255u;
-            if (off + 2 * sz <= P.h2_eA_cap) {
+            if (off + 3 * sz <= P.h2_eA_cap) {
                 fm_eA[l] = P.h2_eA_buf + off; off += sz;
                 dfm_eA[l] = P.h2_eA_buf + off; off += sz;
+                dz_eA[l] = P.h2_eA_buf + off; off += sz;
             }
         }
     }
@@ -3426,10 +4935,8 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
                 float* pb = transB ? hw.pBT : hw.pB;
                 if (panel && (transB ? (hw.rows == Nc && hw.cols == Kc) : (hw.rows == Kc && hw.cols == Nc))) {
                     const int8_t* cached = nullptr;
-                    if (Kc == P.C) {
-                        auto eit = h_eA.find(A);
-                        if (eit != h_eA.end()) cached = eit->second;
-                    }
+                    auto eit = h_eA.find({A, Kc});
+                    if (eit != h_eA.end()) cached = eit->second;
                     gemm_h2_row(M, Nc, Kc, A, panel, pb, C_out, beta, cached);
                     return;
                 }
@@ -3469,17 +4976,20 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
     bool src_none = true;
     for (int t = 0; t < P.L; ++t)
         for (int l = 0; l <= lm; ++l) src_none = src_none && P.src_zero[t][l];
-    if (P.qsrc_bias)
-        polar_gather_rows_kernel<<<blocks_for((int64_t)N * 8), 256, 0, st>>>(N, 8, species, P.qsrc_bias, P.qsrc);
-    else if (src_none)
-        CUDA_CHECK_THROW(cudaMemsetAsync(P.qsrc, 0, (size_t)N * 8 * sizeof(float), st));
+    const bool use_src_fwd = P.opt_src_schur_fwd && P.all_src_schur_ok && !src_none;
+    if (!use_src_fwd) {
+        if (P.qsrc_bias)
+            polar_gather_rows_kernel<<<blocks_for((int64_t)N * 8), 256, 0, st>>>(N, 8, species, P.qsrc_bias, P.qsrc);
+        else if (src_none)
+            CUDA_CHECK_THROW(cudaMemsetAsync(P.qsrc, 0, (size_t)N * 8 * sizeof(float), st));
+    }
     if (P.fm0_bias)
         polar_gather_rows_kernel<<<blocks_for((int64_t)N * C), 256, 0, st>>>(N, C, species, P.fm0_bias, P.fm[0]);
     fork();
     bool src_first = (P.qsrc_bias == nullptr);
     for (int t = 0; t < P.L; ++t)
         for (int l = 0; l <= lm; ++l) {
-            if (!P.src_zero[t][l]) {
+            if (!use_src_fwd && !P.src_zero[t][l]) {
                 lane(0);
                 gemm(false, N, 8, dimL(l) * C, 1.0f, h[t][l], dimL(l) * C, P.src[t] + (size_t)P.off[l] * 8, 8,
                      src_first ? 0.0f : 1.0f, P.qsrc, 8);
@@ -3489,6 +4999,20 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
             const float fm_beta = (t == 0 && !(l == 0 && P.fm0_bias)) ? 0.0f : 1.0f;
             gemm(false, N * dimL(l), C, C, 1.0f, h[t][l], C, P.mix[t][l], C, fm_beta, P.fm[l], C);
         }
+    if (use_src_fwd) {
+        // Runs on main stream `st` concurrently with side-lane mix[t][l] and fk_W1 GEMMs (disjoint output P.qsrc).
+        SrcSchurArgs sa{};
+        sa.nL = P.L;
+        for (int t = 0; t < P.L; ++t) {
+            sa.h0[t] = h[t][0];
+            sa.w0[t] = P.src_schur[t][0];
+            if (lm >= 1) {
+                sa.h1[t] = h[t][1];
+                sa.w1[t] = P.src_schur[t][1];
+            }
+        }
+        src_schur_fwd_kernel<<<(unsigned)((N + 15) / 16), 256, 0, st>>>(N, C, sa, P.qsrc_bias, species, P.qsrc);
+    }
     lane(4);
     gemm(false, N, 16, C, 1.0f, hL[0], C, P.fk_W1, 16, 0.0f, P.fx1, 16);
     join();
@@ -3567,7 +5091,7 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
             const int M = N * dimL(l);
             if (M >= P.h2_min_m && fm_eA[l]) {
                 hgemm2_row_exp(M, C, P.fm[l], fm_eA[l], st);
-                h_eA[P.fm[l]] = fm_eA[l];
+                h_eA[{P.fm[l], C}] = fm_eA[l];
             }
         }
     }
@@ -3646,7 +5170,15 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
         const int lp = std::min(lm, 1);
         const float* b0_sp = U.emb_fold ? U.mlp_b0_sp : nullptr;
         if (U.tpo_fold) {
-            mlp_fwd(U.mlp, U.mlp.n - 1, n, s.x0, s.z, s.act, s.stat, b0_sp, species + r0);
+            if (U.u_mlp_fused_ok) {
+                gemm(false, n, 64, U.mlp.in[0], 1.0f, s.x0, U.mlp.in[0], U.mlp.W[0], 64, 0.0f, s.z[0], 64);
+                const int gr_u = (n + 15) / 16;
+                u_mlp_mid_fwd_64_kernel<<<gr_u, 128, 0, st>>>(
+                    n, b0_sp, species + r0, U.mlp.b[0], U.mlp.g[0], U.mlp.be[0], U.mlp.W[1], U.mlp.b[1], U.mlp.g[1],
+                    U.mlp.be[1], U.mlp.W[2], U.mlp.b[2], U.mlp.g[2], U.mlp.be[2], s.z[0], s.act[2]);
+            } else {
+                mlp_fwd(U.mlp, U.mlp.n - 1, n, s.x0, s.z, s.act, s.stat, b0_sp, species + r0);
+            }
             const int k = U.mlp.n - 2, H = U.mlp.out[k];
             if (lp > 0) fork();
             for (int l = 0; l <= lp; ++l) {
@@ -3687,8 +5219,13 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
                 join();
             }
         }
-        ro_fwd_kernel<<<blocks_for(n, 4), 128, 0, st>>>(n, U.rc, lm >= 1, s.s0, s.v1, U.ro_Wm0, U.ro_bm, U.ro_Wm1,
-                                                        U.ro_W2, U.ro_b2, s.smid, s.vmid, s.out + (size_t)r0 * 10);
+        if (U.ro_schur_ok)
+            ro_fwd_schur_kernel<<<blocks_for(n, 4), 128, 0, st>>>(
+                n, U.rc, lm >= 1, s.s0, s.v1, U.ro_Wm0, U.ro_bm, U.ro_Wm1, U.ro_W2_schur, U.ro_b2, s.smid, s.vmid,
+                s.out + (size_t)r0 * 10);
+        else
+            ro_fwd_kernel<<<blocks_for(n, 4), 128, 0, st>>>(n, U.rc, lm >= 1, s.s0, s.v1, U.ro_Wm0, U.ro_bm, U.ro_Wm1,
+                                                            U.ro_W2, U.ro_b2, s.smid, s.vmid, s.out + (size_t)r0 * 10);
     };
     // ---------------- SCF
     const float* qcur = P.q0;
@@ -3782,13 +5319,91 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
     spin_grad_kernel<<<blocks_for((int64_t)N * 4), 256, 0, st>>>(N, P.dq2, P.dq);
     // local electron energy, forward and reverse per chunk (dE/de = 1: its reverse needs its own forward only)
     if (P.add_le) {
-        for (int r0 = 0; r0 < N; r0 += Nc) {
-            const int n = std::min(Nc, N - r0);
+        const int Nc_le = P.ga_s1_active ? std::min(Nc, P.opt_gas1_nc) : Nc;
+        for (int r0 = 0; r0 < N; r0 += Nc_le) {
+            const int n = std::min(Nc_le, N - r0);
             const float* qler = P.qin_le + (size_t)r0 * 8;
             const float* potl = pot_last + (size_t)r0 * 16;
             float* dq0r = P.dq0 + (size_t)r0 * 8;
             float* dpotr = P.dpot + (size_t)r0 * 16;
-            if (P.le_schur_ok) {
+            if (P.ga_s1_active) {
+                const int H_le = P.le_mlp.out[0];
+                const int bdx = std::min(256, C);
+                const dim3 gr((unsigned)((n + 15) / 16), (unsigned)((C + bdx - 1) / bdx));
+                // l = 0 only into lex0 -> W0 -> le_z[0]
+                le_schur_fwd_kernel<0><<<gr, bdx, 0, st>>>(
+                    n, C, P.le_schur_map, P.le_schur_w, potl, qler, rowp(hL[0], r0, 0), nullptr, P.lex0);
+                gemm(false, n, H_le, 2 * C, 1.0f, P.lex0, 2 * C, P.le_mlp.W[0], H_le, 0.0f, P.le_z[0], H_le);
+                const bool emit_ga_eA = P.ga_eA != nullptr && P.opt_gas1_h2 && P.h2_row && gemm_h2_row && C == 512;
+                if (emit_ga_eA) h_eA[{P.ga_p, 6 * C}] = P.ga_eA;
+                for (int v = 0; v < P.L; ++v) {
+                    if (!P.ga_M[v]) continue;
+                    if (C == 512)
+                        ga_s1_pack_p_512_kernel<<<(unsigned)n, 128, 0, st>>>(
+                            n, P.le_schur_map, qler, potl, rowp(h[v][1], r0, 1), P.ga_p,
+                            emit_ga_eA ? P.ga_eA : nullptr);
+                    else
+                        ga_s1_pack_p_kernel<<<gr, bdx, 0, st>>>(
+                            n, C, P.le_schur_map, qler, potl, rowp(h[v][1], r0, 1), P.ga_p);
+                    gemm(false, n, H_le, 6 * C, 1.0f, P.ga_p, 6 * C, P.ga_M[v], H_le, 1.0f, P.le_z[0], H_le);
+                }
+                float* dz0 = P.mlp_d1;
+                if (P.le_mlp_fused_ok) {
+                    le_mlp_fused_ad_128_kernel<<<(unsigned)((n + 15) / 16), 128, 0, st>>>(
+                        n, P.le_z[0], P.le_mlp.b[0], P.le_mlp.g[0], P.le_mlp.be[0], P.le_mlp.W[1], P.le_W1T,
+                        P.le_mlp.b[1], P.le_mlp.g[1], P.le_mlp.be[1], P.le_mlp.W[2], P.le_W2T, P.le_mlp.b[2],
+                        P.le_mlp.g[2], P.le_mlp.be[2], P.le_mlp.W[3], P.le_mlp.b[3], energy, dz0);
+                } else {
+                    bias_ln_silu_fwd_kernel<<<blocks_for(n, 4), 128, 0, st>>>(
+                        n, H_le, P.le_mlp.b[0], P.le_z[0], P.le_mlp.g[0], P.le_mlp.be[0], P.le_act[0], P.le_stat);
+                    const float* in_k = P.le_act[0];
+                    for (int k = 1; k < P.le_mlp.n; ++k) {
+                        gemm(false, n, P.le_mlp.out[k], P.le_mlp.in[k], 1.0f, in_k, P.le_mlp.in[k], P.le_mlp.W[k],
+                             P.le_mlp.out[k], 0.0f, P.le_z[k], P.le_mlp.out[k]);
+                        if (k < P.le_mlp.n - 1) {
+                            bias_ln_silu_fwd_kernel<<<blocks_for(n, 4), 128, 0, st>>>(
+                                n, P.le_mlp.out[k], P.le_mlp.b[k], P.le_z[k], P.le_mlp.g[k], P.le_mlp.be[k],
+                                P.le_act[k], P.le_stat + (size_t)2 * n * k);
+                            in_k = P.le_act[k];
+                        } else {
+                            add_bias_kernel<<<blocks_for((int64_t)n * P.le_mlp.out[k]), 256, 0, st>>>(
+                                n, P.le_mlp.out[k], P.le_mlp.b[k], P.le_z[k], P.le_mlp.out[k]);
+                        }
+                    }
+                    sum_rows_kernel<<<blocks_for(n), 256, 0, st>>>(n, P.le_z.back(), energy);
+                    fill_kernel<<<blocks_for(n), 256, 0, st>>>(n, 1.0f, P.dout);
+                    const float* dz_cur = P.dout;
+                    for (int k = P.le_mlp.n - 1; k >= 1; --k) {
+                        float* dst = (dz_cur == P.mlp_d1) ? P.mlp_d2 : P.mlp_d1;
+                        gemm(true, n, P.le_mlp.in[k], P.le_mlp.out[k], 1.0f, dz_cur, P.le_mlp.out[k], P.le_mlp.W[k],
+                             P.le_mlp.out[k], 0.0f, dst, P.le_mlp.in[k]);
+                        ln_silu_bwd_kernel<<<blocks_for(n, 4), 128, 0, st>>>(
+                            n, P.le_mlp.out[k - 1], P.le_z[k - 1], P.le_mlp.g[k - 1], P.le_mlp.be[k - 1],
+                            P.le_stat + (size_t)2 * n * (k - 1), dst, dst);
+                        dz_cur = dst;
+                    }
+                    dz0 = const_cast<float*>(dz_cur);
+                }
+                // l = 0 backward: dz0 @ W0^T -> P.dx0 -> le_schur_bwd<0>
+                gemm(true, n, 2 * C, H_le, 1.0f, dz0, H_le, P.le_mlp.W[0], H_le, 0.0f, P.dx0, 2 * C);
+                const unsigned gr_b = (unsigned)((n + 15) / 16);
+                le_schur_bwd_kernel<0><<<gr_b, 256, 0, st>>>(
+                    n, C, P.le_schur_map, P.le_schur_w, potl, qler, P.dx0, rowp(hL[0], r0, 0), nullptr,
+                    rowp(dh[P.L - 1][0], r0, 0), nullptr, dpotr, dq0r);
+                // l = 1 backward: dz0 @ M_le[v]^T -> ga_p -> float4 scatter into dy_v[1], dq0, dpot
+                for (int v = 0; v < P.L; ++v) {
+                    if (!P.ga_M[v]) continue;
+                    gemm(true, n, 6 * C, H_le, 1.0f, dz0, H_le, P.ga_M[v], H_le, 0.0f, P.ga_p, 6 * C);
+                    if (C == 512)
+                        ga_s1_scatter_dp_512_kernel<<<(unsigned)n, 128, 0, st>>>(
+                            n, P.le_schur_map, qler, potl, rowp(h[v][1], r0, 1), P.ga_p,
+                            rowp(dh[v][1], r0, 1), dq0r, dpotr);
+                    else
+                        ga_s1_scatter_dp_kernel<<<gr_b, 256, 0, st>>>(
+                            n, C, P.le_schur_map, qler, potl, rowp(h[v][1], r0, 1), P.ga_p,
+                            rowp(dh[v][1], r0, 1), dq0r, dpotr);
+                }
+            } else if (P.le_schur_ok) {
                 const int lmax_le = std::max(P.le_lq, P.le_lv);
                 const int bdx = std::min(256, C);
                 const dim3 gr((unsigned)((n + 15) / 16), (unsigned)((C + bdx - 1) / bdx));
@@ -3798,10 +5413,19 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
                 else
                     le_schur_fwd_kernel<1><<<gr, bdx, 0, st>>>(
                         n, C, P.le_schur_map, P.le_schur_w, potl, qler, rowp(hL[0], r0, 0), rowp(hL[1], r0, 1), P.lex0);
-                mlp_fwd(P.le_mlp, P.le_mlp.n, n, P.lex0, P.le_z, P.le_act, P.le_stat);
-                sum_rows_kernel<<<blocks_for(n), 256, 0, st>>>(n, P.le_z.back(), energy);
-                fill_kernel<<<blocks_for(n), 256, 0, st>>>(n, 1.0f, P.dout);
-                mlp_bwd(P.le_mlp, P.le_mlp.n - 1, n, P.le_z, P.le_stat, P.dout, P.dx0);
+                if (P.le_mlp_fused_ok) {
+                    gemm(false, n, 128, 2 * C, 1.0f, P.lex0, 2 * C, P.le_mlp.W[0], 128, 0.0f, P.le_z[0], 128);
+                    le_mlp_fused_ad_128_kernel<<<(unsigned)((n + 15) / 16), 128, 0, st>>>(
+                        n, P.le_z[0], P.le_mlp.b[0], P.le_mlp.g[0], P.le_mlp.be[0], P.le_mlp.W[1], P.le_W1T,
+                        P.le_mlp.b[1], P.le_mlp.g[1], P.le_mlp.be[1], P.le_mlp.W[2], P.le_W2T, P.le_mlp.b[2],
+                        P.le_mlp.g[2], P.le_mlp.be[2], P.le_mlp.W[3], P.le_mlp.b[3], energy, P.mlp_d1);
+                    gemm(true, n, 2 * C, 128, 1.0f, P.mlp_d1, 128, P.le_mlp.W[0], 128, 0.0f, P.dx0, 2 * C);
+                } else {
+                    mlp_fwd(P.le_mlp, P.le_mlp.n, n, P.lex0, P.le_z, P.le_act, P.le_stat);
+                    sum_rows_kernel<<<blocks_for(n), 256, 0, st>>>(n, P.le_z.back(), energy);
+                    fill_kernel<<<blocks_for(n), 256, 0, st>>>(n, 1.0f, P.dout);
+                    mlp_bwd(P.le_mlp, P.le_mlp.n - 1, n, P.le_z, P.le_stat, P.dout, P.dx0);
+                }
                 const unsigned gr_b = (unsigned)((n + 15) / 16);
                 if (lmax_le == 0)
                     le_schur_bwd_kernel<0><<<gr_b, 256, 0, st>>>(
@@ -3865,11 +5489,33 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
                     n, C, P.le_lv, rowp(hL[0], r0, 0), P.le_lv >= 1 ? rowp(hL[1], r0, 1) : nullptr,
                     P.le_lv >= 2 ? rowp(hL[2], r0, 2) : nullptr, P.Zv[0], P.Zv[1],
                     P.Zv[2], nullptr, species + r0, P.lex0 + C);
-                mlp_fwd(P.le_mlp, P.le_mlp.n, n, P.lex0, P.le_z, P.le_act, P.le_stat);
-                sum_rows_kernel<<<blocks_for(n), 256, 0, st>>>(n, P.le_z.back(), energy);
-                fill_kernel<<<blocks_for(n), 256, 0, st>>>(n, 1.0f, P.dout);
-                mlp_bwd(P.le_mlp, P.le_mlp.n - 1, n, P.le_z, P.le_stat, P.dout, P.dx0);
+                if (P.le_mlp_fused_ok) {
+                    gemm(false, n, 128, 2 * C, 1.0f, P.lex0, 2 * C, P.le_mlp.W[0], 128, 0.0f, P.le_z[0], 128);
+                    le_mlp_fused_ad_128_kernel<<<(unsigned)((n + 15) / 16), 128, 0, st>>>(
+                        n, P.le_z[0], P.le_mlp.b[0], P.le_mlp.g[0], P.le_mlp.be[0], P.le_mlp.W[1], P.le_W1T,
+                        P.le_mlp.b[1], P.le_mlp.g[1], P.le_mlp.be[1], P.le_mlp.W[2], P.le_W2T, P.le_mlp.b[2],
+                        P.le_mlp.g[2], P.le_mlp.be[2], P.le_mlp.W[3], P.le_mlp.b[3], energy, P.mlp_d1);
+                    gemm(true, n, 2 * C, 128, 1.0f, P.mlp_d1, 128, P.le_mlp.W[0], 128, 0.0f, P.dx0, 2 * C);
+                } else {
+                    mlp_fwd(P.le_mlp, P.le_mlp.n, n, P.lex0, P.le_z, P.le_act, P.le_stat);
+                    sum_rows_kernel<<<blocks_for(n), 256, 0, st>>>(n, P.le_z.back(), energy);
+                    fill_kernel<<<blocks_for(n), 256, 0, st>>>(n, 1.0f, P.dout);
+                    mlp_bwd(P.le_mlp, P.le_mlp.n - 1, n, P.le_z, P.le_stat, P.dout, P.dx0);
+                }
                 for (int l = 0; l <= lm; ++l) {
+                    if (l <= P.le_lq && l <= P.le_lv && !P.fold) {
+                        // Both Zq and Zv active in unfolded mode: merge dhL[l] RMW into one pass using qu[l]/vu[l] as dZq/dZv!
+                        le_inv_bwd_merged_kernel<<<n, std::min(256, std::max(32, C / 4)), 0, st>>>(
+                            n, C, dimL(l), P.dx0, rowp(hL[l], r0, l), P.Zq[l], P.Zv[l], rowp(dh[P.L - 1][l], r0, l),
+                            P.qu[l], P.vu[l]);
+                        gemm(false, n * dimL(l), C, C, 1.0f, P.qu[l], C, P.le_dotq[l], C, 0.0f, P.dmix[l], C);
+                        const auto wq = P.wref(P.le_Wq, 8, l);
+                        gemm(true, n, 8, dimL(l) * C, 1.0f, P.dmix[l], dimL(l) * C, wq.p, wq.ld, 1.0f, dq0r, 8);
+                        gemm(false, n * dimL(l), C, C, 1.0f, P.vu[l], C, P.le_dotv[l], C, 0.0f, P.dmix[l], C);
+                        const auto wv = P.wref(P.le_Wv, 16, l);
+                        gemm(true, n, 16, dimL(l) * C, 1.0f, P.dmix[l], dimL(l) * C, wv.p, wv.ld, 1.0f, dpotr, 16);
+                        continue;
+                    }
                     if (l <= P.le_lq) {
                         inv_bwd_kernel<<<n, std::min(256, std::max(32, C / 4)), 0, st>>>(
                             n, C, dimL(l), P.dx0, 2 * C, rowp(hL[l], r0, l), P.Zq[l], rowp(dh[P.L - 1][l], r0, l), P.dZ[l]);
@@ -3920,8 +5566,13 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
             float* dpotr = P.dpot + (size_t)r0 * 16;
             const float* doutr = P.dout + (size_t)r0 * 10;
             // readout reverse -> dnew
-            ro_bwd_kernel<<<blocks_for(n, 4), 128, 0, st>>>(n, U.rc, lm >= 1, s.s0, s.v1, U.ro_Wm0T, U.ro_Wm1T,
-                                                            U.ro_W2T, s.smid, s.vmid, doutr, P.ds0, P.dv1);
+            if (U.ro_schur_ok)
+                ro_bwd_schur_kernel<<<blocks_for(n, 4), 128, 0, st>>>(
+                    n, U.rc, lm >= 1, s.s0, s.v1, U.ro_Wm0T, U.ro_Wm1T, U.ro_W2_schur, s.smid, s.vmid, doutr, P.ds0,
+                    P.dv1);
+            else
+                ro_bwd_kernel<<<blocks_for(n, 4), 128, 0, st>>>(n, U.rc, lm >= 1, s.s0, s.v1, U.ro_Wm0T, U.ro_Wm1T,
+                                                                U.ro_W2T, s.smid, s.vmid, doutr, P.ds0, P.dv1);
             float* dhid = P.mlp_d1;
             const int kh = U.mlp.n - 2, Hh = U.tpo_fold ? U.mlp.out[kh] : 0;
             if (P.quad_ro_fuse) {
@@ -3968,9 +5619,17 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
             float* dx0_dst = use_wnf_bwd ? s.x0 : P.dx0;
             const int dx0_ld = U.emb_fold ? C : 2 * C;
             if (U.tpo_fold) {
-                ln_silu_bwd_kernel<<<blocks_for(n, 4), 128, 0, st>>>(n, Hh, s.z[kh], U.mlp.g[kh], U.mlp.be[kh],
-                                                                     s.stat + (size_t)2 * n * kh, dhid, dhid);
-                mlp_bwd(U.mlp, kh, n, s.z, s.stat, dhid, dx0_dst);
+                if (U.u_mlp_fused_ok) {
+                    const int gr_u = (n + 15) / 16;
+                    u_mlp_mid_bwd_64_kernel<<<gr_u, 128, 0, st>>>(
+                        n, s.z[0], U.mlp.g[0], U.mlp.be[0], U.mlp.W[1], U.u_W1T, U.mlp.b[1], U.mlp.g[1], U.mlp.be[1],
+                        U.mlp.W[2], U.u_W2T, U.mlp.b[2], U.mlp.g[2], U.mlp.be[2], dhid, P.mlp_d2);
+                    gemm(true, n, U.mlp.in[0], 64, 1.0f, P.mlp_d2, 64, U.mlp.W[0], 64, 0.0f, dx0_dst, U.mlp.in[0]);
+                } else {
+                    ln_silu_bwd_kernel<<<blocks_for(n, 4), 128, 0, st>>>(n, Hh, s.z[kh], U.mlp.g[kh], U.mlp.be[kh],
+                                                                         s.stat + (size_t)2 * n * kh, dhid, dhid);
+                    mlp_bwd(U.mlp, kh, n, s.z, s.stat, dhid, dx0_dst);
+                }
             } else {
                 mlp_bwd(U.mlp, U.mlp.n - 1, n, s.z, s.stat, P.dnl, dx0_dst);
             }
@@ -3995,23 +5654,30 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
                     const float* z0p = use_wnf_fwd ? P.Znf_cat[0] : s.Z[0];
                     const float* z1p = use_wnf_fwd ? P.Znf_cat[1] : s.Z[1];
                     const float* z2p = use_wnf_fwd ? P.Znf_cat[2] : s.Z[2];
+                    const bool emit_dz_eA = P.opt_r1 && P.h2_row && gemm_h2_row && !chunked && dz_eA[0] != nullptr;
+                    int8_t* ez0 = emit_dz_eA ? dz_eA[0] : nullptr;
+                    int8_t* ez1 = (emit_dz_eA && lm >= 1) ? dz_eA[1] : nullptr;
+                    int8_t* ez2 = (emit_dz_eA && lm >= 2) ? dz_eA[2] : nullptr;
                     if (lm == 0)
                         scf_schur_inv_bwd_kernel<0, false><<<gr_b, 256, 0, st>>>(
                             n, C, z_rs, z_off, U.schur_map, U.schur_w, potr, qinr, dx0_dst, dx0_ld,
                             rowp(P.fm[0], r0, 0), nullptr, nullptr, z0p, nullptr, nullptr, rowp(P.dfm[0], r0, 0),
-                            nullptr, nullptr, P.dZ[0], nullptr, nullptr, dpotr, dq2r);
+                            nullptr, nullptr, P.dZ[0], nullptr, nullptr, dpotr, dq2r, ez0, nullptr, nullptr);
                     else if (lm == 1)
                         scf_schur_inv_bwd_kernel<1, false><<<gr_b, 256, 0, st>>>(
                             n, C, z_rs, z_off, U.schur_map, U.schur_w, potr, qinr, dx0_dst, dx0_ld,
                             rowp(P.fm[0], r0, 0), rowp(P.fm[1], r0, 1), nullptr, z0p, z1p, nullptr,
                             rowp(P.dfm[0], r0, 0), rowp(P.dfm[1], r0, 1), nullptr, P.dZ[0], P.dZ[1], nullptr, dpotr,
-                            dq2r);
+                            dq2r, ez0, ez1, nullptr);
                     else
                         scf_schur_inv_bwd_kernel<2, false><<<gr_b, 256, 0, st>>>(
                             n, C, z_rs, z_off, U.schur_map, U.schur_w, potr, qinr, dx0_dst, dx0_ld,
                             rowp(P.fm[0], r0, 0), rowp(P.fm[1], r0, 1), rowp(P.fm[2], r0, 2), z0p, z1p, z2p,
                             rowp(P.dfm[0], r0, 0), rowp(P.dfm[1], r0, 1), rowp(P.dfm[2], r0, 2), P.dZ[0], P.dZ[1],
-                            P.dZ[2], dpotr, dq2r);
+                            P.dZ[2], dpotr, dq2r, ez0, ez1, ez2);
+                    if (emit_dz_eA) {
+                        for (int l = 0; l <= lm; ++l) h_eA[{P.dZ[l], C}] = dz_eA[l];
+                    }
                     if (lm > 0) fork();
                     for (int l = 0; l <= lm; ++l) {
                         if (lm > 0) lane(l);
@@ -4095,10 +5761,16 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
     // Runs pack_dz_cat_and_dfm on `st` BEFORE fork() so side-stream GEMM lanes wait on its completion.
     if (use_wnf_bwd) {
         const int dx0_ld = P.upd[0].emb_fold ? C : 2 * C;
+        const bool emit_znf_eA = P.opt_r1 && P.h2_row && gemm_h2_row && !chunked && dz_eA[0] != nullptr;
         for (int l = 0; l <= lm; ++l) {
             const int d = dimL(l);
             const int64_t n4 = (int64_t)N * d * (C >> 2);
-            if (P.n_rec == 2) {
+            if (P.n_rec == 2 && P.opt_r1 && C == 512) {
+                int8_t* ezl = emit_znf_eA ? dz_eA[l] : nullptr;
+                pack_dz_cat_and_dfm_2_tiled_512_kernel<<<(unsigned)N, 128, 0, st>>>(
+                    N, d, dx0_ld, l <= 1, P.fm[l], P.steps[0].x0, P.steps[1].x0, P.Znf_cat[l], P.dfm[l], ezl);
+                if (ezl) h_eA[{P.Znf_cat[l], P.n_rec * C}] = ezl;
+            } else if (P.n_rec == 2) {
                 pack_dz_cat_and_dfm_2_kernel<<<blocks_for(n4), 256, 0, st>>>(
                     N, C, d, dx0_ld, l <= 1, P.fm[l], P.steps[0].x0, P.steps[1].x0, P.Znf_cat[l], P.dfm[l]);
             } else {
@@ -4133,22 +5805,42 @@ void PolarLR::record(cudaStream_t st, int N, const GemmFn& gemm_f32,
             const int M = N * dimL(l);
             if (M >= P.h2_min_m && dfm_eA[l]) {
                 hgemm2_row_exp(M, C, P.dfm[l], dfm_eA[l], st);
-                h_eA[P.dfm[l]] = dfm_eA[l];
+                h_eA[{P.dfm[l], C}] = dfm_eA[l];
             }
         }
     }
-    // sources and mixer backward (+ fk_W1^T on the same lane as (L - 1, 0))
+    // sources and mixer backward (+ fk_W1^T merged with src_schur_bwd on (L - 1, 0) when T1 bwd enabled).
+    // Note: direct CUDA kernels run on `st`, so launch them BEFORE fork() (fork() syncs lanes to `st` -> zero race!).
+    const bool use_src_bwd = P.opt_src_schur_bwd && P.all_src_schur_ok;
+    if (use_src_bwd) {
+        const int bdx_sb = std::min(256, C);
+        const dim3 gr_sb((unsigned)((N + 15) / 16), (unsigned)((C + bdx_sb - 1) / bdx_sb));
+        for (int t = 0; t < P.L; ++t)
+            for (int l = 0; l <= lm; ++l) {
+                if (l == 0 && t == P.L - 1) {
+                    src_fk_bwd_l0_kernel<<<gr_sb, bdx_sb, 0, st>>>(
+                        N, C, P.dq2, P.src_schur[t][0], P.dfx, P.fk_W1T, dh[t][0]);
+                } else if (!P.src_zero[t][l]) {
+                    if (l == 0)
+                        src_schur_bwd_l0_kernel<<<gr_sb, bdx_sb, 0, st>>>(N, C, P.dq2, P.src_schur[t][0], dh[t][0]);
+                    else if (l == 1)
+                        src_schur_bwd_l1_kernel<<<gr_sb, bdx_sb, 0, st>>>(N, C, P.dq2, P.src_schur[t][1], dh[t][1]);
+                }
+            }
+    }
     fork();
     for (int t = 0; t < P.L; ++t)
         for (int l = 0; l <= lm; ++l) {
             lane(t * (lm + 1) + l);
-            if (!P.src_zero[t][l])
+            if (!use_src_bwd && !P.src_zero[t][l])
                 gemm(true, N, dimL(l) * C, 8, 1.0f, P.dq2, 8, P.src[t] + (size_t)P.off[l] * 8, 8, 1.0f, dh[t][l],
                      dimL(l) * C);
             gemm(true, N * dimL(l), C, C, 1.0f, P.dfm[l], C, P.mix[t][l], C, 1.0f, dh[t][l], C);
         }
-    lane((P.L - 1) * (lm + 1));
-    gemm(true, N, C, 16, 1.0f, P.dfx, 16, P.fk_W1, 16, 1.0f, dh[P.L - 1][0], C);
+    if (!use_src_bwd) {
+        lane((P.L - 1) * (lm + 1));
+        gemm(true, N, C, 16, 1.0f, P.dfx, 16, P.fk_W1, 16, 1.0f, dh[P.L - 1][0], C);
+    }
     join();
 }
 

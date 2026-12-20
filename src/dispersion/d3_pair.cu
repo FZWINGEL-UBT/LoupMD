@@ -63,6 +63,11 @@ struct PairParams {
     float cut2, cn_cut2, cn_force_cut2;
     float sw_on, sw_on2, sw_width, inv_sw_width;      // switch on [sw_on, sw_on + sw_width]; width 0: none
     float ew_b2;                // the split sum's beta^2 (1/bohr^2): the pair kernel subtracts the smooth part; 0: none
+    float ew_b6_6, ew_b8_24, ew_b10_120, ew_b12_720, ew_b10, ew_b14;
+    float inv_rc_cn2;           // 1 / rc_cn^2 for spectral-CN core polynomial subtraction
+    float lam6[4];              // top-4 C6ref eigenvalues for consistent SR subtraction
+    float lam12[2];             // top-2 M12 eigenvalues for consistent SR BJ-r^-12 subtraction
+    int has_r12;                // 1 when BJ-r^-12 split is active (r12 > 0), else 0
 };
 
 #define CK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) \
@@ -209,20 +214,37 @@ __device__ __forceinline__ void walk_rows(int k, int home, const float4* __restr
 // Pass 1: coordination numbers (sorted order). When FORCES is true, also accumulates the exact full-cutoff
 // per-atom CN self-gradient sum_j g_kj (3) and virial tensor sum_j g_kj r_kj^T (6), reusing (ir, rco, ex, inv_den).
 // Because g_kj r_kj^T is symmetric in (k, j), V^CN = sum_k (dE/dCN_k) * cn_vir_self[k] is exact over full cn_cut.
-template <bool FORCES>
+// When SPLIT_CN is true (Opt-A12), walks only rc_cn and subtracts the exact projected C^3 core polynomial.
+template <bool FORCES, bool SPLIT_CN>
 __global__ void __launch_bounds__(WPB * 32) cn_kernel(int n, const float4* __restrict__ ps,
                                                       const int* __restrict__ keys, const int* __restrict__ bin_start,
                                                       const Grid* __restrict__ gp, float cn_cut2, int S,
-                                                      const float* __restrict__ rcov, double* __restrict__ cn,
+                                                      const float* __restrict__ rcov,
+                                                      const float4* __restrict__ cn_poly, float inv_rc_cn2,
+                                                      double* __restrict__ cn,
                                                       double* __restrict__ cn_grad_self,
                                                       double* __restrict__ cn_vir_self) {
-    extern __shared__ float s_rcov[];
+    extern __shared__ float smem_cn[];
+    float* s_rcov = smem_cn;
+    const int wib = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int k = blockIdx.x * WPB + wib;
     for (int t = threadIdx.x; t < S; t += blockDim.x) s_rcov[t] = rcov[t];
+    // Per-warp projected C^3 core polynomial s_poly[sj] for atom k's species si (aligned to 16B)
+    float4* s_poly = nullptr;
+    if constexpr (SPLIT_CN) {
+        const int off_f = ((S + 3) & ~3);
+        s_poly = reinterpret_cast<float4*>(smem_cn + off_f) + wib * S;
+        if (k < n) {
+            const int si = __float_as_int(ps[k].w);
+            const float4* row = cn_poly + (size_t)si * S;
+            for (int s = lane; s < S; s += 32) s_poly[s] = row[s];
+        }
+    }
     __syncthreads();
-    const int k = (blockIdx.x * blockDim.x + threadIdx.x) >> 5, lane = threadIdx.x & 31;
     if (k >= n) return;
     const Grid g = *gp;
     const float ri = s_rcov[__float_as_int(ps[k].w)];
+    const float two_inv_rc_cn2 = 2.0f * inv_rc_cn2;
     float acc = 0.0f;   // per lane: flushed to float64 every 64 terms (identical in FORCES=true/false)
     double tot = 0.0;
     float pgx = 0.0f, pgy = 0.0f, pgz = 0.0f;
@@ -233,9 +255,18 @@ __global__ void __launch_bounds__(WPB * 32) cn_kernel(int n, const float4* __res
         const float rco = ri + s_rcov[sj];
         const float ex = __expf(-K1 * (rco * ir - 1.0f));
         const float inv_den = __fdividef(1.0f, 1.0f + ex);
-        acc += inv_den;
+        float f_val = inv_den;
+        float c_ij = FORCES ? ((-K1 * rco) * (ir * ir * ir) * (ex * inv_den * inv_den)) : 0.0f;
+        if constexpr (SPLIT_CN) {
+            const float u = r2 * inv_rc_cn2;
+            const float4 pc = s_poly[sj];
+            f_val -= fmaf(u, fmaf(u, fmaf(u, pc.w, pc.z), pc.y), pc.x);
+            if constexpr (FORCES) {
+                c_ij -= two_inv_rc_cn2 * fmaf(u, fmaf(3.0f * u, pc.w, 2.0f * pc.z), pc.y);
+            }
+        }
+        acc += f_val;
         if (FORCES) {
-            const float c_ij = (-K1 * rco) * (ir * ir * ir) * (ex * inv_den * inv_den);
             const float cdx = c_ij * dx, cdy = c_ij * dy, cdz = c_ij * dz;
             pgx += cdx; pgy += cdy; pgz += cdz;
             pv0 += cdx * dx; pv1 += cdx * dy; pv2 += cdx * dz;
@@ -334,37 +365,92 @@ __device__ __forceinline__ void damping(const PairParams& p, float r2, float qq,
     }
 }
 
-// The split sum's smooth long-range parts h_l6, h_l8 (d3_split.cuh) and their r-derivatives over r, for subtraction
-// from the damped pair term. 1 - e^-x P(x) by its series below x = 1 (float32 cancellation), directly above.
-__device__ __forceinline__ void split_long(float b2, float r2, float& h6, float& h8, float& dh6_r, float& dh8_r) {
-    const float x = b2 * r2, e = expf(-x);
-    float p6, p8;
-    if (x < 1.0f) {
-        const float x3 = x * x * x;
-        p6 = e * x3 / 6.0f * (1.0f + x * (1.0f / 4 + x * (1.0f / 20 + x * (1.0f / 120 + x * (1.0f / 840 + x *
-                (1.0f / 6720 + x * (1.0f / 60480 + x * (1.0f / 604800))))))));
-        p8 = e * x3 * x / 24.0f * (1.0f + x * (1.0f / 5 + x * (1.0f / 30 + x * (1.0f / 210 + x * (1.0f / 1680 + x *
-                (1.0f / 15120 + x * (1.0f / 151200 + x * (1.0f / 1663200))))))));
+// The split sum's smooth long-range parts h_l6, h_l8, h_l12 (d3_split.cuh) and their exact cancellation-free
+// r-derivatives over r: (1/r) dh_{l,2p}/dr = -2p h_{l,2p+2}(r), evaluated via strictly positive downward recurrence
+// h_{l,2p} = r^2 h_{l,2p+2} + e^{-x} beta^{2p} / p! from a single small-x series (0 cancellation down to r = 0).
+__device__ __forceinline__ void split_long_r12(const PairParams& p, float r2,
+                                               float& h6, float& h8, float& h12,
+                                               float& dh6_r, float& dh8_r, float& dh12_r) {
+    const float x = p.ew_b2 * r2;
+    const float e = __expf(-x);
+    if (p.has_r12) {
+        float h14;
+        if (x < 3.5f) {
+            float s = 1.0f / 2432902008176640000.0f;      // 1 / 20!
+            s = fmaf(s, x, 1.0f / 121645100408832000.0f); // 1 / 19!
+            s = fmaf(s, x, 1.0f / 6402373705728000.0f);   // 1 / 18!
+            s = fmaf(s, x, 1.0f / 355687428096000.0f);    // 1 / 17!
+            s = fmaf(s, x, 1.0f / 20922789888000.0f);     // 1 / 16!
+            s = fmaf(s, x, 1.0f / 1307674368000.0f);      // 1 / 15!
+            s = fmaf(s, x, 1.0f / 87178291200.0f);        // 1 / 14!
+            s = fmaf(s, x, 1.0f / 6227020800.0f);         // 1 / 13!
+            s = fmaf(s, x, 1.0f / 479001600.0f);          // 1 / 12!
+            s = fmaf(s, x, 1.0f / 39916800.0f);           // 1 / 11!
+            s = fmaf(s, x, 1.0f / 3628800.0f);            // 1 / 10!
+            s = fmaf(s, x, 1.0f / 362880.0f);             // 1 / 9!
+            s = fmaf(s, x, 1.0f / 40320.0f);              // 1 / 8!
+            s = fmaf(s, x, 1.0f / 5040.0f);               // 1 / 7!
+            h14 = (p.ew_b14 * e) * s;
+        } else {
+            const float s6 = 1.0f + x * (1.0f + x * (0.5f + x * (1.0f / 6.0f + x * (1.0f / 24.0f + x *
+                             (1.0f / 120.0f + x * (1.0f / 720.0f))))));
+            const float ir2 = __fdividef(1.0f, r2);
+            const float ir6 = ir2 * ir2 * ir2;
+            const float ir14 = ir6 * ir6 * ir2;
+            h14 = (1.0f - e * s6) * ir14;
+        }
+        h12 = fmaf(r2, h14, e * p.ew_b12_720);
+        const float h10 = fmaf(r2, h12, e * p.ew_b10_120);
+        h8 = fmaf(r2, h10, e * p.ew_b8_24);
+        h6 = fmaf(r2, h8, e * p.ew_b6_6);
+        dh6_r = -6.0f * h8;
+        dh8_r = -8.0f * h10;
+        dh12_r = -12.0f * h14;
     } else {
-        p6 = 1.0f - e * (1.0f + x * (1.0f + x * 0.5f));
-        p8 = 1.0f - e * (1.0f + x * (1.0f + x * (0.5f + x * (1.0f / 6))));
+        float h10;
+        if (x < 3.5f) {
+            float s = 1.0f / 121645100408832000.0f;      // 1 / 19!
+            s = fmaf(s, x, 1.0f / 6402373705728000.0f);  // 1 / 18!
+            s = fmaf(s, x, 1.0f / 355687428096000.0f);   // 1 / 17!
+            s = fmaf(s, x, 1.0f / 20922789888000.0f);    // 1 / 16!
+            s = fmaf(s, x, 1.0f / 1307674368000.0f);     // 1 / 15!
+            s = fmaf(s, x, 1.0f / 87178291200.0f);       // 1 / 14!
+            s = fmaf(s, x, 1.0f / 6227020800.0f);        // 1 / 13!
+            s = fmaf(s, x, 1.0f / 479001600.0f);         // 1 / 12!
+            s = fmaf(s, x, 1.0f / 39916800.0f);          // 1 / 11!
+            s = fmaf(s, x, 1.0f / 3628800.0f);           // 1 / 10!
+            s = fmaf(s, x, 1.0f / 362880.0f);            // 1 / 9!
+            s = fmaf(s, x, 1.0f / 40320.0f);             // 1 / 8!
+            s = fmaf(s, x, 1.0f / 5040.0f);              // 1 / 7!
+            s = fmaf(s, x, 1.0f / 720.0f);               // 1 / 6!
+            s = fmaf(s, x, 1.0f / 120.0f);               // 1 / 5!
+            h10 = (p.ew_b10 * e) * s;
+        } else {
+            const float s4 = 1.0f + x * (1.0f + x * (0.5f + x * (1.0f / 6.0f + x * (1.0f / 24.0f))));
+            const float ir2 = __fdividef(1.0f, r2);
+            const float ir4 = ir2 * ir2;
+            h10 = (1.0f - e * s4) * (ir4 * ir4 * ir2);
+        }
+        h8 = fmaf(r2, h10, e * p.ew_b8_24);
+        h6 = fmaf(r2, h8, e * p.ew_b6_6);
+        h12 = 0.0f;
+        dh6_r = -6.0f * h8;
+        dh8_r = -8.0f * h10;
+        dh12_r = 0.0f;
     }
-    const float ir2 = 1.0f / r2, ir6 = ir2 * ir2 * ir2, ir8 = ir6 * ir2;
-    h6 = p6 * ir6;
-    h8 = p8 * ir8;
-    dh6_r = b2 * e * x * x * ir6 - 6.0f * h6 * ir2;
-    dh8_r = b2 * e * x * x * x / 3.0f * ir8 - 8.0f * h8 * ir2;
 }
 
 // Pass 2: pair energies (halved: each pair is seen from both ends), the direct forces and virial, dE/dCN_i.
 // Shared: s_q[S], then per warp: projections u_i(s, b), du_i(s, b), and for kBJ precomputed (f6, f8, qq, s8*qq).
 // Templated on MAXR (3 when every species in the system has nref <= 3, else 5) for bit-exact zero-skip of w[3..4].
-template <int DAMP, bool FORCES, int MAXR>
-__global__ void __launch_bounds__(WPB * 32) pair_kernel(
+template <int DAMP, bool FORCES, int MAXR, bool SPLIT>
+__global__ void __launch_bounds__(WPB * 32, SPLIT ? 4 : 1) pair_kernel(
         int n, const float4* __restrict__ ps, const int* __restrict__ keys, const int* __restrict__ bin_start,
         const Grid* __restrict__ gp, PairParams p, int S, const float* __restrict__ c6ref,
         const float* __restrict__ q, const float* __restrict__ r0ab, const float* __restrict__ w,
-        const float* __restrict__ dw, double* __restrict__ acc, double* __restrict__ eatom,
+        const float* __restrict__ dw, const float4* __restrict__ qc6_4, const float4* __restrict__ dqc6_4,
+        const float2* __restrict__ qc12_2, const float2* __restrict__ dqc12_2,
+        double* __restrict__ acc, double* __restrict__ eatom,
         double* __restrict__ force_s, double* __restrict__ dedcn) {
     extern __shared__ float smem[];
     float* s_q = smem;
@@ -414,6 +500,29 @@ __global__ void __launch_bounds__(WPB * 32) pair_kernel(
     const float qi = s_q[si];
     const float s6_6 = 6.0f * p.s6;
     const bool bj_combined_rcp = (DAMP == kBJ) && (p.cut2 <= 2.5e5f);   // r^14 < 1e38: safe in FP32
+    __shared__ float s_lq_all[WPB][12];
+    float* s_lq = s_lq_all[wib];
+    if constexpr (SPLIT) {
+        if (lane == 0) {
+            const float4 q6k = qc6_4[k];
+            s_lq[0] = p.lam6[0] * q6k.x; s_lq[1] = p.lam6[1] * q6k.y;
+            s_lq[2] = p.lam6[2] * q6k.z; s_lq[3] = p.lam6[3] * q6k.w;
+            if constexpr (FORCES) {
+                const float4 dq6k = dqc6_4[k];
+                s_lq[4] = p.lam6[0] * dq6k.x; s_lq[5] = p.lam6[1] * dq6k.y;
+                s_lq[6] = p.lam6[2] * dq6k.z; s_lq[7] = p.lam6[3] * dq6k.w;
+            }
+            if (p.has_r12) {
+                const float2 q12k = qc12_2[k];
+                s_lq[8] = p.lam12[0] * q12k.x; s_lq[9] = p.lam12[1] * q12k.y;
+                if constexpr (FORCES) {
+                    const float2 dq12k = dqc12_2[k];
+                    s_lq[10] = p.lam12[0] * dq12k.x; s_lq[11] = p.lam12[1] * dq12k.y;
+                }
+            }
+        }
+        loup_sync32();
+    }
     // Per lane: float32 partial sums of energy, forces, virial and dE/dCN, flushed to float64 every D3_FLUSH pairs
     // in both FORCES=true and FORCES=false paths so energy-only and force paths stay bit-identical.
     double e = 0.0, fx = 0.0, fy = 0.0, fz = 0.0, dcn = 0.0;
@@ -459,12 +568,6 @@ __global__ void __launch_bounds__(WPB * 32) pair_kernel(
             qq = 3.0f * qi * s_q[sj];
             damping<DAMP>(p, r2, qq, r0ab[si * S + sj], G, dG_r);
         }
-        if (p.ew_b2 > 0.0f) {
-            float h6, h8, dh6, dh8;
-            split_long(p.ew_b2, r2, h6, h8, dh6, dh8);
-            G -= p.s6 * h6 + p.s8 * qq * h8;
-            dG_r -= p.s6 * dh6 + p.s8 * qq * dh8;
-        }
         float sw = 1.0f, dsw_r = 0.0f;
         if (p.sw_width > 0.0f && r2 > p.sw_on2) {
             const float ir = rsqrtf(r2);
@@ -475,24 +578,68 @@ __global__ void __launch_bounds__(WPB * 32) pair_kernel(
             sw = 1.0f - x2 * x * (10.0f + x * (-15.0f + 6.0f * x));
             dsw_r = (-30.0f * p.inv_sw_width) * x2 * (omx * omx) * ir;
         }
-        pe += -0.5f * c6 * G * sw;
-        if (FORCES) {
-            const float* du = s_du + sj * MAXR;
-            float dc6i = du[0] * w0.x + du[1] * w0.y + du[2] * w0.z;
-            if (MAXR > 3) dc6i += du[3] * w0.w;
-            if (MAXR > 4) dc6i += du[4] * w4;
-            const float de_r = -c6 * (dG_r * sw + G * dsw_r);       // dE_ij/dr / r
-            pfx += de_r * dx;
-            pfy += de_r * dy;
-            pfz += de_r * dz;
-            const float h = 0.5f * de_r;
-            pv[0] += h * dx * dx;
-            pv[1] += h * dx * dy;
-            pv[2] += h * dx * dz;
-            pv[3] += h * dy * dy;
-            pv[4] += h * dy * dz;
-            pv[5] += h * dz * dz;
-            pdcn += -dc6i * G * sw;      // dE_ij/dCN_i: the whole pair energy, i's share of both directions
+        if constexpr (!SPLIT) {
+            pe += -0.5f * c6 * G * sw;
+            if constexpr (FORCES) {
+                const float* du = s_du + sj * MAXR;
+                float dc6i = du[0] * w0.x + du[1] * w0.y + du[2] * w0.z;
+                if (MAXR > 3) dc6i += du[3] * w0.w;
+                if (MAXR > 4) dc6i += du[4] * w4;
+                const float de_r = -c6 * (dG_r * sw + G * dsw_r);       // dE_ij/dr / r
+                pfx += de_r * dx;
+                pfy += de_r * dy;
+                pfz += de_r * dz;
+                const float h = 0.5f * de_r;
+                pv[0] += h * dx * dx;
+                pv[1] += h * dx * dy;
+                pv[2] += h * dx * dz;
+                pv[3] += h * dy * dy;
+                pv[4] += h * dy * dz;
+                pv[5] += h * dz * dz;
+                pdcn += -dc6i * G * sw;      // dE_ij/dCN_i: the whole pair energy, i's share of both directions
+            }
+        } else {
+            float h6, h8, h12, dh6, dh8, dh12;
+            split_long_r12(p, r2, h6, h8, h12, dh6, dh8, dh12);
+            const float4 q6j = qc6_4[j];
+            const float t3 = fmaf(s_lq[0], q6j.x, fmaf(s_lq[1], q6j.y, s_lq[2] * q6j.z));
+            const float c6_lr = fmaf(s_lq[3], q6j.w, t3);
+            const float c8_lr = qq * t3;
+            float m12_lr = 0.0f;
+            float2 q12j = make_float2(0.0f, 0.0f);
+            if (p.has_r12) {
+                q12j = qc12_2[j];
+                m12_lr = fmaf(s_lq[8], q12j.x, s_lq[9] * q12j.y);
+            }
+            const float e_lr = p.s6 * c6_lr * h6 + p.s8 * c8_lr * h8 - p.s6 * m12_lr * h12;
+            const float e_pair = -c6 * G + e_lr;       // full pair energy (halved in pe)
+            pe += 0.5f * e_pair * sw;
+            if constexpr (FORCES) {
+                const float* du = s_du + sj * MAXR;
+                float dc6i = du[0] * w0.x + du[1] * w0.y + du[2] * w0.z;
+                if (MAXR > 3) dc6i += du[3] * w0.w;
+                if (MAXR > 4) dc6i += du[4] * w4;
+                const float dt3 = fmaf(s_lq[4], q6j.x, fmaf(s_lq[5], q6j.y, s_lq[6] * q6j.z));
+                const float dc6i_lr = fmaf(s_lq[7], q6j.w, dt3);
+                const float dc8i_lr = qq * dt3;
+                float dm12i_lr = 0.0f;
+                if (p.has_r12) dm12i_lr = fmaf(s_lq[10], q12j.x, s_lq[11] * q12j.y);
+                const float de_lr_r = p.s6 * c6_lr * dh6 + p.s8 * c8_lr * dh8 - p.s6 * m12_lr * dh12;
+                const float de_pair_r = -c6 * dG_r + de_lr_r;
+                const float de_r = de_pair_r * sw + e_pair * dsw_r;
+                pfx += de_r * dx;
+                pfy += de_r * dy;
+                pfz += de_r * dz;
+                const float h = 0.5f * de_r;
+                pv[0] += h * dx * dx;
+                pv[1] += h * dx * dy;
+                pv[2] += h * dx * dz;
+                pv[3] += h * dy * dy;
+                pv[4] += h * dy * dz;
+                pv[5] += h * dz * dz;
+                const float dcn_lr = p.s6 * dc6i_lr * h6 + p.s8 * dc8i_lr * h8 - p.s6 * dm12i_lr * h12;
+                pdcn += (-dc6i * G + dcn_lr) * sw;
+            }
         }
         if (++cnt == D3_FLUSH) flush();
     });
@@ -519,17 +666,32 @@ __global__ void __launch_bounds__(WPB * 32) pair_kernel(
 //   F_k^CN = (d_k + d_mean) * sum_{r<cn_cut} g_kj + sum_{r<cn_force_cut} (d_j - d_mean) * g_kj.
 // The self+mean term uses cn_grad_self from Pass 1 (full cn_cut), the full-cn_cut CN virial was already added
 // exactly in to_float_kernel, and if max_j |d_j| < 1e-12 (e.g. high-CN oxides) the walk is skipped completely.
+template <bool SPLIT_CN>
 __global__ void __launch_bounds__(WPB * 32) cn_force_kernel(
         int n, const float4* __restrict__ ps, const int* __restrict__ keys, const int* __restrict__ bin_start,
         const Grid* __restrict__ gp, float cn_force_cut2, int S, const float* __restrict__ rcov,
+        const float4* __restrict__ cn_poly, float inv_rc_cn2,
         const double* __restrict__ dedcn_d, const float* __restrict__ dedcn_f,
-        const double* __restrict__ cn_grad_self, const unsigned int* __restrict__ cn_max_bits,
+        const double* __restrict__ cn_grad_self, const double* __restrict__ cn_lr_grad,
+        const unsigned int* __restrict__ cn_max_bits,
         const double* __restrict__ acc, const int* __restrict__ order, const double* __restrict__ force_s,
         double* __restrict__ forces) {
-    extern __shared__ float s_rcov[];
+    extern __shared__ float smem_cnf[];
+    float* s_rcov = smem_cnf;
+    const int wib = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int k = blockIdx.x * WPB + wib;
     for (int t = threadIdx.x; t < S; t += blockDim.x) s_rcov[t] = rcov[t];
+    float4* s_poly = nullptr;
+    if constexpr (SPLIT_CN) {
+        const int off_f = ((S + 3) & ~3);
+        s_poly = reinterpret_cast<float4*>(smem_cnf + off_f) + wib * S;
+        if (k < n) {
+            const int si = __float_as_int(ps[k].w);
+            const float4* row = cn_poly + (size_t)si * S;
+            for (int s = lane; s < S; s += 32) s_poly[s] = row[s];
+        }
+    }
     __syncthreads();
-    const int k = (blockIdx.x * blockDim.x + threadIdx.x) >> 5, lane = threadIdx.x & 31;
     if (k >= n) return;
     const float max_abs = __uint_as_float(*cn_max_bits);
     const double d_mean_d = acc[7] / (double)n;
@@ -538,6 +700,7 @@ __global__ void __launch_bounds__(WPB * 32) cn_force_kernel(
         const Grid g = *gp;
         const float ri = s_rcov[__float_as_int(ps[k].w)];
         const float d_mean = (float)d_mean_d;
+        const float two_inv_rc_cn2 = 2.0f * inv_rc_cn2;
         float pfx = 0.0f, pfy = 0.0f, pfz = 0.0f;
         walk_rows(k, keys[k], ps, bin_start, g, cn_force_cut2, lane,
                   [&](int j, int sj, float dx, float dy, float dz, float r2) {
@@ -547,7 +710,13 @@ __global__ void __launch_bounds__(WPB * 32) cn_force_kernel(
             const float rco = ri + s_rcov[sj];
             const float ex = __expf(-K1 * (rco * ir - 1.0f));
             const float inv_den = __fdividef(1.0f, 1.0f + ex);
-            const float s = dj * ((-K1 * rco) * (ir * ir * ir) * (ex * inv_den * inv_den));
+            float c_ij = (-K1 * rco) * (ir * ir * ir) * (ex * inv_den * inv_den);
+            if constexpr (SPLIT_CN) {
+                const float u = r2 * inv_rc_cn2;
+                const float4 pc = s_poly[sj];
+                c_ij -= two_inv_rc_cn2 * fmaf(u, fmaf(3.0f * u, pc.w, 2.0f * pc.z), pc.y);
+            }
+            const float s = dj * c_ij;
             pfx += s * dx;
             pfy += s * dy;
             pfz += s * dz;
@@ -557,10 +726,16 @@ __global__ void __launch_bounds__(WPB * 32) cn_force_kernel(
         fz = warp_sum((double)pfz);
     }
     if (lane == 0) {
-        const double dself = dedcn_d[k] + d_mean_d;
+        const double dk = dedcn_d[k];
+        const double dself = dk + d_mean_d;
         fx += dself * cn_grad_self[3 * k + 0];
         fy += dself * cn_grad_self[3 * k + 1];
         fz += dself * cn_grad_self[3 * k + 2];
+        if constexpr (SPLIT_CN) {
+            fx += dk * cn_lr_grad[3 * k + 0];
+            fy += dk * cn_lr_grad[3 * k + 1];
+            fz += dk * cn_lr_grad[3 * k + 2];
+        }
         const int a = order[k];
         constexpr double F = HARTREE / BOHR;
         forces[3 * a + 0] += (force_s[3 * k + 0] + fx) * F;
@@ -1214,13 +1389,24 @@ public:
         a3_.std_beta = std::fabs((s.alpha + 2.0) / 3.0 - 16.0 / 3.0) < 1e-6 ? 1 : 0;
         split_ = s.long_range == LongRange::Split;
         ew_beta_ = split_ ? SPLIT_BETA_RC / s.pair_cutoff_bohr : 0.0;
-        p_.ew_b2 = (float)(ew_beta_ * ew_beta_);
+        const double b2 = ew_beta_ * ew_beta_, b6 = b2 * b2 * b2, b8 = b6 * b2, b10 = b8 * b2, b12 = b6 * b6;
+        p_.ew_b2 = (float)b2;
+        p_.ew_b6_6 = (float)(b6 / 6.0);
+        p_.ew_b8_24 = (float)(b8 / 24.0);
+        p_.ew_b10_120 = (float)(b10 / 120.0);
+        p_.ew_b12_720 = (float)(b12 / 720.0);
+        p_.ew_b10 = (float)b10;
+        p_.ew_b14 = (float)(b12 * b2);
+        p_.inv_rc_cn2 = 0.0f;
+        p_.has_r12 = 0;
+        for (int c = 0; c < 4; ++c) p_.lam6[c] = 0.0f;
+        for (int c = 0; c < 2; ++c) p_.lam12[c] = 0.0f;
         const char* ksum = std::getenv("LOUP_D3_KSUM");         // testing: "direct" sums reciprocal space directly
         mesh_ = split_ && !(ksum && std::string(ksum) == "direct");
         const char* order = std::getenv("LOUP_D3_PME_ORDER");   // testing: the B-spline order (4, 5, 6 or 8)
-        order_p_ = order ? std::atoi(order) : 8;
-        if (order_p_ != 4 && order_p_ != 5 && order_p_ != 6 && order_p_ != 8) order_p_ = 8;
-        spacing_A_ = s.mesh_spacing_A > 0.0 ? s.mesh_spacing_A : 0.8;   // with order 8: status 6.31
+        order_p_ = order ? std::atoi(order) : 6;                // Opt-A12 default: order 6, h = 0.80 A
+        if (order_p_ != 4 && order_p_ != 5 && order_p_ != 6 && order_p_ != 8) order_p_ = 6;
+        spacing_A_ = s.mesh_spacing_A > 0.0 ? s.mesh_spacing_A : 0.80;
     }
 
     ~D3Pair() override { destroy_plans(); }
@@ -1265,15 +1451,29 @@ public:
             }
         }
         max_r_ = (max_nref <= 3) ? 3 : MAXREF;
-        {
+        // Opt-A12 + Critic adaptive rc_cn = max(14.0, 3.4 * max_rcov) for LongRange::Split
+        rc_cn_ = std::max(14.0, 3.4 * (double)max_rcov);
+        use_split_cn_ = split_ && (s_.cn_cutoff_bohr > rc_cn_ + 4.0);
+        if (use_split_cn_) {
+            p_.cn_cut2 = (float)(rc_cn_ * rc_cn_);
+            p_.cn_force_cut2 = p_.cn_cut2;
+            p_.inv_rc_cn2 = (float)(1.0 / (rc_cn_ * rc_cn_));
+            rmax_ = std::max(s_.pair_cutoff_bohr, rc_cn_);
+            if (three_) rmax_ = std::max(rmax_, s_.three_body_cutoff_bohr);
+        } else {
+            p_.cn_cut2 = (float)(s_.cn_cutoff_bohr * s_.cn_cutoff_bohr);
+            p_.inv_rc_cn2 = 0.0f;
             const float cn_cut = (float)s_.cn_cutoff_bohr;
             const char* full_env = std::getenv("LOUP_D3_CN_FORCE_FULL");
             const bool full_cn = full_env && std::string(full_env) == "1";
             const float cf_cut = full_cn ? cn_cut : std::min(cn_cut, std::max(16.0f, 5.5f * max_rcov));
             p_.cn_force_cut2 = cf_cut * cf_cut;
+            rmax_ = std::max(s_.pair_cutoff_bohr, s_.cn_cutoff_bohr);
+            if (three_) rmax_ = std::max(rmax_, s_.three_body_cutoff_bohr);
         }
         int nb[3];
-        const int nbins = bins_for(cell, rmax_, nb);
+        // Keep bin width ~10 bohr (~12-16 atoms/bin) for optimal warp occupancy across cn, pair, and atm walks
+        const int nbins = bins_for(cell, std::max(rmax_, s_.cn_cutoff_bohr), nb);
         bytes_ = 0;
         n_ = n;
         S_ = S;
@@ -1297,7 +1497,7 @@ public:
         dedcn_f_.alloc(n, bytes_);
         force_s_.alloc(3 * (size_t)n, bytes_);
         eatom_.alloc(n, bytes_);
-        acc_.alloc(8, bytes_);                  // [0]: E, [1..6]: virial, [7]: sum(dedcn)
+        acc_.alloc(8 + 2 * SPLIT_MAX_PAIR_CH, bytes_);  // [0]: E, [1..6]: vir, [7]: sum(dedcn), [8..16]: k=0 sum(v), [17..25]: k=0 phi0
         cn_max_bits_.alloc(1, bytes_);
         nref_d_.alloc(S, bytes_);
         cnref_d_.alloc(cnref.size(), bytes_);
@@ -1364,31 +1564,82 @@ public:
             }
         }
         if (split_) {
-            std::vector<float> chan;
-            std::vector<double> lam;
-            nc_ = split_channels(S, nref, c6, chan, lam);
-            lam_h_ = lam;
-            const std::vector<int3> ks = mesh_ ? std::vector<int3>{} : split_kset(cell, ew_beta_);
-            nk_ = (int)ks.size();
-            // the direct k sum costs n * nk * channels sincos-and-sums twice per evaluation (nk grows with the
-            // volume): refused where one evaluation would take seconds (it is the mesh's reference)
-            if ((double)n * nk_ * nc_ > 4e10)
-                throw std::invalid_argument("D3 split sum: " + std::to_string(n) + " atoms with " +
-                                            std::to_string(nk_) + " k-vectors is too large for the direct k sum; "
-                                            "unset LOUP_D3_KSUM to use the mesh");
-            if (mesh_) prepare_mesh(cell);
-            chan_d_.alloc(chan.size(), bytes_);
-            lam_d_.alloc(lam.size(), bytes_);
-            kidx_d_.alloc(ks.size(), bytes_);
-            kvec_d_.alloc(ks.size(), bytes_);
-            rho6_d_.alloc((size_t)nk_ * nc_, bytes_);
-            rho8_d_.alloc((size_t)nk_ * nc_, bytes_);
+            PairSplitData psplit = build_pair_split(S, nref, c6, q, s_.s6, s_.s8, s_.a1, s_.a2, damp_ == kBJ);
+            r6_ = psplit.r6;
+            r8_ = psplit.r8;
+            r12_ = psplit.r12;
+            ntot_pair_ = r6_ + r8_ + r12_;
+            for (int c = 0; c < 4; ++c) p_.lam6[c] = (float)psplit.lam6[c];
+            for (int c = 0; c < 2; ++c) p_.lam12[c] = (float)psplit.lam12[c];
+            p_.has_r12 = r12_ > 0 ? 1 : 0;
+
+            chan6_d_.alloc(psplit.chan6.size(), bytes_);
+            chan12_d_.alloc(psplit.chan12.size(), bytes_);
+            lam6_d_.alloc(psplit.lam6.size(), bytes_);
+            lam12_d_.alloc(psplit.lam12.size(), bytes_);
+            lam_all_d_.alloc(psplit.lam_all.size(), bytes_);
+            chan6_d_.upload(psplit.chan6, stream);
+            chan12_d_.upload(psplit.chan12, stream);
+            lam6_d_.upload(psplit.lam6, stream);
+            lam12_d_.upload(psplit.lam12, stream);
+            if (!psplit.lam_all.empty()) lam_all_d_.upload(psplit.lam_all, stream);
+
+            {
+                const std::vector<SplineCoef> tsp = build_t_splines();
+                t12_sp_d_.alloc(tsp.size(), bytes_);
+                t12_sp_d_.upload(tsp, stream);
+            }
+
             frac_d_.alloc(n, bytes_);
-            qc_d_.alloc((size_t)n * nc_, bytes_);
-            dqc_d_.alloc((size_t)n * nc_, bytes_);
-            chan_d_.upload(chan, stream);
-            lam_d_.upload(lam, stream);
-            kidx_d_.upload(ks, stream);
+            qc6_d_.alloc(n, bytes_);
+            dqc6_d_.alloc(n, bytes_);
+            if (r12_ > 0) {
+                qc12_d_.alloc(n, bytes_);
+                dqc12_d_.alloc(n, bytes_);
+            }
+
+            if (use_split_cn_) {
+                CnSplitData cns = build_cn_split(S, rcov, rc_cn_, s_.cn_cutoff_bohr);
+                r_cn_ = cns.r_cn;
+                cn_u_d_.alloc(cns.u_sp.size(), bytes_);
+                cn_self_d_.alloc(cns.cn_self_sp.size(), bytes_);
+                cn_poly_d_.alloc(cns.poly_sp.size(), bytes_);
+                cn_khat_sp_d_.alloc(cns.khat_sp.size(), bytes_);
+                cn_lr_grad_.alloc(3 * (size_t)n, bytes_);
+                cn_u_d_.upload(cns.u_sp, stream);
+                cn_self_d_.upload(cns.cn_self_sp, stream);
+                cn_poly_d_.upload(cns.poly_sp, stream);
+                cn_khat_sp_d_.upload(cns.khat_sp, stream);
+            } else {
+                r_cn_ = 0;
+            }
+
+            if (mesh_) {
+                nk_ = 0;
+                nk_cn_ = 0;
+                prepare_mesh(cell);
+            } else {
+                const std::vector<int3> ks = split_kset(cell, ew_beta_);
+                nk_ = (int)ks.size();
+                if ((double)n * nk_ * std::max(1, ntot_pair_) > 4e10)
+                    throw std::invalid_argument("D3 split sum: " + std::to_string(n) + " atoms with " +
+                                                std::to_string(nk_) + " k-vectors is too large for the direct k sum; "
+                                                "unset LOUP_D3_KSUM to use the mesh");
+                kidx_d_.alloc(ks.size(), bytes_);
+                kvec_d_.alloc(ks.size(), bytes_);
+                rho_d_.alloc((size_t)nk_ * std::max(1, ntot_pair_), bytes_);
+                kidx_d_.upload(ks, stream);
+                if (use_split_cn_ && r_cn_ > 0) {
+                    const std::vector<int3> ks_cn = split_kset_kmax(cell, 1.8);
+                    nk_cn_ = (int)ks_cn.size();
+                    kidx_cn_d_.alloc(ks_cn.size(), bytes_);
+                    rho_cn_d_.alloc((size_t)nk_cn_ * r_cn_, bytes_);
+                    rho_eta_d_.alloc((size_t)nk_cn_ * r_cn_, bytes_);
+                    kidx_cn_d_.upload(ks_cn, stream);
+                } else {
+                    nk_cn_ = 0;
+                }
+            }
             CK(cudaStreamSynchronize(stream));
         }
         CK(cudaStreamSynchronize(stream));      // the host vectors above go out of scope
@@ -1406,31 +1657,67 @@ public:
                                            end_bit_, st));
         bin_start_kernel<<<(n + 256) / 256, 256, 0, st>>>(n, nbins_, keys_.p, bin_start_.p);
         gather_kernel<<<(n + 255) / 256, 256, 0, st>>>(n, pw_.p, species_.p, order_.p, ps_.p);
-        CK(cudaMemsetAsync(acc_.p, 0, 8 * sizeof(double), st));
+        CK(cudaMemsetAsync(acc_.p, 0, (8 + 2 * SPLIT_MAX_PAIR_CH) * sizeof(double), st));
         if (forces) CK(cudaMemsetAsync(cn_max_bits_.p, 0, sizeof(unsigned int), st));
         const int blocks = (n + WPB - 1) / WPB, threads = WPB * 32;
         const size_t smem_rcov = (size_t)S_ * sizeof(float);
-        if (forces)
-            cn_kernel<true><<<blocks, threads, smem_rcov, st>>>(n, ps_.p, keys_.p, bin_start_.p, grid_.p, p_.cn_cut2,
-                                                                S_, rcov_d_.p, cn_.p, cn_grad_self_.p, cn_vir_self_.p);
-        else
-            cn_kernel<false><<<blocks, threads, smem_rcov, st>>>(n, ps_.p, keys_.p, bin_start_.p, grid_.p, p_.cn_cut2,
-                                                                 S_, rcov_d_.p, cn_.p, nullptr, nullptr);
-        weight_kernel<<<(n + 127) / 128, 128, 0, st>>>(n, ps_.p, nref_d_.p, cnref_d_.p, cn_.p, w_.p, dw_.p);
-        double* eatom = out.atom_energy ? eatom_.p : nullptr;
-#define LOUP_D3_PAIR(D, F, MR) pair_kernel<D, F, MR><<<blocks, threads, smem_, st>>>(n, ps_.p, keys_.p, bin_start_.p, \
-            grid_.p, p_, S_, c6_d_.p, q_d_.p, r0_d_.p, w_.p, dw_.p, acc_.p, eatom, force_s_.p, dedcn_.p)
-#define LOUP_D3_PAIR_D(F, MR) do { \
-            if (damp_ == kBJ) LOUP_D3_PAIR(kBJ, F, MR); \
-            else if (damp_ == kZero) LOUP_D3_PAIR(kZero, F, MR); \
-            else LOUP_D3_PAIR(kZeroM, F, MR); \
-        } while (0)
-        if (forces) {
-            if (max_r_ == 3) LOUP_D3_PAIR_D(true, 3);
-            else LOUP_D3_PAIR_D(true, 5);
+        const size_t smem_cn_split = (((size_t)S_ + 3) & ~size_t(3)) * sizeof(float) +
+                                     (size_t)WPB * S_ * sizeof(float4);
+        if (split_) split_frac_kernel<<<(n + 127) / 128, 128, 0, st>>>(n, ps_.p, grid_.p, frac_d_.p);
+        if (use_split_cn_) {
+            if (forces)
+                cn_kernel<true, true><<<blocks, threads, smem_cn_split, st>>>(
+                    n, ps_.p, keys_.p, bin_start_.p, grid_.p, p_.cn_cut2, S_, rcov_d_.p, cn_poly_d_.p, p_.inv_rc_cn2,
+                    cn_.p, cn_grad_self_.p, cn_vir_self_.p);
+            else
+                cn_kernel<false, true><<<blocks, threads, smem_cn_split, st>>>(
+                    n, ps_.p, keys_.p, bin_start_.p, grid_.p, p_.cn_cut2, S_, rcov_d_.p, cn_poly_d_.p, p_.inv_rc_cn2,
+                    cn_.p, nullptr, nullptr);
+            record_cn_fwd(st, forces);
         } else {
-            if (max_r_ == 3) LOUP_D3_PAIR_D(false, 3);
-            else LOUP_D3_PAIR_D(false, 5);
+            if (forces)
+                cn_kernel<true, false><<<blocks, threads, smem_rcov, st>>>(
+                    n, ps_.p, keys_.p, bin_start_.p, grid_.p, p_.cn_cut2, S_, rcov_d_.p, nullptr, 0.0f,
+                    cn_.p, cn_grad_self_.p, cn_vir_self_.p);
+            else
+                cn_kernel<false, false><<<blocks, threads, smem_rcov, st>>>(
+                    n, ps_.p, keys_.p, bin_start_.p, grid_.p, p_.cn_cut2, S_, rcov_d_.p, nullptr, 0.0f,
+                    cn_.p, nullptr, nullptr);
+        }
+        weight_kernel<<<(n + 127) / 128, 128, 0, st>>>(n, ps_.p, nref_d_.p, cnref_d_.p, cn_.p, w_.p, dw_.p);
+        if (split_) {
+            const int k6 = std::max(r6_, r8_);
+            split_atom_kernel<<<(n + 127) / 128, 128, 0, st>>>(
+                n, k6, r12_, ps_.p, chan6_d_.p, chan12_d_.p, w_.p, dw_.p,
+                qc6_d_.p, dqc6_d_.p, r12_ > 0 ? qc12_d_.p : nullptr, r12_ > 0 ? dqc12_d_.p : nullptr);
+        }
+        double* eatom = out.atom_energy ? eatom_.p : nullptr;
+#define LOUP_D3_PAIR(D, F, MR, SP) pair_kernel<D, F, MR, SP><<<blocks, threads, smem_, st>>>(n, ps_.p, keys_.p, \
+            bin_start_.p, grid_.p, p_, S_, c6_d_.p, q_d_.p, r0_d_.p, w_.p, dw_.p, \
+            SP ? qc6_d_.p : nullptr, SP ? dqc6_d_.p : nullptr, \
+            (SP && r12_ > 0) ? qc12_d_.p : nullptr, (SP && r12_ > 0) ? dqc12_d_.p : nullptr, \
+            acc_.p, eatom, force_s_.p, dedcn_.p)
+#define LOUP_D3_PAIR_D(F, MR, SP) do { \
+            if (damp_ == kBJ) LOUP_D3_PAIR(kBJ, F, MR, SP); \
+            else if (damp_ == kZero) LOUP_D3_PAIR(kZero, F, MR, SP); \
+            else LOUP_D3_PAIR(kZeroM, F, MR, SP); \
+        } while (0)
+        if (split_) {
+            if (forces) {
+                if (max_r_ == 3) LOUP_D3_PAIR_D(true, 3, true);
+                else LOUP_D3_PAIR_D(true, 5, true);
+            } else {
+                if (max_r_ == 3) LOUP_D3_PAIR_D(false, 3, true);
+                else LOUP_D3_PAIR_D(false, 5, true);
+            }
+        } else {
+            if (forces) {
+                if (max_r_ == 3) LOUP_D3_PAIR_D(true, 3, false);
+                else LOUP_D3_PAIR_D(true, 5, false);
+            } else {
+                if (max_r_ == 3) LOUP_D3_PAIR_D(false, 3, false);
+                else LOUP_D3_PAIR_D(false, 5, false);
+            }
         }
 #undef LOUP_D3_PAIR_D
 #undef LOUP_D3_PAIR
@@ -1462,36 +1749,57 @@ public:
 #undef LOUP_D3_ATM_R
 #undef LOUP_D3_ATM
         }
-        if (split_) {
-            // the k sum and the self term: after the pair kernels (they add to forces, dE/dCN and per-atom energies)
-            split_atom_kernel<<<(n + 127) / 128, 128, 0, st>>>(n, nc_, ps_.p, grid_.p, chan_d_.p, w_.p, dw_.p,
-                                                               frac_d_.p, qc_d_.p, dqc_d_.p);
+        if (split_ && ntot_pair_ > 0) {
+            // Exact Ewald self-energy + FP64 k=0 channel sums acc[8..8+ntot-1] (before mesh k-space reads acc[8..])
+            if (forces)
+                split_self_kernel<true><<<(n + 127) / 128, 128, 0, st>>>(
+                    n, r6_, r8_, r12_, ps_.p, q_d_.p, qc6_d_.p, dqc6_d_.p,
+                    r12_ > 0 ? qc12_d_.p : nullptr, r12_ > 0 ? dqc12_d_.p : nullptr,
+                    lam6_d_.p, lam12_d_.p, ew_beta_, s_.s6, s_.s8, acc_.p, eatom, dedcn_.p);
+            else
+                split_self_kernel<false><<<(n + 127) / 128, 128, 0, st>>>(
+                    n, r6_, r8_, r12_, ps_.p, q_d_.p, qc6_d_.p, dqc6_d_.p,
+                    r12_ > 0 ? qc12_d_.p : nullptr, r12_ > 0 ? dqc12_d_.p : nullptr,
+                    lam6_d_.p, lam12_d_.p, ew_beta_, s_.s6, s_.s8, acc_.p, eatom, dedcn_.p);
+            // Pair k-sum (batched FP32 SPME or direct k-sum reference)
             if (mesh_) {
                 record_mesh(st, forces, eatom);
             } else {
-                split_kvec_kernel<<<(nk_ + 127) / 128, 128, 0, st>>>(nk_, kidx_d_.p, grid_.p, ew_beta_, s_.s6, s_.s8,
-                                                                     kvec_d_.p);
-                const int nkc = nk_ * nc_;
-                split_rho_kernel<<<(nkc + 127) / 128, 128, 0, st>>>(n, nk_, nc_, kidx_d_.p, frac_d_.p, ps_.p, q_d_.p,
-                                                                    qc_d_.p, rho6_d_.p, rho8_d_.p);
-                split_energy_kernel<<<(nkc + 127) / 128, 128, 0, st>>>(nk_, nc_, kvec_d_.p, lam_d_.p, rho6_d_.p,
-                                                                       rho8_d_.p, acc_.p);
+                split_kvec_kernel<<<(nk_ + 127) / 128, 128, 0, st>>>(
+                    nk_, kidx_d_.p, grid_.p, ew_beta_, s_.s6, s_.s8, r12_ > 0 ? t12_sp_d_.p : nullptr, kvec_d_.p);
+                const int nkc = nk_ * ntot_pair_;
+                split_rho_kernel<<<(nkc + 127) / 128, 128, 0, st>>>(
+                    n, nk_, r6_, r8_, r12_, kidx_d_.p, frac_d_.p, ps_.p, q_d_.p,
+                    qc6_d_.p, r12_ > 0 ? qc12_d_.p : nullptr, rho_d_.p);
+                split_energy_kernel<<<(nkc + 127) / 128, 128, 0, st>>>(
+                    nk_, r6_, r8_, r12_, kvec_d_.p, lam_all_d_.p, rho_d_.p, acc_.p);
+                if (forces)
+                    split_direct_force_kernel<true><<<(n + 127) / 128, 128, 0, st>>>(
+                        n, nk_, r6_, r8_, r12_, kidx_d_.p, kvec_d_.p, lam_all_d_.p, rho_d_.p, frac_d_.p, ps_.p, q_d_.p,
+                        qc6_d_.p, dqc6_d_.p, r12_ > 0 ? qc12_d_.p : nullptr, r12_ > 0 ? dqc12_d_.p : nullptr,
+                        eatom, force_s_.p, dedcn_.p);
+                else if (eatom)
+                    split_direct_force_kernel<false><<<(n + 127) / 128, 128, 0, st>>>(
+                        n, nk_, r6_, r8_, r12_, kidx_d_.p, kvec_d_.p, lam_all_d_.p, rho_d_.p, frac_d_.p, ps_.p, q_d_.p,
+                        qc6_d_.p, dqc6_d_.p, r12_ > 0 ? qc12_d_.p : nullptr, r12_ > 0 ? dqc12_d_.p : nullptr,
+                        eatom, force_s_.p, dedcn_.p);
             }
-            // with the mesh, nk_ = 0: the self term only
-#define LOUP_D3_SPLIT(F) split_force_kernel<F><<<(n + 127) / 128, 128, 0, st>>>(n, nk_, nc_, kidx_d_.p, kvec_d_.p, \
-            lam_d_.p, rho6_d_.p, rho8_d_.p, frac_d_.p, ps_.p, q_d_.p, qc_d_.p, dqc_d_.p, ew_beta_, s_.s6, s_.s8, \
-            acc_.p, eatom, force_s_.p, dedcn_.p)
-            if (forces) LOUP_D3_SPLIT(true);
-            else LOUP_D3_SPLIT(false);
-#undef LOUP_D3_SPLIT
         }
         if (forces) {
             to_float_kernel<<<(n + 255) / 256, 256, 0, st>>>(n, dedcn_.p, cn_vir_self_.p, dedcn_f_.p, acc_.p,
                                                              cn_max_bits_.p);
-            cn_force_kernel<<<blocks, threads, smem_rcov, st>>>(n, ps_.p, keys_.p, bin_start_.p, grid_.p,
-                                                                p_.cn_force_cut2, S_, rcov_d_.p, dedcn_.p, dedcn_f_.p,
-                                                                cn_grad_self_.p, cn_max_bits_.p, acc_.p, order_.p,
-                                                                force_s_.p, out.forces);
+            if (use_split_cn_) {
+                record_cn_adj(st);
+                cn_force_kernel<true><<<blocks, threads, smem_cn_split, st>>>(
+                    n, ps_.p, keys_.p, bin_start_.p, grid_.p, p_.cn_force_cut2, S_, rcov_d_.p,
+                    cn_poly_d_.p, p_.inv_rc_cn2, dedcn_.p, dedcn_f_.p, cn_grad_self_.p, cn_lr_grad_.p,
+                    cn_max_bits_.p, acc_.p, order_.p, force_s_.p, out.forces);
+            } else {
+                cn_force_kernel<false><<<blocks, threads, smem_rcov, st>>>(
+                    n, ps_.p, keys_.p, bin_start_.p, grid_.p, p_.cn_force_cut2, S_, rcov_d_.p,
+                    nullptr, 0.0f, dedcn_.p, dedcn_f_.p, cn_grad_self_.p, nullptr,
+                    cn_max_bits_.p, acc_.p, order_.p, force_s_.p, out.forces);
+            }
         }
         finish_kernel<<<1, 32, 0, st>>>(acc_.p, out.energy, forces && in.virial ? out.virial : nullptr);
         if (out.atom_energy)
@@ -1503,42 +1811,160 @@ public:
 
 private:
     void destroy_plans() {
-        if (!plans_) return;
         const CufftApi& api = cufft_api();
-        api.destroy(plan_f_);
-        api.destroy(plan_b_);
-        plan_f_ = loup::kNullFftHandle;
-        plan_b_ = loup::kNullFftHandle;
-        plans_ = false;
+        if (plans_) {
+            api.destroy(plan_f_);
+            api.destroy(plan_b_);
+            plan_f_ = loup::kNullFftHandle;
+            plan_b_ = loup::kNullFftHandle;
+            plans_ = false;
+        }
+        if (cn_plans_) {
+            api.destroy(plan_cn_f_);
+            api.destroy(plan_cn_b_);
+            plan_cn_f_ = loup::kNullFftHandle;
+            plan_cn_b_ = loup::kNullFftHandle;
+            cn_plans_ = false;
+        }
     }
 
-    // The mesh for this cell: K_a points along each axis at the spacing (2-3-5 sizes, at least twice the order),
-    // the moduli, the grids and the two cuFFT plans (their work areas are allocated here, outside capture).
+    // Batched FP32 cuFFT plans for Pair SPME (batch = ntot_pair_ <= 9) and CN SPME (batch = r_cn_ <= 2).
     void prepare_mesh(const double cell[9]) {
         const CufftApi& api = cufft_api();
         if (!api.error.empty()) throw std::invalid_argument("D3 split sum: " + api.error + ", or use long_range='none'");
-        for (int a = 0; a < 3; ++a) {
-            const double len = std::sqrt(cell[3 * a] * cell[3 * a] + cell[3 * a + 1] * cell[3 * a + 1] +
-                                         cell[3 * a + 2] * cell[3 * a + 2]);
-            md_.k[a] = pme_good_size(std::max(2 * order_p_, (int)std::ceil(len / spacing_A_)));
-        }
-        const size_t pts = (size_t)md_.k[0] * md_.k[1] * md_.k[2];
-        const size_t half = (size_t)md_.k[0] * md_.k[1] * (md_.k[2] / 2 + 1);
-        mesh_grid_.alloc(pts, bytes_);
-        mesh_spec_.alloc(half, bytes_);
-        for (int a = 0; a < 3; ++a) {
-            const std::vector<double> b = pme_moduli(md_.k[a], order_p_);
-            bmod_[a].alloc(b.size(), bytes_);
-            CK(cudaMemcpy(bmod_[a].p, b.data(), b.size() * sizeof(double), cudaMemcpyHostToDevice));
-        }
+        if (!api.plan_many || !api.r2c || !api.c2r)
+            throw std::invalid_argument("D3 split sum: cuFFT lacks batched FP32 R2C/C2R (cufftPlanMany/ExecR2C/C2R)");
         destroy_plans();
-        CF(api.plan3d(&plan_f_, md_.k[0], md_.k[1], md_.k[2], CUFFT_D2Z));
-        if (api.plan3d(&plan_b_, md_.k[0], md_.k[1], md_.k[2], CUFFT_Z2D) != CUFFT_SUCCESS) {
-            api.destroy(plan_f_);
-            throw std::runtime_error("D3 mesh: cuFFT could not plan the inverse transform");
+        if (ntot_pair_ > 0) {
+            for (int a = 0; a < 3; ++a) {
+                const double len = std::sqrt(cell[3 * a] * cell[3 * a] + cell[3 * a + 1] * cell[3 * a + 1] +
+                                             cell[3 * a + 2] * cell[3 * a + 2]);
+                md_.k[a] = pme_good_size(std::max(2 * order_p_, (int)std::ceil(len / spacing_A_)));
+            }
+            const size_t pts = (size_t)md_.k[0] * md_.k[1] * md_.k[2];
+            const size_t half = (size_t)md_.k[0] * md_.k[1] * (md_.k[2] / 2 + 1);
+            mesh_grid_.alloc((size_t)ntot_pair_ * pts, bytes_);
+            mesh_spec_.alloc((size_t)ntot_pair_ * half, bytes_);
+            for (int a = 0; a < 3; ++a) {
+                const std::vector<double> b = pme_moduli(md_.k[a], order_p_);
+                bmod_[a].alloc(b.size(), bytes_);
+                CK(cudaMemcpy(bmod_[a].p, b.data(), b.size() * sizeof(double), cudaMemcpyHostToDevice));
+            }
+            int n3[3] = {md_.k[0], md_.k[1], md_.k[2]};
+            int r_embed[3] = {md_.k[0], md_.k[1], md_.k[2]};
+            int c_embed[3] = {md_.k[0], md_.k[1], md_.k[2] / 2 + 1};
+            CF(api.plan_many(&plan_f_, 3, n3, r_embed, 1, (int)pts, c_embed, 1, (int)half, CUFFT_R2C, ntot_pair_));
+            if (api.plan_many(&plan_b_, 3, n3, c_embed, 1, (int)half, r_embed, 1, (int)pts, CUFFT_C2R, ntot_pair_) !=
+                CUFFT_SUCCESS) {
+                api.destroy(plan_f_);
+                plan_f_ = loup::kNullFftHandle;
+                throw std::runtime_error("D3 mesh: cuFFT could not plan the batched inverse pair transform");
+            }
+            plans_ = true;
+            bytes_ += 2 * (size_t)ntot_pair_ * pts * sizeof(float);
         }
-        plans_ = true;
-        bytes_ += 2 * pts * sizeof(double);         // about what the two plans' work areas hold
+        if (use_split_cn_ && r_cn_ > 0) {
+            for (int a = 0; a < 3; ++a) {
+                const double len = std::sqrt(cell[3 * a] * cell[3 * a] + cell[3 * a + 1] * cell[3 * a + 1] +
+                                             cell[3 * a + 2] * cell[3 * a + 2]);
+                md_cn_.k[a] = pme_good_size(std::max(2 * CN_PME_ORDER, (int)std::ceil(len / CN_SPACING_A)));
+            }
+            const size_t pts = (size_t)md_cn_.k[0] * md_cn_.k[1] * md_cn_.k[2];
+            const size_t half = (size_t)md_cn_.k[0] * md_cn_.k[1] * (md_cn_.k[2] / 2 + 1);
+            cn_mesh_grid_.alloc((size_t)r_cn_ * pts, bytes_);
+            cn_mesh_spec_.alloc((size_t)r_cn_ * half, bytes_);
+            cn_mesh_work_.alloc((size_t)r_cn_ * half, bytes_);
+            for (int a = 0; a < 3; ++a) {
+                const std::vector<double> b = pme_moduli(md_cn_.k[a], CN_PME_ORDER);
+                bmod_cn_[a].alloc(b.size(), bytes_);
+                CK(cudaMemcpy(bmod_cn_[a].p, b.data(), b.size() * sizeof(double), cudaMemcpyHostToDevice));
+            }
+            int n3[3] = {md_cn_.k[0], md_cn_.k[1], md_cn_.k[2]};
+            int r_embed[3] = {md_cn_.k[0], md_cn_.k[1], md_cn_.k[2]};
+            int c_embed[3] = {md_cn_.k[0], md_cn_.k[1], md_cn_.k[2] / 2 + 1};
+            CF(api.plan_many(&plan_cn_f_, 3, n3, r_embed, 1, (int)pts, c_embed, 1, (int)half, CUFFT_R2C, r_cn_));
+            if (api.plan_many(&plan_cn_b_, 3, n3, c_embed, 1, (int)half, r_embed, 1, (int)pts, CUFFT_C2R, r_cn_) !=
+                CUFFT_SUCCESS) {
+                api.destroy(plan_cn_f_);
+                plan_cn_f_ = loup::kNullFftHandle;
+                throw std::runtime_error("D3 mesh: cuFFT could not plan the batched inverse CN transform");
+            }
+            cn_plans_ = true;
+            bytes_ += 2 * (size_t)r_cn_ * pts * sizeof(float);
+        }
+    }
+
+    void record_cn_fwd(cudaStream_t st, bool forces) {
+        if (r_cn_ <= 0) return;
+        const int n = n_;
+        if (mesh_) {
+            const CufftApi& api = cufft_api();
+            CF(api.set_stream(plan_cn_f_, st));
+            CF(api.set_stream(plan_cn_b_, st));
+            const size_t pts = (size_t)md_cn_.k[0] * md_cn_.k[1] * md_cn_.k[2];
+            const long long half = (long long)md_cn_.k[0] * md_cn_.k[1] * (md_cn_.k[2] / 2 + 1);
+            const int wblocks = (n + 3) / 4;
+            CK(cudaMemsetAsync(cn_mesh_grid_.p, 0, (size_t)r_cn_ * pts * sizeof(float), st));
+            pme_spread_cn_kernel<<<wblocks, 128, 0, st>>>(n, r_cn_, md_cn_, frac_d_.p, ps_.p, cn_u_d_.p, nullptr,
+                                                          cn_mesh_grid_.p);
+            CF(api.r2c(plan_cn_f_, cn_mesh_grid_.p, cn_mesh_spec_.p));
+            pme_kspace_cn_fwd_kernel<<<(unsigned)((half + 127) / 128), 128, 0, st>>>(
+                md_cn_, grid_.p, r_cn_, cn_khat_sp_d_.p, bmod_cn_[0].p, bmod_cn_[1].p, bmod_cn_[2].p,
+                cn_mesh_spec_.p, cn_mesh_work_.p);
+            CF(api.c2r(plan_cn_b_, cn_mesh_work_.p, cn_mesh_grid_.p));
+            if (forces)
+                pme_gather_cn_fwd_kernel<true><<<wblocks, 128, 0, st>>>(
+                    n, r_cn_, md_cn_, grid_.p, frac_d_.p, ps_.p, cn_u_d_.p, cn_self_d_.p,
+                    cn_mesh_grid_.p, cn_.p, cn_lr_grad_.p);
+            else
+                pme_gather_cn_fwd_kernel<false><<<wblocks, 128, 0, st>>>(
+                    n, r_cn_, md_cn_, grid_.p, frac_d_.p, ps_.p, cn_u_d_.p, cn_self_d_.p,
+                    cn_mesh_grid_.p, cn_.p, nullptr);
+        } else {
+            const int nkr = nk_cn_ * r_cn_;
+            cn_direct_rho_kernel<<<(nkr + 127) / 128, 128, 0, st>>>(
+                n, nk_cn_, r_cn_, kidx_cn_d_.p, frac_d_.p, ps_.p, cn_u_d_.p, nullptr, rho_cn_d_.p);
+            if (forces)
+                cn_direct_fwd_kernel<true><<<(n + 127) / 128, 128, 0, st>>>(
+                    n, nk_cn_, r_cn_, kidx_cn_d_.p, grid_.p, cn_khat_sp_d_.p, rho_cn_d_.p, frac_d_.p, ps_.p,
+                    cn_u_d_.p, cn_self_d_.p, cn_.p, cn_lr_grad_.p);
+            else
+                cn_direct_fwd_kernel<false><<<(n + 127) / 128, 128, 0, st>>>(
+                    n, nk_cn_, r_cn_, kidx_cn_d_.p, grid_.p, cn_khat_sp_d_.p, rho_cn_d_.p, frac_d_.p, ps_.p,
+                    cn_u_d_.p, cn_self_d_.p, cn_.p, nullptr);
+        }
+    }
+
+    void record_cn_adj(cudaStream_t st) {
+        if (r_cn_ <= 0) return;
+        const int n = n_;
+        if (mesh_) {
+            const CufftApi& api = cufft_api();
+            CF(api.set_stream(plan_cn_f_, st));
+            CF(api.set_stream(plan_cn_b_, st));
+            const size_t pts = (size_t)md_cn_.k[0] * md_cn_.k[1] * md_cn_.k[2];
+            const long long half = (long long)md_cn_.k[0] * md_cn_.k[1] * (md_cn_.k[2] / 2 + 1);
+            const int wblocks = (n + 3) / 4;
+            CK(cudaMemsetAsync(cn_mesh_grid_.p, 0, (size_t)r_cn_ * pts * sizeof(float), st));
+            pme_spread_cn_kernel<<<wblocks, 128, 0, st>>>(n, r_cn_, md_cn_, frac_d_.p, ps_.p, cn_u_d_.p, dedcn_f_.p,
+                                                          cn_mesh_grid_.p);
+            CF(api.r2c(plan_cn_f_, cn_mesh_grid_.p, cn_mesh_work_.p));
+            pme_kspace_cn_adj_kernel<<<(unsigned)((half + 127) / 128), 128, 0, st>>>(
+                md_cn_, grid_.p, r_cn_, cn_khat_sp_d_.p, bmod_cn_[0].p, bmod_cn_[1].p, bmod_cn_[2].p,
+                cn_mesh_spec_.p, cn_mesh_work_.p, acc_.p);
+            CF(api.c2r(plan_cn_b_, cn_mesh_work_.p, cn_mesh_grid_.p));
+            pme_gather_cn_adj_kernel<<<wblocks, 128, 0, st>>>(
+                n, r_cn_, md_cn_, grid_.p, frac_d_.p, ps_.p, cn_u_d_.p, cn_mesh_grid_.p, force_s_.p);
+        } else {
+            const int nkr = nk_cn_ * r_cn_;
+            cn_direct_rho_kernel<<<(nkr + 127) / 128, 128, 0, st>>>(
+                n, nk_cn_, r_cn_, kidx_cn_d_.p, frac_d_.p, ps_.p, cn_u_d_.p, dedcn_f_.p, rho_eta_d_.p);
+            cn_direct_adj_vir_kernel<<<(nk_cn_ + 127) / 128, 128, 0, st>>>(
+                nk_cn_, r_cn_, kidx_cn_d_.p, grid_.p, cn_khat_sp_d_.p, rho_cn_d_.p, rho_eta_d_.p, acc_.p);
+            cn_direct_adj_force_kernel<<<(n + 127) / 128, 128, 0, st>>>(
+                n, nk_cn_, r_cn_, kidx_cn_d_.p, grid_.p, cn_khat_sp_d_.p, rho_eta_d_.p, frac_d_.p, ps_.p,
+                cn_u_d_.p, force_s_.p);
+        }
     }
 
     template <int P>
@@ -1549,23 +1975,27 @@ private:
         const size_t pts = (size_t)md_.k[0] * md_.k[1] * md_.k[2];
         const long long half = (long long)md_.k[0] * md_.k[1] * (md_.k[2] / 2 + 1);
         const int n = n_;
-        for (int comp = 0; comp < 2 * nc_; ++comp) {
-            const int c = comp % nc_;
-            const bool c8 = comp >= nc_;
-            CK(cudaMemsetAsync(mesh_grid_.p, 0, pts * sizeof(double), st));
-            pme_spread_kernel<P><<<(n + 127) / 128, 128, 0, st>>>(n, nc_, c, c8, md_, frac_d_.p, ps_.p, q_d_.p,
-                                                                   qc_d_.p, mesh_grid_.p);
-            CF(api.d2z(plan_f_, mesh_grid_.p, mesh_spec_.p));
-            pme_kspace_kernel<<<(unsigned)((half + 127) / 128), 128, 0, st>>>(
-                md_, grid_.p, ew_beta_, c8 ? s_.s8 : s_.s6, c8 ? 8 : 6, lam_h_[c], bmod_[0].p, bmod_[1].p,
-                bmod_[2].p, mesh_spec_.p, acc_.p);
-            CF(api.z2d(plan_b_, mesh_spec_.p, mesh_grid_.p));
+        const int wblocks = (n + 3) / 4;
+        CK(cudaMemsetAsync(mesh_grid_.p, 0, (size_t)ntot_pair_ * pts * sizeof(float), st));
+        pme_spread_pair_kernel<P><<<wblocks, 128, 0, st>>>(
+            n, r6_, r8_, r12_, md_, frac_d_.p, ps_.p, q_d_.p,
+            qc6_d_.p, r12_ > 0 ? qc12_d_.p : nullptr, mesh_grid_.p);
+        CF(api.r2c(plan_f_, mesh_grid_.p, mesh_spec_.p));
+        pme_kspace_pair_kernel<<<(unsigned)((half + 127) / 128), 128, 0, st>>>(
+            md_, grid_.p, ew_beta_, s_.s6, s_.s8, r6_, r8_, r12_, lam_all_d_.p,
+            t12_sp_d_.p, bmod_[0].p, bmod_[1].p, bmod_[2].p, mesh_spec_.p, acc_.p);
+        if (forces || eatom) {
+            CF(api.c2r(plan_b_, mesh_spec_.p, mesh_grid_.p));
             if (forces)
-                pme_gather_kernel<P, true><<<(n + 127) / 128, 128, 0, st>>>(n, nc_, c, c8, md_, grid_.p, frac_d_.p,
-                    ps_.p, q_d_.p, qc_d_.p, dqc_d_.p, mesh_grid_.p, eatom, force_s_.p, dedcn_.p);
-            else if (eatom)
-                pme_gather_kernel<P, false><<<(n + 127) / 128, 128, 0, st>>>(n, nc_, c, c8, md_, grid_.p, frac_d_.p,
-                    ps_.p, q_d_.p, qc_d_.p, dqc_d_.p, mesh_grid_.p, eatom, force_s_.p, dedcn_.p);
+                pme_gather_pair_kernel<P, true><<<wblocks, 128, 0, st>>>(
+                    n, r6_, r8_, r12_, md_, grid_.p, frac_d_.p, ps_.p, q_d_.p,
+                    qc6_d_.p, dqc6_d_.p, r12_ > 0 ? qc12_d_.p : nullptr, r12_ > 0 ? dqc12_d_.p : nullptr,
+                    mesh_grid_.p, acc_.p, eatom, force_s_.p, dedcn_.p);
+            else
+                pme_gather_pair_kernel<P, false><<<wblocks, 128, 0, st>>>(
+                    n, r6_, r8_, r12_, md_, grid_.p, frac_d_.p, ps_.p, q_d_.p,
+                    qc6_d_.p, dqc6_d_.p, r12_ > 0 ? qc12_d_.p : nullptr, r12_ > 0 ? dqc12_d_.p : nullptr,
+                    mesh_grid_.p, acc_.p, eatom, force_s_.p, dedcn_.p);
         }
     }
 
@@ -1573,7 +2003,6 @@ private:
         switch (order_p_) {
             case 4: record_mesh_p<4>(st, forces, eatom); break;
             case 5: record_mesh_p<5>(st, forces, eatom); break;
-
             case 6: record_mesh_p<6>(st, forces, eatom); break;
             default: record_mesh_p<8>(st, forces, eatom); break;
         }
@@ -1585,23 +2014,31 @@ private:
     int damp_ = kBJ;
     PairParams p_{};
     AtmParams a3_{};
-    bool three_ = false, split_ = false;
-    double rmax_ = 0.0, ew_beta_ = 0.0;
-    int nc_ = 0, nk_ = 0;
+    bool three_ = false, split_ = false, use_split_cn_ = false;
+    double rmax_ = 0.0, ew_beta_ = 0.0, rc_cn_ = 14.0;
+    int r6_ = 0, r8_ = 0, r12_ = 0, ntot_pair_ = 0, r_cn_ = 0;
+    int nk_ = 0, nk_cn_ = 0;
     bool mesh_ = false;
-    int order_p_ = 8;
-    double spacing_A_ = 0.8;
-    std::vector<double> lam_h_;
-    MeshDims md_{};
-    DevBuf<double> mesh_grid_, bmod_[3];
-    DevBuf<cufftDoubleComplex> mesh_spec_;
+    int order_p_ = 6;
+    double spacing_A_ = 0.80;
+    MeshDims md_{}, md_cn_{};
+    DevBuf<float> mesh_grid_, cn_mesh_grid_;
+    DevBuf<cufftComplex> mesh_spec_, cn_mesh_spec_, cn_mesh_work_;
+    DevBuf<double> bmod_[3], bmod_cn_[3];
     loup::GpuFftHandle plan_f_ = loup::kNullFftHandle, plan_b_ = loup::kNullFftHandle;
-    bool plans_ = false;
-    DevBuf<float> chan_d_, qc_d_, dqc_d_;
-    DevBuf<double> lam_d_;
-    DevBuf<int3> kidx_d_;
+    loup::GpuFftHandle plan_cn_f_ = loup::kNullFftHandle, plan_cn_b_ = loup::kNullFftHandle;
+    bool plans_ = false, cn_plans_ = false;
+    DevBuf<float> chan6_d_, chan12_d_;
+    DevBuf<float4> qc6_d_, dqc6_d_;
+    DevBuf<float2> qc12_d_, dqc12_d_;
+    DevBuf<double> lam6_d_, lam12_d_, lam_all_d_;
+    DevBuf<SplineCoef> t12_sp_d_, cn_khat_sp_d_;
+    DevBuf<float> cn_u_d_, cn_self_d_;
+    DevBuf<float4> cn_poly_d_;
+    DevBuf<double> cn_lr_grad_;
+    DevBuf<int3> kidx_d_, kidx_cn_d_;
     DevBuf<KVec> kvec_d_;
-    DevBuf<double2> rho6_d_, rho8_d_;
+    DevBuf<double2> rho_d_, rho_cn_d_, rho_eta_d_;
     DevBuf<float3> frac_d_;
     int atm_proj_f_ = 0, atm_proj_e_ = 0, max_r_ = MAXREF;
     int n_ = 0, S_ = 0, nbins_ = 0, nb_[3] = {1, 1, 1}, end_bit_ = 1;

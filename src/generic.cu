@@ -17,6 +17,25 @@
 
 #include "bundle.hpp"
 #include "generated_generic.cuh"
+namespace loup {
+void launch_conv_fwd_l2_lp(cudaStream_t st, int N, int C, int S, int I, const SplineGrid& sg, int perm, int psym,
+                           const int* rp, const int* snd, const float4* vl, const int* act_slab, const float2* act_t_sx,
+                           bool preloc, const int* sp, const uint2* packed, const uint2* lp_table,
+                           const float4* dens, unsigned bias_shift, float lp_s1, float lp_s2,
+                           float* const* x, float* const* mid, float* D, int var, float* const* zx);
+void launch_conv_bwd_l2_lp(cudaStream_t st, int N, int C, int S, int I, const SplineGrid& sg, int perm, int psym,
+                           const int* rp, const int* snd, const float4* vl, const int* act_slab, const float2* act_t_sx,
+                           bool preloc, const int* sp, const uint2* packed, const uint2* lp_table, const uint4* lp_table4,
+                           const float4* dens, unsigned bias_shift, float lp_s1, float lp_s2, float lp_r21,
+                           float* const* x, float* const* dmid, const float* dD, float* const* dx, bool want_dx,
+                           float* edge_dvec, bool dvec_assign, int lp_mode);
+void launch_prod_ro2_4715_fused(bool h2, cudaStream_t st, int N, int C, float* const* m, const float* D,
+                                const float* w, int64_t w_stride, const int* sp, const float* sc_skip16,
+                                const float* ro_W1, const float* ro_b1, const float* ro_Wm, const float* ro_bm,
+                                const float* ro_W2, float ro_act_c, float* d_hidden16, double* out_energy,
+                                float* const* dm, float* dD);
+}  // namespace loup
+
 #include "ilmlip.hpp"
 #include "kernel_plugin.h"
 #include "model.hpp"
@@ -1412,8 +1431,10 @@ void GenericModel::load(const Bundle& b) {
                 // bandwidth, while the backward can save the integer unpack and bias corrections.
                 // Decoupled from full_l1: any unpruned lx == 1, C_x == 128, 10-path conv layer is eligible.
                 const char* expand = std::getenv("LOUP_CONV_EXPAND");
-                const bool expand_eligible = !L->first_hidden && !L->conv_prune && L->C_x == 128 &&
-                                             L->lmax_x == 1 && L->n_paths == 10;
+                const bool l2_modern_eligible = !L->first_hidden && !L->conv_prune && L->lmax_x == 2 &&
+                                                (L->C_x == 128 || L->C_x == 224) && L->n_paths == 17;
+                const bool expand_eligible = (!L->first_hidden && !L->conv_prune && L->C_x == 128 &&
+                                              L->lmax_x == 1 && L->n_paths == 10) || l2_modern_eligible;
                 bool decode = false;
                 if (expand_eligible && conv_lp_mode_ == 0) {
                     const bool force_on = expand && expand[0] == '1' && expand[1] == '\0';
@@ -1421,8 +1442,9 @@ void GenericModel::load(const Bundle& b) {
                     if (force_on) {
                         decode = true;
                     } else if (!force_off && (!expand || !expand[0] || std::strcmp(expand, "auto") == 0)) {
-                        // Default 'auto': HBM datacenter archs only (A100 sm_80 wins -9.6% / -174 us;
-                        // L4 sm_89 GDDR6 regresses +27% BW-bound; sm_120 GDDR7 regresses +328 us).
+                        // Default 'auto': HBM datacenter archs (sm_80/sm_90) ONLY.
+                        // GDDR6 Ada sm_89 regresses -11.8% on OFF23-L (31.2 MB) and ties on OFF24-M (12 MB);
+                        // Ampere sm_86 regresses -13.4% on OFF23-L. Keep EXPANDED HBM-only unless forced via LOUP_CONV_EXPAND=1.
                         size_t free_b = 0, total_b = 0;
                         const size_t need_b = sp_n * sizeof(float4);
                         if (device_cc_in({{8, 0}, {9, 0}}) &&
@@ -1490,15 +1512,29 @@ void GenericModel::load(const Bundle& b) {
                                              std::to_string(loup::kPackedTableMaxRelErr));
                 L->packed_table = upload(W, host_cubic);
                 if (!decoded.empty()) L->expanded_bwd = upload(W, decoded);
-                if (expand_eligible && conv_lp_mode_ > 0) {
+                static const bool lx2_lp_on = [] {
+                    const char* e = std::getenv("LOUP_LX2_LP");
+                    return !(e && e[0] == '0');
+                }();
+                const bool lp_build_ok = (!l2_modern_eligible && expand_eligible) || (l2_modern_eligible && lx2_lp_on);
+                if (lp_build_ok && conv_lp_mode_ > 0) {
                     // Opt-in LOUP_LOW_PRECISION 8-byte C^0-continuous quadratic radial table:
                     // backwards error-diffused sweep guarantees exact FP32 continuity at every spline knot
                     // (knot_w_rms ~ 5e-7) and exact 0 at cutoff; margin=32.0 prevents FP16 overflow in
                     // half2 backward even on 0.50 A close contacts while keeping 19 bits normal headroom.
+                    // For lx == 2, densely packs the 10 l1 <= 1 paths (saving 41% table & L2 footprint).
+                    static constexpr int kL2LowPaths[10] = {0, 1, 3, 4, 5, 8, 9, 10, 13, 14};
+                    const int Q_lp = 10 * L->C_x;
+                    const size_t sp_n_lp = PI * Q_lp;
+                    auto map_q = [&](int q_lp) -> int {
+                        if (L->lmax_x != 2) return q_lp;
+                        const int p_lp = q_lp / L->C_x;
+                        return kL2LowPaths[p_lp] * L->C_x + (q_lp - p_lp * L->C_x);
+                    };
                     double max_a1 = 0.0, max_a2 = 0.0;
                     for (size_t pi = 0; pi < PI; ++pi) {
-                        for (int q = 0; q < Q; ++q) {
-                            const float4 cf = src[pi * L->Q1 + q];
+                        for (int q_lp = 0; q_lp < Q_lp; ++q_lp) {
+                            const float4 cf = src[pi * L->Q1 + map_q(q_lp)];
                             const double a1e = (double)cf.y + (double)cf.z + (double)cf.w;
                             const double a2e = (double)cf.z + 1.5 * (double)cf.w;
                             max_a1 = std::max(max_a1, std::abs(a1e));
@@ -1514,18 +1550,19 @@ void GenericModel::load(const Bundle& b) {
                     L->lp_s1 = (float)inv_sc1;
                     L->lp_s2 = (float)inv_sc2;
                     L->lp_r21 = (float)std::ldexp(1.0, e1 - e2);
-                    const bool need_u2 = (conv_lp_mode_ == 1 || conv_lp_mode_ == 2);
+                    const bool need_u2 = (L->lmax_x == 2) || (conv_lp_mode_ == 1 || conv_lp_mode_ == 2);
                     const bool need_u4 = (conv_lp_mode_ >= 2);
-                    std::vector<uint2> host_lp(need_u2 ? sp_n : 0);
-                    std::vector<uint4> host_lp4(need_u4 ? (sp_n / 2) : 0);
+                    std::vector<uint2> host_lp(need_u2 ? sp_n_lp : 0);
+                    std::vector<uint4> host_lp4(need_u4 ? (sp_n_lp / 2) : 0);
                     const int I_n = L->intervals;
                     for (int pr = 0; pr < Pt; ++pr) {
-                        for (int q = 0; q < Q; ++q) {
-                            const float4 cf_last = src[((size_t)pr * I_n + (I_n - 1)) * L->Q1 + q];
+                        for (int q_lp = 0; q_lp < Q_lp; ++q_lp) {
+                            const int q_src = map_q(q_lp);
+                            const float4 cf_last = src[((size_t)pr * I_n + (I_n - 1)) * L->Q1 + q_src];
                             double w_right = (double)(float)((double)cf_last.x + cf_last.y + cf_last.z + cf_last.w);
                             for (int iv = I_n - 1; iv >= 0; --iv) {
                                 const size_t pi = (size_t)pr * I_n + iv;
-                                const float4 cf = src[pi * L->Q1 + q];
+                                const float4 cf = src[pi * L->Q1 + q_src];
                                 const double v_left = (double)cf.x;
                                 const double v_mid = (double)cf.x + 0.5 * (double)cf.y + 0.25 * (double)cf.z + 0.125 * (double)cf.w;
                                 const uint16_t h1 = f32_to_f16_rne((float)((w_right - v_left) * sc1));
@@ -1537,14 +1574,14 @@ void GenericModel::load(const Bundle& b) {
                                 const float a0 = (float)(avg_lr - 0.25 * qa2);
                                 uint32_t a0_u = 0;
                                 std::memcpy(&a0_u, &a0, sizeof(a0_u));
-                                const size_t idx = pi * Q + q;
+                                const size_t idx = pi * Q_lp + q_lp;
                                 if (need_u2) {
                                     host_lp[idx].x = a0_u;
                                     host_lp[idx].y = (uint32_t)h1 | ((uint32_t)h2 << 16);
                                 }
                                 if (need_u4) {
                                     uint4& dst = host_lp4[idx >> 1];
-                                    if ((q & 1) == 0) {
+                                    if ((q_lp & 1) == 0) {
                                         dst.x = a0_u;
                                         dst.z = (uint32_t)h1;
                                         dst.w = (uint32_t)h2;
@@ -2734,15 +2771,22 @@ int GenericModel::tune_conv_variants(cudaStream_t st) {
         GenericLayer* L = layers_[t];
         if (L->first_hidden) continue;
         const bool use_lp = conv_lp_mode_ > 0 && (L->lp_table || L->lp_table4);
-        const int nv = use_lp ? (conv_lp_mode_ == 3 ? 1 : conv_fwd_variants(1, 128, 0))
-                              : conv_fwd_variants(L->lmax_x, L->C_x, conv_fwd_lab_);
+        const int nv = use_lp
+                           ? (L->lmax_x == 2 ? (L->C_x == 128 ? conv_fwd_variants(1, 128, 0) : 2)
+                                             : (conv_lp_mode_ == 3 ? 1 : conv_fwd_variants(1, 128, 0)))
+                           : conv_fwd_variants(L->lmax_x, L->C_x, conv_fwd_lab_);
         if (nv <= 1) continue;
         float best[8] = {};
         for (int v = 0; v < nv; ++v) {
             best[v] = 1e30f;
             for (int round = 0; round < 4; ++round) {  // round 0 warms up
                 CUDA_CHECK_THROW(cudaEventRecord(e0, st));
-                if (use_lp)
+                if (use_lp && L->lmax_x == 2)
+                    launch_conv_fwd_l2_lp(st, a.N, L->C_x, S_, L->intervals, L->grid, sh_perm_, L->pair_sym, a.row_ptr,
+                                          a.senders, a.vec_len, a.slab, a.t_sx, L->last_preloc, a.species,
+                                          L->packed_table, L->lp_table, L->density_table, L->cubic_bias_shift,
+                                          L->lp_s1, L->lp_s2, L->x, L->mid, L->D, v, nullptr);
+                else if (use_lp)
                     launch_conv_fwd_lp(st, a.N, S_, L->intervals, L->grid, sh_perm_, L->pair_sym, a.row_ptr,
                                        a.senders, a.vec_len, a.slab, a.t_sx, L->last_preloc, a.species,
                                        L->lp_table, L->lp_table4, L->density_table, L->lp_s1, L->lp_s2, L->lp_r21,
@@ -3514,12 +3558,22 @@ void GenericModel::record(const GenericPassInputs& in) {
         } else {
             L->last_preloc = can_preloc(L);
             if (conv_lp_mode_ > 0 && (L->lp_table || L->lp_table4)) {
-                const int nv = (conv_lp_mode_ == 3) ? 1 : conv_fwd_variants(1, 128, 0);
-                const int var = (conv_var_override_ >= 0 && conv_var_override_ < nv) ? conv_var_override_ : L->fwd_var;
-                launch_conv_fwd_lp(st, N, S, L->intervals, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
-                                   in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, L->last_preloc, in.species,
-                                   L->lp_table, L->lp_table4, L->density_table, L->lp_s1, L->lp_s2, L->lp_r21,
-                                   L->x, L->mid, L->D, var, res_assigns(L, t) ? nullptr : L->dx, conv_lp_mode_);
+                if (L->lmax_x == 2) {
+                    const int nv = (Cx == 128) ? conv_fwd_variants(1, 128, 0) : 2;
+                    const int var = (conv_var_override_ >= 0 && conv_var_override_ < nv) ? conv_var_override_ : L->fwd_var;
+                    launch_conv_fwd_l2_lp(st, N, Cx, S, L->intervals, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
+                                          in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, L->last_preloc,
+                                          in.species, L->packed_table, L->lp_table, L->density_table,
+                                          L->cubic_bias_shift, L->lp_s1, L->lp_s2, L->x, L->mid, L->D, var,
+                                          res_assigns(L, t) ? nullptr : L->dx);
+                } else {
+                    const int nv = (conv_lp_mode_ == 3) ? 1 : conv_fwd_variants(1, 128, 0);
+                    const int var = (conv_var_override_ >= 0 && conv_var_override_ < nv) ? conv_var_override_ : L->fwd_var;
+                    launch_conv_fwd_lp(st, N, S, L->intervals, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
+                                       in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, L->last_preloc, in.species,
+                                       L->lp_table, L->lp_table4, L->density_table, L->lp_s1, L->lp_s2, L->lp_r21,
+                                       L->x, L->mid, L->D, var, res_assigns(L, t) ? nullptr : L->dx, conv_lp_mode_);
+                }
             } else {
                 const int var = (conv_var_override_ >= 0 && conv_var_override_ < conv_fwd_variants(L->lmax_x, Cx, conv_fwd_lab_))
                                     ? conv_var_override_ : L->fwd_var;
@@ -3764,6 +3818,35 @@ void GenericModel::record(const GenericPassInputs& in) {
                         L->prod_species ? (int64_t)L->prod_segw * Cm : 0, in.species, L->y, nullptr, nullptr);
             return;
         }
+        static const bool allow_ro2_fused = [] {
+            const char* e = std::getenv("LOUP_RO2_FUSED");
+            return !(e && e[0] == '0');
+        }();
+        // GA-S2: fused Schur-quadratic gprod + 2-layer SiLU readout (H=16) + gprod_bwd for OMOL-0 XL L2 (C=1024)
+        const bool ro2_fused = allow_ro2_fused && L->ro_folded && L->readout == 2 && L->ro_H == 16 &&
+                               L->C_out == 1024 && L->kind == 4 && !L->lin_compact &&
+                               L->prod && std::strcmp(L->prod->sig, "4715eda4cc3ebda5") == 0 &&
+                               !in.atom_energy && !in.features;
+        if (ro2_fused) {
+            if (L->sc_has[0] && !chain_fold_) {
+                if (L->sc_species) {
+                    fork();
+                    species_gemm(false, 0, L->C_in, 16, L->h_in[0], L->ro_W1_sc, (int64_t)L->C_in * 16, 0.0f, L->hid, 0);
+                    join();
+                } else {
+                    run_gemm(false, N, 16, L->C_in, 1.0f, L->h_in[0], L->C_in, L->ro_W1_sc, 16, 0.0f, L->hid, 16);
+                }
+            }
+            const bool hid_ready = L->sc_has[0] ||
+                                   (chain_fold_ && std::find(written.begin(), written.end(), L->hid) != written.end());
+            float* dm[4];
+            for (int l = 0; l < 4; ++l) dm[l] = L->dmsgf[l];
+            launch_prod_ro2_4715_fused(L->h2 && in.gemm_h2_gate, st, N, Cm, L->msgf, Dp, L->prod_w,
+                                       L->prod_species ? (int64_t)L->prod_segw * Cm : 0, in.species,
+                                       hid_ready ? L->hid : nullptr, L->ro_W1, L->ro_b1, L->ro_Wm, L->ro_bm,
+                                       L->ro_W2, L->ro_act_c, L->dhid, energy, dm, nullptr);
+            return;
+        }
         // the fused product + readout kernel runs one thread per channel (<= 512)
         const bool ro1_fused = L->ro_folded && L->readout == 1 && L->ro_H == 16 && L->prod->ro1_128 != nullptr &&
                                L->C_out <= 512 && !in.atom_energy && !in.features;
@@ -3941,9 +4024,17 @@ void GenericModel::record(const GenericPassInputs& in) {
     auto backward_layer = [&](int t) {
         GenericLayer* L = layers_[t];
         const int Cx = L->C_x, Cm = L->C_msg, Co = L->C_out;
+        static const bool allow_ro2_fused_b = [] {
+            const char* e = std::getenv("LOUP_RO2_FUSED");
+            return !(e && e[0] == '0');
+        }();
+        const bool ro2_fused = allow_ro2_fused_b && L->ro_folded && L->readout == 2 && L->ro_H == 16 &&
+                               L->C_out == 1024 && L->kind == 4 && !L->lin_compact &&
+                               L->prod && std::strcmp(L->prod->sig, "4715eda4cc3ebda5") == 0 &&
+                               !in.atom_energy && !in.features;
         const bool ro1_fused = L->ro_folded && L->readout == 1 && L->ro_H == 16 && L->prod->ro1_128 != nullptr &&
                                L->C_out <= 512;
-        if (ro1_fused) {
+        if (ro1_fused || ro2_fused) {
             if (L->sc_has[0] && t > 0 && !chain_fold_) {  // S57: the fold's backward carries this gradient
                 if (L->sc_species) {
                     fork();
@@ -4296,14 +4387,27 @@ void GenericModel::record(const GenericPassInputs& in) {
             join();
         }
         if (conv_lp_mode_ > 0 && (L->lp_table || L->lp_table4)) {
-            launch_conv_bwd_lp(st, N, S, L->intervals, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
-                               in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, can_preloc(L), in.species,
-                               L->lp_table, L->lp_table4, L->density_table, L->lp_s1, L->lp_s2, L->lp_r21,
-                               L->x, L->mid, density ? L->dD : nullptr, L->dx, t > 0, d_edge_dvec_,
-                               t == n_layers_ - 1, conv_lp_mode_);
+            if (L->lmax_x == 2)
+                launch_conv_bwd_l2_lp(st, N, Cx, S, L->intervals, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
+                                      in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, can_preloc(L),
+                                      in.species, L->packed_table, L->lp_table, L->lp_table4, L->density_table,
+                                      L->cubic_bias_shift, L->lp_s1, L->lp_s2, L->lp_r21, L->x, L->mid,
+                                      density ? L->dD : nullptr, L->dx, t > 0, d_edge_dvec_, t == n_layers_ - 1,
+                                      conv_lp_mode_);
+            else
+                launch_conv_bwd_lp(st, N, S, L->intervals, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
+                                   in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, can_preloc(L), in.species,
+                                   L->lp_table, L->lp_table4, L->density_table, L->lp_s1, L->lp_s2, L->lp_r21,
+                                   L->x, L->mid, density ? L->dD : nullptr, L->dx, t > 0, d_edge_dvec_,
+                                   t == n_layers_ - 1, conv_lp_mode_);
         } else {
-            const bool layer_planes = !L->first_hidden && !L->conv_prune && Cx == 128 && L->lmax_x == 1 &&
-                                      L->n_paths == 10 && !small_edges && plane_min_atoms_ && N >= plane_min_atoms_;
+            static const bool lx2_planes_off = [] {
+                const char* e = std::getenv("LOUP_CONV_PLANES");
+                return e && e[0] == '0';
+            }();
+            const bool layer_planes = !L->first_hidden && !L->conv_prune && !small_edges &&
+                                      ((Cx == 128 && L->lmax_x == 1 && L->n_paths == 10 && plane_min_atoms_ && N >= plane_min_atoms_) ||
+                                       ((Cx == 128 || Cx == 224) && L->lmax_x == 2 && L->n_paths == 17 && !lx2_planes_off));
             launch_conv_bwd(L->lmax_x, st, N, Cx, S, L->intervals, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
                             in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, can_preloc(L), in.species,
                             L->packed_table, L->density_table, L->cubic_bias_shift, L->x, L->mid,

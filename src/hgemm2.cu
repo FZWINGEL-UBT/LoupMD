@@ -50,8 +50,13 @@
 #include <cuda_bf16.h>
 #endif
 
+#include <atomic>
+#include <mutex>
+#include <unordered_set>
+
 #include "gate_epilogue.cuh"
 #include "generic.hpp"
+#include "polar_h2_policy.hpp"
 #ifdef LOUP_STUDENT_LAUNCH_BENCH
 #include "../tools/dev/student_projection_group.cuh"
 #endif
@@ -1165,14 +1170,64 @@ void hgemm2_gate(int l, int M, int N, int K, const void* A, const void* B, float
 
 // ===================== Universal Per-Row Two-Half FP16 GEMM v2 (Plain + 64x128 + K128-Fused + Gate Bwd/Fwd) =====================
 namespace {
+// B2 (h2r_FP32X_jam): per-panel FP32X routing so MACE-POLAR-1-L (lmax_x >= 2) and pro GPUs
+// (sm_80/90/100) use K=16-restarted FP32-acc cross terms + jam4 + s=2^(14-e), while consumer
+// GPUs on POLAR-1-S/M can keep FP16-acc cross terms unless LOUP_H2R_FP32X=1 is set.
+struct H2RPanelRegistry {
+    std::mutex mu;
+    std::unordered_set<const void*> fp32x_panels;
+    std::unordered_set<const void*> fp16x_panels;
+    std::atomic<int> fp32x_cnt{0};
+    std::atomic<int> fp16x_cnt{0};
+
+    void record(const void* panel, bool needs_fp32x) {
+        std::lock_guard<std::mutex> lk(mu);
+        if (needs_fp32x) {
+            fp16x_panels.erase(panel);
+            fp32x_panels.insert(panel);
+        } else {
+            fp32x_panels.erase(panel);
+            fp16x_panels.insert(panel);
+        }
+        fp32x_cnt.store((int)fp32x_panels.size(), std::memory_order_relaxed);
+        fp16x_cnt.store((int)fp16x_panels.size(), std::memory_order_relaxed);
+    }
+
+    bool lookup(const void* panel) {
+        if (fp32x_cnt.load(std::memory_order_relaxed) == 0) return false;
+        if (fp16x_cnt.load(std::memory_order_relaxed) == 0) return true;
+        std::lock_guard<std::mutex> lk(mu);
+        return fp32x_panels.count(panel) != 0;
+    }
+};
+
+inline H2RPanelRegistry& h2r_registry() {
+    static H2RPanelRegistry reg;
+    return reg;
+}
+
+inline bool h2r_pack_should_use_fp32x() {
+    if (const char* e = std::getenv("LOUP_H2R_FP32X"); e && e[0]) {
+        if (e[0] == '0') return false;
+        if (e[0] == '1') return true;
+    }
+    return polar_h2_last_pack_fp32x();
+}
+
+inline bool h2r_use_fp32x(const void* panel) {
+    return h2r_registry().lookup(panel);
+}
+
 __device__ __forceinline__ float h2r_pow2_f(int e) {
     return __uint_as_float(static_cast<uint32_t>(e + 127) << 23);
 }
 __device__ __forceinline__ int h2r_exp_ceil(float am) {
     const uint32_t u = __float_as_uint(am);
     int e = (int)((u >> 23) & 0xff) - 127 + 1;
+    // Clamp to [-108, 126] so 14-e in [-112, 122] and e-14 in [-122, 112] are always normal FP32
+    // (tiny 1e-38 rows never overflow 2^(14-e) to INF/NaN).
     if (e < -108) e = -108;
-    if (e > 108) e = 108;
+    if (e > 126) e = 126;
     return e;
 }
 
@@ -1195,8 +1250,12 @@ __global__ void h2r_row_exp_kernel(int M, int K, const float* __restrict__ A, in
     if (lane == 0) eA[r] = (int8_t)((am > 0.0f && isfinite(am)) ? h2r_exp_ceil(am) : -127);
 }
 
+template <bool FP32X>
 __global__ void h2r_pack_b_col_kernel(int Nr, int Kc, int Np, int Kp, const float* __restrict__ w, int trans,
                                       __half* __restrict__ out, float* __restrict__ out_inv_sB) {
+    // Always scale weight columns by 2^(14-e): gives B2 FP32X full 14-bit range AND gives FP16X
+    // 2 extra exponent bits on B_L above binary16 subnormals (fixes POLAR-1-S NaNbO3_c1) at 0 runtime cost.
+    constexpr int kExpShift = 14;
     const int r = blockIdx.x;
     if (r >= Np) return;
     const int tid = threadIdx.x;
@@ -1219,16 +1278,17 @@ __global__ void h2r_pack_b_col_kernel(int Nr, int Kc, int Np, int Kp, const floa
     __syncthreads();
     const float m = s_am[0];
     const int e = (m > 0.0f && isfinite(m)) ? h2r_exp_ceil(m) : -127;
-    const float sB = (e > -127) ? h2r_pow2_f(12 - e) : 0.0f;
-    if (tid == 0 && r < Nr) out_inv_sB[r] = (e > -127) ? h2r_pow2_f(e - 12) : 0.0f;
+    const float sB = (e > -115) ? h2r_pow2_f(kExpShift - e) : 0.0f;
+    if (tid == 0 && r < Nr) out_inv_sB[r] = (e > -115) ? h2r_pow2_f(e - kExpShift) : 0.0f;
     const int64_t plane = (int64_t)Np * Kp;
+    const float bl_scale = FP32X ? 2048.0f : (1.0f / (float)(1 << (kHC - 11)));
     for (int k = tid; k < Kp; k += blockDim.x) {
         float a = 0.0f;
         if (r < Nr && k < Kc) a = (trans ? w[(int64_t)k * Nr + r] : w[(int64_t)r * Kc + k]) * sB;
         const __half h = __float2half_rn(a);
         const int64_t idx = (int64_t)r * Kp + k;
         out[idx] = h;
-        out[plane + idx] = __float2half_rn((a - __half2float(h)) * (1.0f / (float)(1 << (kHC - 11))));
+        out[plane + idx] = __float2half_rn((a - __half2float(h)) * bl_scale);
     }
 }
 
@@ -1241,13 +1301,14 @@ struct SiluEpiArgs {
     bool per_sp = false;
 };
 
-template <int BM_T, bool TAIL, bool SPLIT, int DEG = 0, bool GATE_FWD = false, int SILU_EPI = 0>
+template <int BM_T, bool TAIL, bool SPLIT, int DEG = 0, bool GATE_FWD = false, int SILU_EPI = 0, bool FP32X = false>
 __global__ void __launch_bounds__(128, BM_T == 32 ? 4 : (BM_T == 64 ? 3 : 2))
 hgemm2f_row_kernel(int M, int N, int K, const float* __restrict__ A, const int8_t* __restrict__ eA,
                    const __half* __restrict__ B, const float* __restrict__ inv_sB,
                    float* __restrict__ C, float beta, GateArgs ga, SiluEpiArgs sa = {}) {
     ::loup::pdl_trigger();  // p11
     constexpr int NI = BM_T / 32;
+    constexpr int kExpShift = 14;
     constexpr int MT = (DEG > 0 && !GATE_FWD) ? (BM_T / DEG * DEG) : BM_T;
     constexpr int kTileA = BM_T * kHK;
     constexpr int kStageH = 2 * kTileA + 2 * kHTileB;
@@ -1269,7 +1330,7 @@ hgemm2f_row_kernel(int M, int N, int K, const float* __restrict__ A, const int8_
     if (tid < BM_T) {
         const int r = m0 + tid;
         const int e = (tid < MT && r < M) ? (int)eA[r] : -127;
-        s_sA[tid] = (e > -127) ? h2r_pow2_f(12 - e) : 0.0f;
+        s_sA[tid] = (e > -115) ? h2r_pow2_f(kExpShift - e) : 0.0f;
     }
 
     auto stage_b = [&](int st, int p) { return sbase + (unsigned)((st * kStageH + 2 * kTileA + p * kHTileB) * 2); };
@@ -1292,14 +1353,14 @@ hgemm2f_row_kernel(int M, int N, int K, const float* __restrict__ A, const int8_
     };
 
     float acc[NI][4][4];
-    unsigned accX[NI][4][2];
+    unsigned accX[FP32X ? 1 : NI][4][2];
 #pragma unroll
     for (int i = 0; i < NI; ++i)
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
 #pragma unroll
             for (int e = 0; e < 4; ++e) acc[i][j][e] = 0.0f;
-            accX[i][j][0] = accX[i][j][1] = 0u;
+            if constexpr (!FP32X) accX[i][j][0] = accX[i][j][1] = 0u;
         }
 
     const int b_row = wn * 32 + ((lane >> 4) << 3) + (lane & 7), b_kc = (lane >> 3) & 1;
@@ -1337,13 +1398,15 @@ hgemm2f_row_kernel(int M, int N, int K, const float* __restrict__ A, const int8_
         const unsigned char* sa = hsm + st * kStageH * 2 + er * 128 + (t & 1) * 8;
 #pragma unroll
         for (int kk = 0; kk < 2; ++kk) {
-            unsigned bh[2][4], bl[2][4], bc[2][4];
+            unsigned bh[2][4], bl[2][4], bc[FP32X ? 1 : 2][4];
 #pragma unroll
             for (int j = 0; j < 2; ++j) {
                 ldsm4(stage_b(st, 0) + swz(b_row + 16 * j, 2 * kk + b_kc), bh[j]);
                 ldsm4(stage_b(st, 1) + swz(b_row + 16 * j, 2 * kk + b_kc), bl[j]);
+                if constexpr (!FP32X) {
 #pragma unroll
-                for (int r = 0; r < 4; ++r) bc[j][r] = hmul2u(bh[j][r], kHB11);
+                    for (int r = 0; r < 4; ++r) bc[j][r] = hmul2u(bh[j][r], kHB11);
+                }
             }
             const int ja = 4 * kk + (t >> 1);
             const int o0 = (ja ^ g) << 4, o1 = ((ja + 2) ^ g) << 4;
@@ -1352,35 +1415,65 @@ hgemm2f_row_kernel(int M, int N, int K, const float* __restrict__ A, const int8_
                 const unsigned char* s = sa + 16 * i * 128;
                 unsigned ah[4], al[4];
                 const float sc0 = s_sA[er + 16 * i], sc1 = s_sA[er + 16 * i + 8];
-                split2f(*reinterpret_cast<const float2*>(s + o0), sc0, ah[0], al[0]);
-                split2f(*reinterpret_cast<const float2*>(s + 8 * 128 + o0), sc1, ah[1], al[1]);
-                split2f(*reinterpret_cast<const float2*>(s + o1), sc0, ah[2], al[2]);
-                split2f(*reinterpret_cast<const float2*>(s + 8 * 128 + o1), sc1, ah[3], al[3]);
+                if constexpr (FP32X) {
+                    split2f_s11(*reinterpret_cast<const float2*>(s + o0), sc0, ah[0], al[0]);
+                    split2f_s11(*reinterpret_cast<const float2*>(s + 8 * 128 + o0), sc1, ah[1], al[1]);
+                    split2f_s11(*reinterpret_cast<const float2*>(s + o1), sc0, ah[2], al[2]);
+                    split2f_s11(*reinterpret_cast<const float2*>(s + 8 * 128 + o1), sc1, ah[3], al[3]);
+                    float d[4][4], dx[4][4];
 #pragma unroll
-                for (int j = 0; j < 4; ++j) {
-                    const int jp = j >> 1, jb = 2 * (j & 1);
-                    float d[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-                    mma16816(d, ah, bh[jp][jb], bh[jp][jb + 1]);
-                    jam4(d);
+                    for (int j = 0; j < 4; ++j) {
+                        const int jp = j >> 1, jb = 2 * (j & 1);
+                        d[j][0] = d[j][1] = d[j][2] = d[j][3] = 0.0f;
+                        dx[j][0] = dx[j][1] = dx[j][2] = dx[j][3] = 0.0f;
+                        mma16816(d[j], ah, bh[jp][jb], bh[jp][jb + 1]);
+                        mma16816(dx[j], ah, bl[jp][jb], bl[jp][jb + 1]);
+                    }
 #pragma unroll
-                    for (int e = 0; e < 4; ++e) acc[i][j][e] += d[e];
-                    mma16816h(accX[i][j], ah, bl[jp][jb], bl[jp][jb + 1]);
-                    mma16816h(accX[i][j], al, bc[jp][jb], bc[jp][jb + 1]);
+                    for (int j = 0; j < 4; ++j) {
+                        const int jp = j >> 1, jb = 2 * (j & 1);
+                        jam4(d[j]);
+                        mma16816(dx[j], al, bh[jp][jb], bh[jp][jb + 1]);
+                    }
+#pragma unroll
+                    for (int j = 0; j < 4; ++j) {
+                        jam4(dx[j]);
+#pragma unroll
+                        for (int e = 0; e < 4; ++e) acc[i][j][e] += fmaf(dx[j][e], 1.0f / 2048.0f, d[j][e]);
+                    }
+                } else {
+                    split2f(*reinterpret_cast<const float2*>(s + o0), sc0, ah[0], al[0]);
+                    split2f(*reinterpret_cast<const float2*>(s + 8 * 128 + o0), sc1, ah[1], al[1]);
+                    split2f(*reinterpret_cast<const float2*>(s + o1), sc0, ah[2], al[2]);
+                    split2f(*reinterpret_cast<const float2*>(s + 8 * 128 + o1), sc1, ah[3], al[3]);
+#pragma unroll
+                    for (int j = 0; j < 4; ++j) {
+                        const int jp = j >> 1, jb = 2 * (j & 1);
+                        float d[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                        mma16816(d, ah, bh[jp][jb], bh[jp][jb + 1]);
+                        jam4(d);
+#pragma unroll
+                        for (int e = 0; e < 4; ++e) acc[i][j][e] += d[e];
+                        mma16816h(accX[i][j], ah, bl[jp][jb], bl[jp][jb + 1]);
+                        mma16816h(accX[i][j], al, bc[jp][jb], bc[jp][jb + 1]);
+                    }
                 }
             }
         }
+        if constexpr (!FP32X) {
 #pragma unroll
-        for (int i = 0; i < NI; ++i)
+            for (int i = 0; i < NI; ++i)
 #pragma unroll
-            for (int j = 0; j < 4; ++j) {
+                for (int j = 0; j < 4; ++j) {
 #pragma unroll
-                for (int h = 0; h < 2; ++h) {
-                    const float2 x = __half22float2(*reinterpret_cast<const __half2*>(&accX[i][j][h]));
-                    acc[i][j][2 * h] = fmaf(x.x, (float)(1 << (kHC - 11)), acc[i][j][2 * h]);
-                    acc[i][j][2 * h + 1] = fmaf(x.y, (float)(1 << (kHC - 11)), acc[i][j][2 * h + 1]);
+                    for (int h = 0; h < 2; ++h) {
+                        const float2 x = __half22float2(*reinterpret_cast<const __half2*>(&accX[i][j][h]));
+                        acc[i][j][2 * h] = fmaf(x.x, (float)(1 << (kHC - 11)), acc[i][j][2 * h]);
+                        acc[i][j][2 * h + 1] = fmaf(x.y, (float)(1 << (kHC - 11)), acc[i][j][2 * h + 1]);
+                    }
+                    accX[i][j][0] = accX[i][j][1] = 0u;
                 }
-                accX[i][j][0] = accX[i][j][1] = 0u;
-            }
+        }
     }
 
     if constexpr (SPLIT) {
@@ -1412,7 +1505,7 @@ hgemm2f_row_kernel(int M, int N, int K, const float* __restrict__ A, const int8_
                 float am = 0.0f;
                 if (r < M) {
                     const int e = (int)eA[r];
-                    const float pa = (e > -127) ? h2r_pow2_f(e - 12) : 0.0f;
+                    const float pa = (e > -115) ? h2r_pow2_f(e - kExpShift) : 0.0f;
                     const int sp = sa.per_sp ? __ldg(sa.species + r) : 0;
                     const float* bptr = sa.bias_or_pre + (int64_t)sp * 64;
 #pragma unroll
@@ -1458,7 +1551,7 @@ hgemm2f_row_kernel(int M, int N, int K, const float* __restrict__ A, const int8_
                 float am = 0.0f;
                 if (r < M) {
                     const int e = (int)eA[r];
-                    const float pa = (e > -127) ? h2r_pow2_f(e - 12) : 0.0f;
+                    const float pa = (e > -115) ? h2r_pow2_f(e - kExpShift) : 0.0f;
                     const float* pptr = sa.bias_or_pre + (int64_t)r * 64;
 #pragma unroll
                     for (int j = 0; j < 4; ++j) {
@@ -1499,7 +1592,7 @@ hgemm2f_row_kernel(int M, int N, int K, const float* __restrict__ A, const int8_
                 const int r = m0 + er + 16 * i + 8 * h;
                 if (r >= M) continue;
                 const int e = (int)eA[r];
-                const float pa = (e > -127) ? h2r_pow2_f(e - 12) : 0.0f;
+                const float pa = (e > -115) ? h2r_pow2_f(e - kExpShift) : 0.0f;
 #pragma unroll
                 for (int j = 0; j < 4; ++j) {
                     if (j >= jn) continue;
@@ -1527,7 +1620,7 @@ hgemm2f_row_kernel(int M, int N, int K, const float* __restrict__ A, const int8_
             for (int h = 0; h < 2; ++h) {
                 const int lr = er + 16 * i + 8 * h, r = m0 + lr;
                 const int e = (lr < MT && r < M) ? (int)eA[r] : -127;
-                const float pa = (e > -127) ? h2r_pow2_f(e - 12) : 0.0f;
+                const float pa = (e > -115) ? h2r_pow2_f(e - kExpShift) : 0.0f;
 #pragma unroll
                 for (int j = 0; j < 4; ++j) {
                     const int lc = ec + 8 * j, c0 = n0 + lc;
@@ -1590,7 +1683,7 @@ hgemm2f_row_kernel(int M, int N, int K, const float* __restrict__ A, const int8_
                 const int ai = r / DEG - a0;
                 const float s = sS[ai];
                 const int e = (int)eA[r];
-                const float pa = (e > -127) ? h2r_pow2_f(e - 12) : 0.0f;
+                const float pa = (e > -115) ? h2r_pow2_f(e - kExpShift) : 0.0f;
 #pragma unroll
                 for (int j = 0; j < 4; ++j) {
                     if (j >= jn) continue;
@@ -1606,10 +1699,12 @@ hgemm2f_row_kernel(int M, int N, int K, const float* __restrict__ A, const int8_
 }
 
 // Fused K=128 64x128 kernel (ZERO row_exp launch, 1x A DRAM read!)
+template <bool FP32X = false>
 __global__ void __launch_bounds__(256, 2)
 h2f_64x128_k128_fused(int M, int N, const float* __restrict__ A, const __half* __restrict__ B,
                       const float* __restrict__ inv_sB, float* __restrict__ C, float beta) {
     constexpr int kStageB = 24576;
+    constexpr int kExpShift = 14;
     extern __shared__ __align__(128) unsigned char sm[];
     const unsigned sbase = (unsigned)__cvta_generic_to_shared(sm);
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
@@ -1629,10 +1724,10 @@ h2f_64x128_k128_fused(int M, int N, const float* __restrict__ A, const __half* _
     am = fmaxf(am, loup_shfl_xor32(am, 2));
     am = fmaxf(am, loup_shfl_xor32(am, 1));
     const int my_e = (am > 0.0f && isfinite(am)) ? h2r_exp_ceil(am) : -127;
-    const float my_sA = (my_e > -127) ? h2r_pow2_f(12 - my_e) : 0.0f;
+    const float my_sA = (my_e > -115) ? h2r_pow2_f(kExpShift - my_e) : 0.0f;
 
     __shared__ float s_pa[64];
-    if (my_g == 0) s_pa[my_r] = (my_e > -127) ? h2r_pow2_f(my_e - 12) : 0.0f;
+    if (my_g == 0) s_pa[my_r] = (my_e > -115) ? h2r_pow2_f(my_e - kExpShift) : 0.0f;
 
     const int br = tid >> 2, bj = tid & 3;
     const __half* bg = B + (int64_t)(n0 + br) * 128 + bj * 8;
@@ -1658,8 +1753,13 @@ h2f_64x128_k128_fused(int M, int N, const float* __restrict__ A, const __half* _
             const float4 v = rok ? __ldg(arow + (2 * kt + c) * 4 + my_g) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
             const int aj4 = c * 4 + my_g;
             unsigned h0, l0, h1, l1;
-            split2f(make_float2(v.x, v.y), my_sA, h0, l0);
-            split2f(make_float2(v.z, v.w), my_sA, h1, l1);
+            if constexpr (FP32X) {
+                split2f_s11(make_float2(v.x, v.y), my_sA, h0, l0);
+                split2f_s11(make_float2(v.z, v.w), my_sA, h1, l1);
+            } else {
+                split2f(make_float2(v.x, v.y), my_sA, h0, l0);
+                split2f(make_float2(v.z, v.w), my_sA, h1, l1);
+            }
             const int off = swz(my_r, aj4 >> 1) + ((aj4 & 1) << 3);
             *reinterpret_cast<uint2*>(pAH + off) = make_uint2(h0, h1);
             *reinterpret_cast<uint2*>(pAL + off) = make_uint2(l0, l1);
@@ -1667,13 +1767,13 @@ h2f_64x128_k128_fused(int M, int N, const float* __restrict__ A, const __half* _
     };
 
     float acc[2][4][4] = {};
-    unsigned accX[2][4][2] = {};
+    unsigned accX[FP32X ? 1 : 2][4][2] = {};
     const int a_row = wm * 32 + (lane & 15), a_kc = lane >> 4;
     const int b_row = wn * 32 + ((lane >> 4) << 3) + (lane & 7), b_kc = (lane >> 3) & 1;
 
     issue_B(0, 0);
     split_A_stage(0, 0);
-#pragma unroll
+#pragma unroll 1
     for (int kt = 0; kt < 4; ++kt) {
         const int st = kt & 1, nxt = st ^ 1;
         asm volatile("cp.async.wait_group 0;");
@@ -1681,46 +1781,228 @@ h2f_64x128_k128_fused(int M, int N, const float* __restrict__ A, const __half* _
         if (kt + 1 < 4) issue_B(nxt, kt + 1);
 #pragma unroll
         for (int kk = 0; kk < 2; ++kk) {
-            unsigned ah[2][4], al[2][4], bh[2][4], bl[2][4], bc[2][4];
+            if constexpr (FP32X) {
+                unsigned ah[2][4], al[2][4];
+#pragma unroll
+                for (int i = 0; i < 2; ++i) {
+                    ldsm4(sAH(st) + swz(a_row + 16 * i, 2 * kk + a_kc), ah[i]);
+                    ldsm4(sAL(st) + swz(a_row + 16 * i, 2 * kk + a_kc), al[i]);
+                }
+#pragma unroll
+                for (int jp = 0; jp < 2; ++jp) {
+                    unsigned bh[4], bl[4];
+                    ldsm4(sBH(st) + swz(b_row + 16 * jp, 2 * kk + b_kc), bh);
+                    ldsm4(sBL(st) + swz(b_row + 16 * jp, 2 * kk + b_kc), bl);
+#pragma unroll
+                    for (int k = 0; k < 2; ++k) {
+                        const int j = 2 * jp + k, jb = 2 * k;
+#pragma unroll
+                        for (int i = 0; i < 2; ++i) {
+                            float d[4] = {}, dx[4] = {};
+                            mma16816(d, ah[i], bh[jb], bh[jb + 1]);
+                            mma16816(dx, ah[i], bl[jb], bl[jb + 1]);
+                            jam4(d);
+                            mma16816(dx, al[i], bh[jb], bh[jb + 1]);
+                            jam4(dx);
+#pragma unroll
+                            for (int e = 0; e < 4; ++e) acc[i][j][e] += fmaf(dx[e], 1.0f / 2048.0f, d[e]);
+                        }
+                    }
+                }
+            } else {
+                unsigned ah[2][4], al[2][4];
+#pragma unroll
+                for (int i = 0; i < 2; ++i) {
+                    ldsm4(sAH(st) + swz(a_row + 16 * i, 2 * kk + a_kc), ah[i]);
+                    ldsm4(sAL(st) + swz(a_row + 16 * i, 2 * kk + a_kc), al[i]);
+                }
+#pragma unroll
+                for (int jp = 0; jp < 2; ++jp) {
+                    unsigned bh[4], bl[4], bc[4];
+                    ldsm4(sBH(st) + swz(b_row + 16 * jp, 2 * kk + b_kc), bh);
+                    ldsm4(sBL(st) + swz(b_row + 16 * jp, 2 * kk + b_kc), bl);
+#pragma unroll
+                    for (int r = 0; r < 4; ++r) bc[r] = hmul2u(bh[r], kHB11);
+#pragma unroll
+                    for (int k = 0; k < 2; ++k) {
+                        const int j = 2 * jp + k, jb = 2 * k;
+#pragma unroll
+                        for (int i = 0; i < 2; ++i) {
+                            float d[4] = {};
+                            mma16816(d, ah[i], bh[jb], bh[jb + 1]);
+                            jam4(d);
+#pragma unroll
+                            for (int e = 0; e < 4; ++e) acc[i][j][e] += d[e];
+                            mma16816h(accX[i][j], ah[i], bl[jb], bl[jb + 1]);
+                            mma16816h(accX[i][j], al[i], bc[jb], bc[jb + 1]);
+                        }
+                    }
+                }
+            }
+        }
+        if constexpr (!FP32X) {
+#pragma unroll
+            for (int i = 0; i < 2; ++i)
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+#pragma unroll
+                    for (int h = 0; h < 2; ++h) {
+                        const float2 x = __half22float2(*reinterpret_cast<const __half2*>(&accX[i][j][h]));
+                        acc[i][j][2 * h] = fmaf(x.x, (float)(1 << (kHC - 11)), acc[i][j][2 * h]);
+                        acc[i][j][2 * h + 1] = fmaf(x.y, (float)(1 << (kHC - 11)), acc[i][j][2 * h + 1]);
+                    }
+                    accX[i][j][0] = accX[i][j][1] = 0u;
+                }
+        }
+        if (kt + 1 < 4) split_A_stage(nxt, kt + 1);
+    }
+
+    const int g = lane >> 2, t = lane & 3;
+    const int er = wm * 32 + g, ec = wn * 32 + 2 * t;
+#pragma unroll
+    for (int i = 0; i < 2; ++i)
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+            const int lr = er + 16 * i + 8 * h, r = m0 + lr;
+            if (r >= M) continue;
+            const float pa = s_pa[lr];
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const int c0 = n0 + ec + 8 * j;
+                const float2 pb = *reinterpret_cast<const float2*>(inv_sB + c0);
+                float2* o = reinterpret_cast<float2*>(C + (int64_t)r * N + c0);
+                float2 v = make_float2((acc[i][j][2 * h] * pa) * pb.x, (acc[i][j][2 * h + 1] * pa) * pb.y);
+                if (beta != 0.0f) {
+                    const float2 cv = *o;
+                    v.x = fmaf(beta, cv.x, v.x);
+                    v.y = fmaf(beta, cv.y, v.y);
+                }
+                *o = v;
+            }
+        }
+}
+
+// General-K 64x128 256-thread wide-tile B2 h2r_FP32X_jam GEMM (48 KB SMEM, 2 blk/SM = 16 warps/SM):
+// 2x fewer A DRAM/L2 reads and 4x fewer split2f_s11 ops vs 128x64; STACK:0 on sm_86/sm_89/sm_120.
+__global__ void __launch_bounds__(256, 2)
+h2f_64x128_fp32x_kernel(int M, int N, int K, const float* __restrict__ A, const int8_t* __restrict__ eA,
+                        const __half* __restrict__ B, const float* __restrict__ inv_sB,
+                        float* __restrict__ C, float beta) {
+    ::loup::pdl_trigger();
+    constexpr int kStageB = 24576;
+    extern __shared__ __align__(128) unsigned char sm[];
+    const unsigned sbase = (unsigned)__cvta_generic_to_shared(sm);
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const int wm = warp >> 2, wn = warp & 3;
+    const int m0 = blockIdx.y * 64, n0 = blockIdx.x * 128;
+    const int64_t planeB = (int64_t)N * K;
+    const int nk = K / 32;
+
+    const int br = tid >> 2, bj = tid & 3;
+    const __half* bg = B + (int64_t)(n0 + br) * K + bj * 8;
+    auto sAH = [&](int st) { return sbase + (unsigned)(st * kStageB); };
+    auto sAL = [&](int st) { return sbase + (unsigned)(st * kStageB + 4096); };
+    auto sBH = [&](int st) { return sbase + (unsigned)(st * kStageB + 8192); };
+    auto sBL = [&](int st) { return sbase + (unsigned)(st * kStageB + 16384); };
+
+    auto issue_B = [&](int st, int kt) {
+        const int k0 = kt * 32;
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            cp16(sBH(st) + swz(br + 64 * i, bj), bg + (int64_t)64 * i * K + k0, true);
+            cp16(sBL(st) + swz(br + 64 * i, bj), bg + planeB + (int64_t)64 * i * K + k0, true);
+        }
+        asm volatile("cp.async.commit_group;");
+    };
+
+    issue_B(0, 0);
+    ::loup::pdl_wait();
+
+    const int my_r = tid >> 2, my_g = tid & 3;
+    const bool rok = (m0 + my_r) < M;
+    const int my_e = rok ? (int)eA[m0 + my_r] : -127;
+    const float my_sA = (my_e > -115) ? h2r_pow2_f(14 - my_e) : 0.0f;
+    __shared__ float s_pa[64];
+    if (my_g == 0) s_pa[my_r] = (my_e > -115) ? h2r_pow2_f(my_e - 14) : 0.0f;
+
+    const float4* arow = reinterpret_cast<const float4*>(A + (int64_t)(rok ? m0 + my_r : m0) * K);
+    auto load_A = [&](int kt, float4 (&ra)[2]) {
+        const int k4 = kt * 8;
+#pragma unroll
+        for (int c = 0; c < 2; ++c)
+            ra[c] = rok ? __ldg(arow + k4 + c * 4 + my_g) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    };
+    auto split_A = [&](int st, const float4 (&ra)[2]) {
+        unsigned char* pAH = sm + st * kStageB;
+        unsigned char* pAL = pAH + 4096;
+#pragma unroll
+        for (int c = 0; c < 2; ++c) {
+            const float4 v = ra[c];
+            const int aj4 = c * 4 + my_g;
+            unsigned h0, l0, h1, l1;
+            split2f_s11(make_float2(v.x, v.y), my_sA, h0, l0);
+            split2f_s11(make_float2(v.z, v.w), my_sA, h1, l1);
+            const int off = swz(my_r, aj4 >> 1) + ((aj4 & 1) << 3);
+            *reinterpret_cast<uint2*>(pAH + off) = make_uint2(h0, h1);
+            *reinterpret_cast<uint2*>(pAL + off) = make_uint2(l0, l1);
+        }
+    };
+
+    float4 ra_next[2];
+    load_A(0, ra_next);
+    split_A(0, ra_next);
+
+    float acc[2][4][4] = {};
+    const int a_row = wm * 32 + (lane & 15), a_kc = lane >> 4;
+    const int b_row = wn * 32 + ((lane >> 4) << 3) + (lane & 7), b_kc = (lane >> 3) & 1;
+
+    for (int kt = 0; kt < nk; ++kt) {
+        const int st = kt & 1, nxt = st ^ 1;
+        asm volatile("cp.async.wait_group 0;");
+        __syncthreads();
+        if (kt + 1 < nk) {
+            issue_B(nxt, kt + 1);
+            load_A(kt + 1, ra_next);
+        }
+#pragma unroll
+        for (int kk = 0; kk < 2; ++kk) {
+            unsigned ah[2][4], al[2][4];
 #pragma unroll
             for (int i = 0; i < 2; ++i) {
                 ldsm4(sAH(st) + swz(a_row + 16 * i, 2 * kk + a_kc), ah[i]);
                 ldsm4(sAL(st) + swz(a_row + 16 * i, 2 * kk + a_kc), al[i]);
             }
 #pragma unroll
-            for (int j = 0; j < 2; ++j) {
-                ldsm4(sBH(st) + swz(b_row + 16 * j, 2 * kk + b_kc), bh[j]);
-                ldsm4(sBL(st) + swz(b_row + 16 * j, 2 * kk + b_kc), bl[j]);
+            for (int jp = 0; jp < 2; ++jp) {
+                unsigned bh[4], bl[4];
+                ldsm4(sBH(st) + swz(b_row + 16 * jp, 2 * kk + b_kc), bh);
+                ldsm4(sBL(st) + swz(b_row + 16 * jp, 2 * kk + b_kc), bl);
 #pragma unroll
-                for (int r = 0; r < 4; ++r) bc[j][r] = hmul2u(bh[j][r], kHB11);
-            }
+                for (int k = 0; k < 2; ++k) {
+                    const int j = 2 * jp + k, jb = 2 * k;
+                    float d[2][4], dx[2][4];
 #pragma unroll
-            for (int i = 0; i < 2; ++i)
+                    for (int i = 0; i < 2; ++i) {
+                        d[i][0] = d[i][1] = d[i][2] = d[i][3] = 0.0f;
+                        dx[i][0] = dx[i][1] = dx[i][2] = dx[i][3] = 0.0f;
+                        mma16816(d[i], ah[i], bh[jb], bh[jb + 1]);
+                        mma16816(dx[i], ah[i], bl[jb], bl[jb + 1]);
+                    }
 #pragma unroll
-                for (int j = 0; j < 4; ++j) {
-                    const int jp = j >> 1, jb = 2 * (j & 1);
-                    float d[4] = {};
-                    mma16816(d, ah[i], bh[jp][jb], bh[jp][jb + 1]);
-                    jam4(d);
+                    for (int i = 0; i < 2; ++i) {
+                        jam4(d[i]);
+                        mma16816(dx[i], al[i], bh[jb], bh[jb + 1]);
+                    }
 #pragma unroll
-                    for (int e = 0; e < 4; ++e) acc[i][j][e] += d[e];
-                    mma16816h(accX[i][j], ah[i], bl[jp][jb], bl[jp][jb + 1]);
-                    mma16816h(accX[i][j], al[i], bc[jp][jb], bc[jp][jb + 1]);
+                    for (int i = 0; i < 2; ++i) {
+                        jam4(dx[i]);
+#pragma unroll
+                        for (int e = 0; e < 4; ++e) acc[i][j][e] += fmaf(dx[i][e], 1.0f / 2048.0f, d[i][e]);
+                    }
                 }
+            }
         }
-#pragma unroll
-        for (int i = 0; i < 2; ++i)
-#pragma unroll
-            for (int j = 0; j < 4; ++j) {
-#pragma unroll
-                for (int h = 0; h < 2; ++h) {
-                    const float2 x = __half22float2(*reinterpret_cast<const __half2*>(&accX[i][j][h]));
-                    acc[i][j][2 * h] = fmaf(x.x, (float)(1 << (kHC - 11)), acc[i][j][2 * h]);
-                    acc[i][j][2 * h + 1] = fmaf(x.y, (float)(1 << (kHC - 11)), acc[i][j][2 * h + 1]);
-                }
-                accX[i][j][0] = accX[i][j][1] = 0u;
-            }
-        if (kt + 1 < 4) split_A_stage(nxt, kt + 1);
+        if (kt + 1 < nk) split_A(nxt, ra_next);
     }
 
     const int g = lane >> 2, t = lane & 3;
@@ -4819,6 +5101,7 @@ __global__ void __launch_bounds__(128, 2) h2f_lrsk_ro2_bwd64_kernel(
     }
 }
 
+template <bool FP32X = false>
 __global__ void h2r_splitk_reduce_kernel(int M, int N, int S, const float* __restrict__ ws,
                                          const int8_t* __restrict__ eA, const float* __restrict__ inv_sB,
                                          float* __restrict__ C, float beta) {
@@ -4832,7 +5115,7 @@ __global__ void h2r_splitk_reduce_kernel(int M, int N, int S, const float* __res
     }
     const int r = (int)(2 * i / N), c = (int)(2 * i % N);
     const int e = (int)eA[r];
-    const float pa = (e > -127) ? h2r_pow2_f(e - 12) : 0.0f;
+    const float pa = (e > -115) ? h2r_pow2_f(e - 14) : 0.0f;
     const float2 pb = *reinterpret_cast<const float2*>(inv_sB + c);
     float2* o = reinterpret_cast<float2*>(C + 2 * i);
     float2 v = make_float2((s.x * pa) * pb.x, (s.y * pa) * pb.y);
@@ -4904,7 +5187,27 @@ void hgemm2_row_init() {
     cfg(hgemm2f_row_kernel<128, true,  false, 3, true>,  kHSmem);
     cfg(hgemm2f_row_kernel<128, true,  false, 5, true>,  kHSmem);
     cfg(hgemm2f_row_kernel<128, true,  false, 7, true>,  kHSmem);
-    cfg(h2f_64x128_k128_fused, 65536);
+    cfg(h2f_64x128_k128_fused<false>, 65536);
+    cfg(hgemm2f_row_kernel<128, false, false, 0, false, 0, true>, kHSmem);
+    cfg(hgemm2f_row_kernel<128, true,  false, 0, false, 0, true>, kHSmem);
+    cfg(hgemm2f_row_kernel<128, false, true,  0, false, 0, true>, kHSmem);
+    cfg(hgemm2f_row_kernel<128, true,  true,  0, false, 0, true>, kHSmem);
+    cfg(hgemm2f_row_kernel<64,  false, false, 0, false, 0, true>, 32768);
+    cfg(hgemm2f_row_kernel<64,  true,  false, 0, false, 0, true>, 32768);
+    cfg(hgemm2f_row_kernel<64,  false, true,  0, false, 0, true>, 32768);
+    cfg(hgemm2f_row_kernel<64,  true,  true,  0, false, 0, true>, 32768);
+    cfg(hgemm2f_row_kernel<128, false, false, 1, false, 0, true>, kHSmem);
+    cfg(hgemm2f_row_kernel<128, false, false, 3, false, 0, true>, kHSmem);
+    cfg(hgemm2f_row_kernel<128, false, false, 5, false, 0, true>, kHSmem);
+    cfg(hgemm2f_row_kernel<128, false, false, 7, false, 0, true>, kHSmem);
+    cfg(hgemm2f_row_kernel<128, false, false, 3, true,  0, true>, kHSmem);
+    cfg(hgemm2f_row_kernel<128, false, false, 5, true,  0, true>, kHSmem);
+    cfg(hgemm2f_row_kernel<128, false, false, 7, true,  0, true>, kHSmem);
+    cfg(hgemm2f_row_kernel<128, true,  false, 3, true,  0, true>, kHSmem);
+    cfg(hgemm2f_row_kernel<128, true,  false, 5, true,  0, true>, kHSmem);
+    cfg(hgemm2f_row_kernel<128, true,  false, 7, true,  0, true>, kHSmem);
+    cfg(h2f_64x128_k128_fused<true>, 65536);
+    cfg(h2f_64x128_fp32x_kernel, 49152);
     cfg(h2f_ilmlip_ro_tail_w128_kernel<false>, 49152);
     cfg(h2f_ilmlip_ro_tail_w128_kernel<true>,  49152);
     cfg(h2f_ilmlip_ro_tail_w64_kernel<false>,  24576);
@@ -5103,9 +5406,15 @@ void hgemm2_row_exp(int M, int K, const float* A, int8_t* eA, cudaStream_t strea
 
 void hgemm2_pack_b_col(int Nr, int Kc, const float* w, bool trans, void* out_panel, float* out_inv_sB,
                        cudaStream_t stream) {
+    const bool fp32x = h2r_pack_should_use_fp32x();
+    h2r_registry().record(out_panel, fp32x);
     const int Np = (Nr + kHN - 1) / kHN * kHN, Kp = (Kc + kHK - 1) / kHK * kHK;
-    h2r_pack_b_col_kernel<<<Np, 128, 0, stream>>>(Nr, Kc, Np, Kp, w, trans ? 1 : 0,
-                                                  static_cast<__half*>(out_panel), out_inv_sB);
+    if (fp32x)
+        h2r_pack_b_col_kernel<true><<<Np, 128, 0, stream>>>(Nr, Kc, Np, Kp, w, trans ? 1 : 0,
+                                                            static_cast<__half*>(out_panel), out_inv_sB);
+    else
+        h2r_pack_b_col_kernel<false><<<Np, 128, 0, stream>>>(Nr, Kc, Np, Kp, w, trans ? 1 : 0,
+                                                             static_cast<__half*>(out_panel), out_inv_sB);
 }
 
 void hgemm2_f32a_row_bm(int bm_hint, int M, int N, int K, const float* A, const void* B_panel,
@@ -5120,14 +5429,14 @@ void hgemm2_f32a_row(int M, int N, int K, const float* A, const void* B_panel, c
 
 // p14: bm_hint (32, 64, 128; 0 = the rule) picks the tile rows when LOUP_H2ROW_BM is unset (the ILMLIP students on
 // cc 8.0 pass 64: ledger ilm-h2row-bm, A100 only).
-void hgemm2_f32a_row_bm(int bm_hint, int M, int N, int K, const float* A, const void* B_panel,
-                        const float* inv_sB, float* C, float beta, void* ws, size_t ws_bytes, cudaStream_t stream,
-                        const int8_t* eA_cached) {
-    const __half* b = static_cast<const __half*>(B_panel);
+template <bool FP32X>
+static void launch_h2r_row_bm(int bm_hint, int M, int N, int K, const float* A, const __half* b,
+                              const float* inv_sB, float* C, float beta, void* ws, size_t ws_bytes,
+                              cudaStream_t stream, const int8_t* eA_cached) {
     // Fast path: K == 128 && N % 128 == 0 -> fused in-kernel eA, ZERO row_exp launch, 1x A DRAM read!
     if (K == 128 && (N % 128) == 0 && M >= 128) {
         const dim3 grid(N / 128, (M + 63) / 64);
-        h2f_64x128_k128_fused<<<grid, 256, 49152, stream>>>(M, N, A, b, inv_sB, C, beta);
+        h2f_64x128_k128_fused<FP32X><<<grid, 256, 49152, stream>>>(M, N, A, b, inv_sB, C, beta);
         return;
     }
     constexpr size_t kEAOff = 256u << 10;
@@ -5162,28 +5471,49 @@ void hgemm2_f32a_row_bm(int bm_hint, int M, int N, int K, const float* A, const 
         const dim3 gs((N + kHN - 1) / kHN, (M + bm_t - 1) / bm_t, S);
         const bool tail = h2_tail(N, K, 0.0f);
         if (use64) {
-            if (tail) ::loup::pdl_launch(&hgemm2f_row_kernel<64,  true,  true, 0, false>, gs, 128, smem, stream, M, N, K, A, eA, b, inv_sB, sk_ws, 0.0f, ga, SiluEpiArgs{});
-            else      ::loup::pdl_launch(&hgemm2f_row_kernel<64,  false, true, 0, false>, gs, 128, smem, stream, M, N, K, A, eA, b, inv_sB, sk_ws, 0.0f, ga, SiluEpiArgs{});
+            if (tail) ::loup::pdl_launch(&hgemm2f_row_kernel<64,  true,  true, 0, false, 0, FP32X>, gs, 128, smem, stream, M, N, K, A, eA, b, inv_sB, sk_ws, 0.0f, ga, SiluEpiArgs{});
+            else      ::loup::pdl_launch(&hgemm2f_row_kernel<64,  false, true, 0, false, 0, FP32X>, gs, 128, smem, stream, M, N, K, A, eA, b, inv_sB, sk_ws, 0.0f, ga, SiluEpiArgs{});
         } else {
-            if (tail) ::loup::pdl_launch(&hgemm2f_row_kernel<128, true,  true, 0, false>, gs, 128, smem, stream, M, N, K, A, eA, b, inv_sB, sk_ws, 0.0f, ga, SiluEpiArgs{});
-            else      ::loup::pdl_launch(&hgemm2f_row_kernel<128, false, true, 0, false>, gs, 128, smem, stream, M, N, K, A, eA, b, inv_sB, sk_ws, 0.0f, ga, SiluEpiArgs{});
+            if (tail) ::loup::pdl_launch(&hgemm2f_row_kernel<128, true,  true, 0, false, 0, FP32X>, gs, 128, smem, stream, M, N, K, A, eA, b, inv_sB, sk_ws, 0.0f, ga, SiluEpiArgs{});
+            else      ::loup::pdl_launch(&hgemm2f_row_kernel<128, false, true, 0, false, 0, FP32X>, gs, 128, smem, stream, M, N, K, A, eA, b, inv_sB, sk_ws, 0.0f, ga, SiluEpiArgs{});
         }
         const int64_t pairs = (int64_t)M * N / 2;
-        h2r_splitk_reduce_kernel<<<(unsigned)((pairs + 255) / 256), 256, 0, stream>>>(M, N, S, sk_ws, eA, inv_sB, C, beta);
+        h2r_splitk_reduce_kernel<FP32X><<<(unsigned)((pairs + 255) / 256), 256, 0, stream>>>(M, N, S, sk_ws, eA, inv_sB, C, beta);
         return;
+    }
+    if constexpr (FP32X) {
+        static const bool use_w64x128 = [] {
+            const char* e = std::getenv("LOUP_H2ROW_W64X128");
+            return !(e && e[0] == '0');
+        }();
+        if (use_w64x128 && bm_force == 0 && bm_hint_ok == 0 && M >= 256 && (N % 128) == 0 && (K % 32) == 0) {
+            const dim3 gw(N / 128, (M + 63) / 64);
+            ::loup::pdl_launch(&h2f_64x128_fp32x_kernel, gw, 256, 49152, stream, M, N, K, A, eA, b, inv_sB, C, beta);
+            return;
+        }
     }
     const dim3 grid((N + kHN - 1) / kHN, (M + bm_t - 1) / bm_t);
     const bool tail = (N % kHN != 0) || (K % kHK != 0);
     if (bm_t == 32) {
-        if (tail) ::loup::pdl_launch(&hgemm2f_row_kernel<32,  true,  false, 0, false>, grid, 128, smem, stream, M, N, K, A, eA, b, inv_sB, C, beta, ga, SiluEpiArgs{});
-        else      ::loup::pdl_launch(&hgemm2f_row_kernel<32,  false, false, 0, false>, grid, 128, smem, stream, M, N, K, A, eA, b, inv_sB, C, beta, ga, SiluEpiArgs{});
+        if (tail) ::loup::pdl_launch(&hgemm2f_row_kernel<32,  true,  false, 0, false, 0, FP32X>, grid, 128, smem, stream, M, N, K, A, eA, b, inv_sB, C, beta, ga, SiluEpiArgs{});
+        else      ::loup::pdl_launch(&hgemm2f_row_kernel<32,  false, false, 0, false, 0, FP32X>, grid, 128, smem, stream, M, N, K, A, eA, b, inv_sB, C, beta, ga, SiluEpiArgs{});
     } else if (use64) {
-        if (tail) ::loup::pdl_launch(&hgemm2f_row_kernel<64,  true,  false, 0, false>, grid, 128, smem, stream, M, N, K, A, eA, b, inv_sB, C, beta, ga, SiluEpiArgs{});
-        else      ::loup::pdl_launch(&hgemm2f_row_kernel<64,  false, false, 0, false>, grid, 128, smem, stream, M, N, K, A, eA, b, inv_sB, C, beta, ga, SiluEpiArgs{});
+        if (tail) ::loup::pdl_launch(&hgemm2f_row_kernel<64,  true,  false, 0, false, 0, FP32X>, grid, 128, smem, stream, M, N, K, A, eA, b, inv_sB, C, beta, ga, SiluEpiArgs{});
+        else      ::loup::pdl_launch(&hgemm2f_row_kernel<64,  false, false, 0, false, 0, FP32X>, grid, 128, smem, stream, M, N, K, A, eA, b, inv_sB, C, beta, ga, SiluEpiArgs{});
     } else {
-        if (tail) ::loup::pdl_launch(&hgemm2f_row_kernel<128, true,  false, 0, false>, grid, 128, smem, stream, M, N, K, A, eA, b, inv_sB, C, beta, ga, SiluEpiArgs{});
-        else      ::loup::pdl_launch(&hgemm2f_row_kernel<128, false, false, 0, false>, grid, 128, smem, stream, M, N, K, A, eA, b, inv_sB, C, beta, ga, SiluEpiArgs{});
+        if (tail) ::loup::pdl_launch(&hgemm2f_row_kernel<128, true,  false, 0, false, 0, FP32X>, grid, 128, smem, stream, M, N, K, A, eA, b, inv_sB, C, beta, ga, SiluEpiArgs{});
+        else      ::loup::pdl_launch(&hgemm2f_row_kernel<128, false, false, 0, false, 0, FP32X>, grid, 128, smem, stream, M, N, K, A, eA, b, inv_sB, C, beta, ga, SiluEpiArgs{});
     }
+}
+
+void hgemm2_f32a_row_bm(int bm_hint, int M, int N, int K, const float* A, const void* B_panel,
+                        const float* inv_sB, float* C, float beta, void* ws, size_t ws_bytes, cudaStream_t stream,
+                        const int8_t* eA_cached) {
+    const __half* b = static_cast<const __half*>(B_panel);
+    if (h2r_use_fp32x(B_panel))
+        launch_h2r_row_bm<true>(bm_hint, M, N, K, A, b, inv_sB, C, beta, ws, ws_bytes, stream, eA_cached);
+    else
+        launch_h2r_row_bm<false>(bm_hint, M, N, K, A, b, inv_sB, C, beta, ws, ws_bytes, stream, eA_cached);
 }
 
 void hgemm2_f32a_row_silu_fwd64(int M, int K, const float* A, const void* B_panel, const float* inv_sB,
@@ -5248,10 +5578,17 @@ void hgemm2_f32a_row_gate_bwd(int l, int M, int N, int K, const float* A, const 
     const int deg = 2 * l + 1, mt = kHM / deg * deg;
     const dim3 grid((N + kHN - 1) / kHN, (M + mt - 1) / mt);
     const __half* b = static_cast<const __half*>(B_panel);
-    if (l == 0)      hgemm2f_row_kernel<128, false, false, 1, false><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
-    else if (l == 1) hgemm2f_row_kernel<128, false, false, 3, false><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
-    else if (l == 2) hgemm2f_row_kernel<128, false, false, 5, false><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
-    else             hgemm2f_row_kernel<128, false, false, 7, false><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+    if (h2r_use_fp32x(B_panel)) {
+        if (l == 0)      hgemm2f_row_kernel<128, false, false, 1, false, 0, true><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+        else if (l == 1) hgemm2f_row_kernel<128, false, false, 3, false, 0, true><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+        else if (l == 2) hgemm2f_row_kernel<128, false, false, 5, false, 0, true><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+        else             hgemm2f_row_kernel<128, false, false, 7, false, 0, true><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+    } else {
+        if (l == 0)      hgemm2f_row_kernel<128, false, false, 1, false, 0, false><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+        else if (l == 1) hgemm2f_row_kernel<128, false, false, 3, false, 0, false><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+        else if (l == 2) hgemm2f_row_kernel<128, false, false, 5, false, 0, false><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+        else             hgemm2f_row_kernel<128, false, false, 7, false, 0, false><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+    }
 }
 
 void hgemm2_f32a_row_gate_fwd(int l, int M, int N, int K, const float* A, const void* B_panel, const float* inv_sB,
@@ -5265,14 +5602,26 @@ void hgemm2_f32a_row_gate_fwd(int l, int M, int N, int K, const float* A, const 
     const dim3 grid((N + kHN - 1) / kHN, (M + kHM - 1) / kHM);
     const __half* b = static_cast<const __half*>(B_panel);
     const bool tail = h2_tail(N, K, 0.0f);
-    if (tail) {
-        if (l == 1)      hgemm2f_row_kernel<128, true, false, 3, true><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
-        else if (l == 2) hgemm2f_row_kernel<128, true, false, 5, true><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
-        else             hgemm2f_row_kernel<128, true, false, 7, true><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+    if (h2r_use_fp32x(B_panel)) {
+        if (tail) {
+            if (l == 1)      hgemm2f_row_kernel<128, true,  false, 3, true, 0, true><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+            else if (l == 2) hgemm2f_row_kernel<128, true,  false, 5, true, 0, true><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+            else             hgemm2f_row_kernel<128, true,  false, 7, true, 0, true><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+        } else {
+            if (l == 1)      hgemm2f_row_kernel<128, false, false, 3, true, 0, true><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+            else if (l == 2) hgemm2f_row_kernel<128, false, false, 5, true, 0, true><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+            else             hgemm2f_row_kernel<128, false, false, 7, true, 0, true><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+        }
     } else {
-        if (l == 1)      hgemm2f_row_kernel<128, false, false, 3, true><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
-        else if (l == 2) hgemm2f_row_kernel<128, false, false, 5, true><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
-        else             hgemm2f_row_kernel<128, false, false, 7, true><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+        if (tail) {
+            if (l == 1)      hgemm2f_row_kernel<128, true,  false, 3, true, 0, false><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+            else if (l == 2) hgemm2f_row_kernel<128, true,  false, 5, true, 0, false><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+            else             hgemm2f_row_kernel<128, true,  false, 7, true, 0, false><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+        } else {
+            if (l == 1)      hgemm2f_row_kernel<128, false, false, 3, true, 0, false><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+            else if (l == 2) hgemm2f_row_kernel<128, false, false, 5, true, 0, false><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+            else             hgemm2f_row_kernel<128, false, false, 7, true, 0, false><<<grid, 128, kHSmem, stream>>>(M, N, K, A, eA, b, inv_sB, nullptr, 0.0f, g);
+        }
     }
 }
 

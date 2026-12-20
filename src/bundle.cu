@@ -733,6 +733,306 @@ void compact_l0_radial(std::map<std::string, BundleEntry>& entries, std::map<std
     }
 }
 
+
+// ALG-1: 0-ULP Load-Time Homogeneous gprod Gauge (D_gate + D_prod + D_y + D_fm, NO Snake-Pi).
+// Pure power-of-2 (ldexp) diagonal conjugation applied BEFORE GenericModel runs setup_chain_fold /
+// setup_lr_fold / ro_folded. Exact 0-ULP mantissa preservation in FP32/FP64 even at 0.50-0.65 A contacts.
+// Squeezes POLAR-1-S max|dmsgf| 7.3x (< binary16 2^12 limit) and balances MH-1/OMOL/POLAR channel scales.
+void apply_alg1_gauge(std::map<std::string, BundleEntry>& entries, const std::map<std::string, std::string>& meta) {
+    const char* alg_env = std::getenv("LOUP_ALG1_GAUGE");
+    if (alg_env && alg_env[0] == '0') return;
+    auto it_arch = meta.find("arch");
+    if (it_arch == meta.end() || it_arch->second != "generic") return;
+    if (!meta.count("n_layers")) return;
+    const int n_layers = (int)parse_int(meta.at("n_layers"));
+    const bool has_lr = meta.count("has_lr") && parse_int(meta.at("has_lr")) != 0;
+    // Apply by default ONLY to PolarLR models (POLAR-1-S/M/L) where ALG-1 squeezes max|dmsgf| 7.3x
+    // without disturbing fixed-scale hgemm2 split scales on non-LR models (e.g. MH-1).
+    const bool force_all = alg_env && std::strcmp(alg_env, "all") == 0;
+    if (!has_lr && !force_all) return;
+
+    auto lookup_nu = [](const std::string& sig, int B) -> std::vector<int> {
+        static const int nu_4715[5] = {1, 2, 2, 2, 2};
+        static const int nu_6f19[15] = {1, 2, 2, 2, 2, 1, 2, 2, 2, 1, 2, 2, 2, 2, 2};
+        static const int nu_ae0a[13] = {1, 2, 3, 2, 3, 2, 3, 2, 3, 3, 3, 3, 3};
+        static const int nu_00dc[49] = {
+            1, 2, 3, 2, 3, 2, 3, 2, 3, 3, 3, 3, 3,
+            1, 3, 3, 3, 3, 2, 3, 3, 3, 3, 2, 3, 3, 3, 2, 3,
+            1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3
+        };
+        if (sig == "4715eda4cc3ebda5" && B == 5) return std::vector<int>(nu_4715, nu_4715 + 5);
+        if (sig == "6f194247389dfa5c" && B == 15) return std::vector<int>(nu_6f19, nu_6f19 + 15);
+        if (sig == "ae0a447b65f4fcd4" && B == 13) return std::vector<int>(nu_ae0a, nu_ae0a + 13);
+        if (sig == "dd662f9d3a2b5b2b" && B == 29) return std::vector<int>(nu_00dc, nu_00dc + 29);
+        if (sig == "00dc9085957f7969" && B == 49) return std::vector<int>(nu_00dc, nu_00dc + 49);
+        return {};
+    };
+
+    auto get_f32_mut = [&](const std::string& name, float*& ptr, size_t& rows, size_t& cols) -> bool {
+        auto it = entries.find(name);
+        if (it == entries.end() || it->second.dtype != DType::F32 || it->second.dims.size() < 2) return false;
+        cols = (size_t)it->second.dims.back();
+        rows = it->second.count() / std::max<size_t>(cols, 1);
+        ptr = reinterpret_cast<float*>(it->second.data.data());
+        return cols > 0 && rows > 0;
+    };
+
+    auto col_norms = [](const float* M, size_t R, size_t C) {
+        std::vector<double> n2(C, 0.0);
+        for (size_t r = 0; r < R; ++r) {
+            const float* row = M + r * C;
+            for (size_t c = 0; c < C; ++c) n2[c] += (double)row[c] * (double)row[c];
+        }
+        for (size_t c = 0; c < C; ++c) n2[c] = std::max(std::sqrt(n2[c]), 1e-12);
+        return n2;
+    };
+    auto row_norms = [](const float* M, size_t R, size_t C) {
+        std::vector<double> n2(R, 0.0);
+        for (size_t r = 0; r < R; ++r) {
+            const float* row = M + r * C;
+            double s = 0.0;
+            for (size_t c = 0; c < C; ++c) s += (double)row[c] * (double)row[c];
+            n2[r] = std::max(std::sqrt(s), 1e-12);
+        }
+        return n2;
+    };
+    auto scale_cols = [](float* M, size_t R, size_t C, const std::vector<int>& exps) {
+        for (size_t r = 0; r < R; ++r) {
+            float* row = M + r * C;
+            for (size_t c = 0; c < C; ++c) {
+                if (exps[c] != 0 && row[c] != 0.0f) row[c] = std::ldexp(row[c], exps[c]);
+            }
+        }
+    };
+    auto scale_rows = [](float* M, size_t R, size_t C, const std::vector<int>& exps) {
+        for (size_t r = 0; r < R; ++r) {
+            if (exps[r] == 0) continue;
+            float* row = M + r * C;
+            for (size_t c = 0; c < C; ++c) {
+                if (row[c] != 0.0f) row[c] = std::ldexp(row[c], exps[r]);
+            }
+        }
+    };
+
+    for (int t = 0; t < n_layers; ++t) {
+        const std::string p = "L" + std::to_string(t) + ".";
+        if (!meta.count(p + "kind") || parse_int(meta.at(p + "kind")) != 4) continue;
+        if (!meta.count(p + "gate_C") || !meta.count(p + "lmax_out") || !meta.count(p + "lmax_x")) continue;
+        if (!meta.count(p + "prod_sig") || !meta.count(p + "prod_segments_w")) continue;
+        const int C = (int)parse_int(meta.at(p + "gate_C"));
+        const int lo = (int)parse_int(meta.at(p + "lmax_out"));
+        const int lx = (int)parse_int(meta.at(p + "lmax_x"));
+        const bool is_first = meta.count(p + "first_hidden") && parse_int(meta.at(p + "first_hidden")) != 0;
+        const int B = (int)parse_int(meta.at(p + "prod_segments_w"));
+        const std::vector<int> nus = lookup_nu(meta.at(p + "prod_sig"), B);
+        if (nus.empty()) continue;
+        int nu_max = 1;
+        for (int v : nus) nu_max = std::max(nu_max, v);
+
+        // Verify all required tensors exist before mutating any weight
+        bool ok = entries.count(p + "prod_w") && entries.at(p + "prod_w").dtype == DType::F32 &&
+                  entries.at(p + "prod_w").dims.size() == 3 && (int)entries.at(p + "prod_w").dims[1] == B &&
+                  (int)entries.at(p + "prod_w").dims[2] == C;
+        for (int l = 0; l < 4 && ok; ++l) {
+            float* ptr = nullptr; size_t r = 0, c = 0;
+            ok = get_f32_mut(p + "W_2_" + std::to_string(l), ptr, r, c) && r == (size_t)C && c == (size_t)C;
+        }
+        for (int l = 0; l <= lo && ok; ++l) {
+            float* ptr = nullptr; size_t r = 0, c = 0;
+            ok = get_f32_mut(p + "W_p_" + std::to_string(l), ptr, r, c) && r == (size_t)C;
+        }
+        for (int l = 1; l < 4 && ok; ++l) {
+            float* ptr = nullptr; size_t r = 0, c = 0;
+            const std::string wn = p + (is_first ? "first_C0_" : "W_lin_") + std::to_string(l);
+            ok = get_f32_mut(wn, ptr, r, c) && c == (size_t)C;
+            if (ok && l <= lx && entries.count(p + "W_res_" + std::to_string(l))) {
+                ok = get_f32_mut(p + "W_res_" + std::to_string(l), ptr, r, c) && c == (size_t)C;
+            }
+        }
+        if (!ok) continue;
+
+        // 1. D_gate[l] (l=1..3): equilibrate ||W_lin[:,c]|| and ||W_2[c,:]||
+        std::vector<int> dg[4];
+        for (int l = 1; l < 4; ++l) {
+            float *wlin = nullptr, *w2 = nullptr; size_t rl = 0, cl = 0, r2 = 0, c2 = 0;
+            const std::string wn = p + (is_first ? "first_C0_" : "W_lin_") + std::to_string(l);
+            get_f32_mut(wn, wlin, rl, cl);
+            get_f32_mut(p + "W_2_" + std::to_string(l), w2, r2, c2);
+            const auto c_wl = col_norms(wlin, rl, cl);
+            const auto r_w2 = row_norms(w2, r2, c2);
+            dg[l].resize(C, 0);
+            for (int c = 0; c < C; ++c) {
+                int s = (int)std::llround(0.5 * std::log2(r_w2[c] / c_wl[c]));
+                dg[l][c] = std::max(-6, std::min(6, s));
+            }
+        }
+
+        // 2. D_y (m[c]) and D_prod (k[c]) with strict FP32 exponent safety guard
+        auto& e_pw = entries.at(p + "prod_w");
+        const size_t Sp = (size_t)e_pw.dims[0];
+        float* pw = reinterpret_cast<float*>(e_pw.data.data());
+        std::vector<double> pw_max(C, 1e-30), wp_max(C, 1e-30), w2_col(C, 1e-30);
+        for (size_t s = 0; s < Sp; ++s) {
+            for (int b = 0; b < B; ++b) {
+                const float* row = pw + (s * B + b) * C;
+                for (int c = 0; c < C; ++c) pw_max[c] = std::max(pw_max[c], (double)std::fabs(row[c]));
+            }
+        }
+        for (int l = 0; l <= lo; ++l) {
+            float* wp = nullptr; size_t rp = 0, cp = 0;
+            get_f32_mut(p + "W_p_" + std::to_string(l), wp, rp, cp);
+            const auto rn = row_norms(wp, rp, cp);
+            for (int c = 0; c < C; ++c) wp_max[c] = std::max(wp_max[c], rn[c]);
+        }
+        for (int l = 0; l < 4; ++l) {
+            float* w2 = nullptr; size_t r2 = 0, c2 = 0;
+            get_f32_mut(p + "W_2_" + std::to_string(l), w2, r2, c2);
+            const auto cn = col_norms(w2, r2, c2);
+            for (int c = 0; c < C; ++c) w2_col[c] = std::max(w2_col[c], cn[c]);
+        }
+
+        std::vector<int> m_exp(C, 0), k_exp(C, 0);
+        const bool uniform_k = has_lr && n_layers > 1;  // Phase 2 Lock: uniform shift on POLAR-1-M/L
+        const int lr_shift = has_lr ? 2 : 1;
+        for (int c = 0; c < C; ++c) {
+            double nz_min = 1e300, nz_max = 0.0;
+            for (size_t s = 0; s < Sp; ++s) {
+                for (int b = 0; b < B; ++b) {
+                    const double v = std::fabs((double)pw[(s * B + b) * C + c]);
+                    if (v > 0.0) { nz_min = std::min(nz_min, v); nz_max = std::max(nz_max, v); }
+                }
+            }
+            if (nz_max == 0.0) { k_exp[c] = 0; m_exp[c] = 0; continue; }
+            int mc = (int)std::llround(0.5 * std::log2(wp_max[c] / pw_max[c]));
+            mc = std::max(-10, std::min(10, mc));
+            int kc = uniform_k ? 2
+                               : ((int)std::llround(0.25 * std::log2(std::max(pw_max[c] * wp_max[c], 1e-30) / w2_col[c])) + lr_shift);
+            kc = std::max(-2, std::min(4, kc));
+            const int min_e = (int)std::floor(std::log2(nz_min));
+            const int max_e = (int)std::ceil(std::log2(nz_max));
+            if (min_e - kc * nu_max + mc < -100) {
+                const int delta = -100 - (min_e - kc * nu_max + mc);
+                mc = std::min(10, mc + delta);
+                if (min_e - kc * nu_max + mc < -100) {
+                    kc = std::max(-2, (int)std::floor((double)(min_e + mc + 100) / (double)nu_max));
+                }
+            }
+            if (max_e - kc + mc > 100) kc = std::min(4, kc + 2);
+            m_exp[c] = mc;
+            k_exp[c] = kc;
+        }
+
+        // Apply D_gate[1..3]
+        for (int l = 1; l < 4; ++l) {
+            float* ptr = nullptr; size_t r = 0, c = 0;
+            const std::string wn = p + (is_first ? "first_C0_" : "W_lin_") + std::to_string(l);
+            get_f32_mut(wn, ptr, r, c);
+            scale_cols(ptr, r, c, dg[l]);
+            if (l <= lx && get_f32_mut(p + "W_res_" + std::to_string(l), ptr, r, c)) {
+                scale_cols(ptr, r, c, dg[l]);
+            }
+        }
+        // Apply -D_gate[l] (rows) and +D_prod (cols) to W_2[l]
+        for (int l = 0; l < 4; ++l) {
+            float* w2 = nullptr; size_t r2 = 0, c2 = 0;
+            get_f32_mut(p + "W_2_" + std::to_string(l), w2, r2, c2);
+            for (int r = 0; r < C; ++r) {
+                const int neg_dg = (l >= 1) ? -dg[l][r] : 0;
+                float* row = w2 + (size_t)r * C;
+                for (int c = 0; c < C; ++c) {
+                    const int sh = neg_dg + k_exp[c];
+                    if (sh != 0 && row[c] != 0.0f) row[c] = std::ldexp(row[c], sh);
+                }
+            }
+        }
+        // Apply -k*nu_b + m to prod_w
+        for (size_t s = 0; s < Sp; ++s) {
+            for (int b = 0; b < B; ++b) {
+                float* row = pw + (s * B + b) * C;
+                const int nu_b = nus[b];
+                for (int c = 0; c < C; ++c) {
+                    const int sh = -k_exp[c] * nu_b + m_exp[c];
+                    if (sh != 0 && row[c] != 0.0f) row[c] = std::ldexp(row[c], sh);
+                }
+            }
+        }
+        // Apply -m to W_p[0..lo] rows
+        std::vector<int> neg_m(C);
+        for (int c = 0; c < C; ++c) neg_m[c] = -m_exp[c];
+        for (int l = 0; l <= lo; ++l) {
+            float* wp = nullptr; size_t rp = 0, cp = 0;
+            get_f32_mut(p + "W_p_" + std::to_string(l), wp, rp, cp);
+            scale_rows(wp, rp, cp, neg_m);
+        }
+    }
+
+    // 3. PolarLR D_fm[l] (NO Snake-Pi): balance LR.mix_{t}_{l} cols vs LR.u{i}.Wnf_l @ dot_l^T rows
+    if (has_lr && meta.count("LR.C") && meta.count("LR.lmax") && meta.count("LR.n_rec")) {
+        const int C_lr = (int)parse_int(meta.at("LR.C"));
+        const int lmax = (int)parse_int(meta.at("LR.lmax"));
+        const int n_rec = (int)parse_int(meta.at("LR.n_rec"));
+        for (int l = 0; l <= lmax; ++l) {
+            bool ok = true;
+            std::vector<double> mix_c(C_lr, 1e-12), wnf_r(C_lr, 1e-12);
+            for (int t = 0; t < n_layers && ok; ++t) {
+                float* M = nullptr; size_t r = 0, c = 0;
+                ok = get_f32_mut("LR.mix_" + std::to_string(t) + "_" + std::to_string(l), M, r, c) && c == (size_t)C_lr;
+                if (ok) {
+                    const auto cn = col_norms(M, r, c);
+                    for (int k = 0; k < C_lr; ++k) mix_c[k] = std::max(mix_c[k], cn[k]);
+                }
+            }
+            for (int i = 0; i < n_rec && ok; ++i) {
+                const std::string lp = "LR.u" + std::to_string(i) + ".";
+                float *Wnf = nullptr, *dot = nullptr; size_t rw = 0, cw = 0, rd = 0, cd = 0;
+                ok = get_f32_mut(lp + "Wnf_" + std::to_string(l), Wnf, rw, cw) &&
+                     get_f32_mut(lp + "dot_" + std::to_string(l), dot, rd, cd) &&
+                     rw == (size_t)C_lr && rd == (size_t)C_lr && cw == cd;
+                if (ok && l <= 1) {
+                    float* tpo = nullptr; size_t rt = 0, ct = 0;
+                    ok = get_f32_mut(lp + "tpo_" + std::to_string(l), tpo, rt, ct) && rt == (size_t)C_lr;
+                }
+                if (ok) {
+                    // Row norm of Wnf_l @ dot_l^T
+                    const auto rn_w = row_norms(Wnf, rw, cw);
+                    const auto cn_d = col_norms(dot, rd, cd);
+                    double d_rms = 0.0;
+                    for (size_t k = 0; k < cd; ++k) d_rms += cn_d[k] * cn_d[k];
+                    d_rms = std::sqrt(std::max(d_rms / std::max<size_t>(cd, 1), 1e-24));
+                    for (int r = 0; r < C_lr; ++r) wnf_r[r] = std::max(wnf_r[r], rn_w[r] * d_rms);
+                }
+            }
+            if (!ok) continue;
+            std::vector<int> p_fm(C_lr, 0), neg_p(C_lr, 0);
+            for (int c = 0; c < C_lr; ++c) {
+                int s = (int)std::llround(0.5 * std::log2(wnf_r[c] / mix_c[c]));
+                p_fm[c] = std::max(-4, std::min(4, s));
+                neg_p[c] = -p_fm[c];
+            }
+            for (int t = 0; t < n_layers; ++t) {
+                float* M = nullptr; size_t r = 0, c = 0;
+                get_f32_mut("LR.mix_" + std::to_string(t) + "_" + std::to_string(l), M, r, c);
+                scale_cols(M, r, c, p_fm);
+            }
+            for (int i = 0; i < n_rec; ++i) {
+                const std::string lp = "LR.u" + std::to_string(i) + ".";
+                float* ptr = nullptr; size_t r = 0, c = 0;
+                get_f32_mut(lp + "dot_" + std::to_string(l), ptr, r, c);
+                scale_rows(ptr, r, c, neg_p);
+                get_f32_mut(lp + "Wnf_" + std::to_string(l), ptr, r, c);
+                scale_rows(ptr, r, c, neg_p);
+                if (l <= 1 && get_f32_mut(lp + "tpo_" + std::to_string(l), ptr, r, c)) {
+                    scale_rows(ptr, r, c, neg_p);
+                }
+            }
+        }
+    }
+    if (std::getenv("LOUP_DEBUG_LAB")) {
+        std::fprintf(stderr, "[loupmd] ALG-1 0-ULP homogeneous gprod gauge applied (n_layers=%d, has_lr=%d)\n",
+                     n_layers, (int)has_lr);
+    }
+}
+
 #ifndef LOUP_CONV_TABLE_FP32
 // R5 #4: Load-time coarsened C^0-quadratic L1+ radial tables on r >= 1.5 A under LOUP_LOW_PRECISION=1.
 // Writes exact quadratic coefficients (c3 = 0) interpolating (v_left, v_mid, v_right) of each coarsened
@@ -764,9 +1064,15 @@ void coarsen_lp_splines(std::map<std::string, BundleEntry>& entries, std::map<st
     for (int t = 0; t < n_layers; ++t) {
         const std::string p = "L" + std::to_string(t) + ".";
         if (meta.count(p + "first_hidden") && parse_int(meta.at(p + "first_hidden")) != 0) continue;
-        if (!meta.count(p + "C_x") || parse_int(meta.at(p + "C_x")) != 128) continue;
-        if (!meta.count(p + "lmax_x") || parse_int(meta.at(p + "lmax_x")) != 1) continue;
-        if (!meta.count(p + "n_paths") || parse_int(meta.at(p + "n_paths")) != 10) continue;
+        if (!meta.count(p + "C_x") || !meta.count(p + "lmax_x") || !meta.count(p + "n_paths")) continue;
+        const int Cx_l = (int)parse_int(meta.at(p + "C_x"));
+        const int lx_l = (int)parse_int(meta.at(p + "lmax_x"));
+        const int np_l = (int)parse_int(meta.at(p + "n_paths"));
+        const char* lx2_lp_env = std::getenv("LOUP_LX2_LP");
+        const bool lx2_lp_ok = !(lx2_lp_env && lx2_lp_env[0] == '0');
+        const bool ok_l1 = (lx_l == 1 && Cx_l == 128 && np_l == 10);
+        const bool ok_l2 = lx2_lp_ok && (lx_l == 2 && (Cx_l == 128 || Cx_l == 224) && np_l == 17);
+        if (!ok_l1 && !ok_l2) continue;
         if (!entries.count(p + "grid") || !entries.count(p + "spline")) continue;
 
         if (allow_prune) {
@@ -791,7 +1097,7 @@ void coarsen_lp_splines(std::map<std::string, BundleEntry>& entries, std::map<st
         const int Ptab = (int)e_spl.dims[0];
         const int I_old = (int)e_spl.dims[1];
         const int Q1 = (int)e_spl.dims[2];
-        const int Q = 10 * 128;
+        const int Q = np_l * Cx_l;
         if (Q1 < Q || nb < 1 || nb > 8) continue;
 
         const double* g_old = reinterpret_cast<const double*>(e_grid.data.data());
@@ -957,6 +1263,7 @@ Bundle::Bundle(const char* path) : path_(path ? path : "") {
     }
 
     compact_l0_radial(entries_, meta_);
+    apply_alg1_gauge(entries_, meta_);
 #ifndef LOUP_CONV_TABLE_FP32
     coarsen_lp_splines(entries_, meta_);
 #endif

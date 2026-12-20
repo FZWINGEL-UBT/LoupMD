@@ -66,24 +66,24 @@ def policy(tmp_path_factory):
 
 
 @pytest.mark.parametrize("cc,want_lr,want_bb", [
-    ((8, 0), True, False),
+    ((8, 0), True, True),
     ((8, 6), True, True),
     ((8, 9), True, True),
     ((9, 0), False, False),
     ((10, 0), False, False),
     ((12, 0), True, True),
 ])
-@pytest.mark.parametrize("max_lmax_x", [0, 1])
-def test_polar_s_and_m_defaults_stay_enabled_on_supported_ccs(policy, cc, want_lr, want_bb, max_lmax_x):
+@pytest.mark.parametrize("max_lmax_x", [0, 1, 2])
+def test_polar_s_m_and_l_defaults_stay_enabled_on_supported_ccs(policy, cc, want_lr, want_bb, max_lmax_x):
     lr, bb = policy
     assert lr(cc=cc, max_lmax_x=max_lmax_x) is want_lr
     assert bb(cc=cc, max_lmax_x=max_lmax_x) is want_bb
 
 
 @pytest.mark.parametrize("cc", [(8, 0), (8, 6), (8, 9), (9, 0), (10, 0), (12, 0)])
-@pytest.mark.parametrize("max_lmax_x", [2, 3])
-def test_polar_l_lmax_x_ge_2_defaults_off_for_both_lr_and_bb(policy, cc, max_lmax_x):
-    """Fix #1: MACE-POLAR-1-L (lmax_x >= 2) keeps BOTH LR and BB two-half row GEMMs opt-in by default."""
+@pytest.mark.parametrize("max_lmax_x", [3, 4])
+def test_polar_lmax_x_ge_3_defaults_off_for_both_lr_and_bb(policy, cc, max_lmax_x):
+    """B2 (h2r_FP32X_jam) unlocks lmax_x <= 2 (POLAR-1-S/M/L); lmax_x >= 3 stays opt-in."""
     lr, bb = policy
     assert lr(cc=cc, max_lmax_x=max_lmax_x) is False
     assert bb(cc=cc, max_lmax_x=max_lmax_x) is False
@@ -91,25 +91,26 @@ def test_polar_l_lmax_x_ge_2_defaults_off_for_both_lr_and_bb(policy, cc, max_lma
 
 def test_explicit_env_overrides_force_on_or_off_with_specific_precedence(policy):
     lr, bb = policy
-    # Explicit LOUP_POLAR_H2_LR=1 or LOUP_POLAR_H2=1 forces LR ON even for lmax_x >= 2 and on cc 9.0 / HIP.
+    # Explicit LOUP_POLAR_H2_LR=1 or LOUP_POLAR_H2=1 forces LR/BB ON even for lmax_x >= 3 and on cc 9.0 / HIP.
     for cc in ((8, 0), (8, 6), (8, 9), (9, 0), (12, 0)):
-        assert lr("1", None, cc=cc, max_lmax_x=2) is True
-        assert lr(None, "1", cc=cc, max_lmax_x=2) is True
-        assert bb("1", None, cc=cc, max_lmax_x=2) is True
-        assert bb(None, "1", cc=cc, max_lmax_x=2) is True
-    assert lr("1", None, is_hip=True, cc=(0, 0), max_lmax_x=2) is True
+        assert lr("1", None, cc=cc, max_lmax_x=3) is True
+        assert lr(None, "1", cc=cc, max_lmax_x=3) is True
+        assert bb("1", None, cc=cc, max_lmax_x=3) is True
+        assert bb(None, "1", cc=cc, max_lmax_x=3) is True
+    assert lr("1", None, is_hip=True, cc=(0, 0), max_lmax_x=3) is True
     assert lr(None, None, is_hip=True, cc=(12, 0), max_lmax_x=1) is False
     assert bb(None, None, is_hip=True, cc=(12, 0), max_lmax_x=1) is False
 
     # Specific env var overrides shared LOUP_POLAR_H2; invalid/empty specific value falls through to shared/default.
     assert lr("0", "1", cc=(8, 9), max_lmax_x=1) is False
-    assert lr("1", "0", cc=(8, 9), max_lmax_x=2) is True
+    assert lr("1", "0", cc=(8, 9), max_lmax_x=3) is True
     assert bb("0", "1", cc=(8, 9), max_lmax_x=1) is False
-    assert bb("1", "0", cc=(8, 9), max_lmax_x=2) is True
-    assert lr("", "1", cc=(8, 9), max_lmax_x=2) is True
+    assert bb("1", "0", cc=(8, 9), max_lmax_x=3) is True
+    assert lr("", "1", cc=(8, 9), max_lmax_x=3) is True
     assert lr("auto", "0", cc=(8, 9), max_lmax_x=1) is False
     assert lr("auto", None, cc=(8, 9), max_lmax_x=1) is True
-    assert lr("auto", None, cc=(8, 9), max_lmax_x=2) is False
+    assert lr("auto", None, cc=(8, 9), max_lmax_x=2) is True
+    assert lr("auto", None, cc=(8, 9), max_lmax_x=3) is False
 
 
 def test_source_wires_polar_policy_and_unconditional_ke_and_wavefront_guards():

@@ -1958,6 +1958,17 @@ static bool gemm_gate(LoupHandle* h, bool fwd, int l, int M, int N, int K, const
     return true;
 }
 
+
+// TM-H1: Guarded !var_cell FP32 ref_vec_snd + delta_f32 edge geometry in generic MACE
+// (16 B/edge vs 24 B/edge FP64 shift_cart + pos64; verified exact to 4.8e-7 A, toggleable via LOUP_TMH1=0).
+static bool tmh1_enabled() {
+    static const bool on = [] {
+        const char* e = std::getenv("LOUP_TMH1");
+        return !(e && e[0] == '0');
+    }();
+    return on;
+}
+
 static int ensure_edge_capacity(LoupHandle* h, int needed) {
     if (needed <= h->E_cap) return 0;
     int cap = std::max(needed + needed / 4 + 1024, 4096);
@@ -1991,6 +2002,8 @@ static int ensure_edge_capacity(LoupHandle* h, int needed) {
         CUDA_CHECK(loup::device_malloc(&h->d_cell_codes, (size_t)cap * sizeof(char4)));
         h->cell_codes_cap = cap;
         h->sys_edge_bytes += (size_t)cap * sizeof(char4);
+        CUDA_CHECK(reallocp(h->d_ref_vec_snd, sizeof(float4)));
+    } else if (h->gen && tmh1_enabled()) {
         CUDA_CHECK(reallocp(h->d_ref_vec_snd, sizeof(float4)));
     }
     int* tmp4 = reinterpret_cast<int*>(h->d_tmp_vec_len);
@@ -2738,6 +2751,44 @@ static void record_dispersion(LoupHandle* h, int compute_stress, bool energy_onl
     h->disp->record(in, out);
 }
 
+
+__global__ void compute_and_count_active_f32_kernel(
+    int N, float r_max,
+    const int* __restrict__ row_ptr,
+    const float4* __restrict__ ref_vec_snd,
+    const float4* __restrict__ delta_f32,
+    float4* __restrict__ tmp_vec_len,
+    int* __restrict__ act_deg
+) {
+    const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    const int i = tid >> 5;
+    const int lane = tid & 31;
+    if (i >= N) return;
+    if (i == 0 && lane == 0) act_deg[N] = 0;
+    const int eb = row_ptr[i];
+    const int ee = row_ptr[i + 1];
+    const float4 di = __ldg(delta_f32 + i);
+    int count = 0;
+    for (int base = eb; base < ee; base += 32) {
+        const int e = base + lane;
+        bool act = false;
+        if (e < ee) {
+            const float4 rv = __ldcs(ref_vec_snd + e);
+            const int s = __float_as_int(rv.w);
+            const float4 ds = __ldg(delta_f32 + s);
+            const float fx = rv.x + (di.x - ds.x);
+            const float fy = rv.y + (di.y - ds.y);
+            const float fz = rv.z + (di.z - ds.z);
+            const float len = sqrtf(fx * fx + fy * fy + fz * fz);
+            tmp_vec_len[e] = make_float4(fx, fy, fz, len);
+            act = (len < r_max);
+        }
+        const unsigned mask = loup_ballot32(act);
+        count += __popc(mask);
+    }
+    if (lane == 0) act_deg[i] = count;
+}
+
 static void record_force_pass(LoupHandle* h, int compute_stress, bool energy_only = false,
                               const DomainSweep* sweep = nullptr, bool zero_slab = true,
                               bool delta_f32_ready = false, bool defer_f32_flush = false,
@@ -2860,9 +2911,15 @@ static void record_force_pass(LoupHandle* h, int compute_stress, bool energy_onl
             N, sg, S, sg_psym, h->cell, h->d_pos64, h->d_species, h->d_act_row_ptr, h->d_act_senders,
             sweep->restore_code, h->d_act_receivers, h->d_act_vec_len, h->d_act_slab, h->d_act_t_sx);
     } else if (!(sweep && sweep->active_ready)) {
-        loup::compute_and_count_active_kernel<<<warpGridN, 128, 0, h->stream>>>(
-            N, r_max, h->d_pos64, h->d_row_ptr, h->d_senders, h->d_shift_cart,
-            h->d_tmp_vec_len, h->d_act_deg);
+        if (delta_f32_ready && !h->disp_cell_dev && !h->var_cell && h->d_ref_vec_snd && h->d_delta_f32 && tmh1_enabled()) {
+            compute_and_count_active_f32_kernel<<<warpGridN, 128, 0, h->stream>>>(
+                N, r_max, h->d_row_ptr, h->d_ref_vec_snd, h->d_delta_f32,
+                h->d_tmp_vec_len, h->d_act_deg);
+        } else {
+            loup::compute_and_count_active_kernel<<<warpGridN, 128, 0, h->stream>>>(
+                N, r_max, h->d_pos64, h->d_row_ptr, h->d_senders, h->d_shift_cart,
+                h->d_tmp_vec_len, h->d_act_deg);
+        }
         size_t act_scan_bytes = h->cub_tmp_bytes;
         cub::DeviceScan::ExclusiveSum(
             h->d_cub_tmp, act_scan_bytes, h->d_act_deg, h->d_act_row_ptr, N + 1, h->stream);
@@ -3643,7 +3700,7 @@ static int set_system_impl(LoupHandle* h, int n_atoms, const int* atomic_numbers
     CUDA_CHECK(cudaMemcpyAsync(h->d_species, sp_sorted.data(), n_atoms * sizeof(int), cudaMemcpyHostToDevice, h->stream));
     CUDA_CHECK(cudaMalloc(&h->d_pos64, (size_t)n_atoms * 3 * sizeof(double)));
     CUDA_CHECK(cudaMalloc(&h->d_ref_pos64, (size_t)n_atoms * 3 * sizeof(double)));
-    if (h->gen && h->gen->is_ilmlip()) {
+    if (h->gen && (h->gen->is_ilmlip() || tmh1_enabled())) {
         CUDA_CHECK(cudaMalloc(&h->d_delta_f32, (size_t)n_atoms * sizeof(float4)));
     }
     CUDA_CHECK(cudaMalloc(&h->d_vel64, (size_t)n_atoms * 3 * sizeof(double)));
