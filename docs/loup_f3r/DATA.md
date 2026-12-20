@@ -1554,3 +1554,31 @@ were checked before inference. Six P endpoints ran in one guarded job
 on trillian after three idle observations. CPU verification reproduced
 the receipt, including all historical S−B mask and head force contrasts
 against the archived horizon analysis to within 10⁻¹⁰ meV/Å.
+
+## MIRAP-M on mixed T24: preregistered C-only transfer diagnostic
+
+The [nested size study](CEILING_SCORE.md#mirap-m-result-lower-fit-and-holdout-force-errors-than-s)
+found lower errors for M than S on a small, single-head internal holdout.
+Test whether that finding transfers to the original two-head T schedule.
+The nested fits and their statistics are **not** initialization or scoring
+data for this experiment.
+
+* Restrict M (V47) to **C**, seeds 42/43/44, with the original 25,165,824
+  presentations and 98,304 updates per fit. Score the E24 EMA only.
+  No P, intermediate epochs, extra horizon, time cut or selection.
+  Require the same ordered T stream and atoms as both controls, and
+  matching geometry counts and eligible S12 support with S. Match
+  tier-independent energy zeros and head/species metadata, not random
+  tensors across widths.
+* **Primary:** M−S (V46) general force RMSE and MAE; **secondary:**
+  M−B (V44). Negative favors M. Report both contrasts on all four
+  long120 masks and full heads. Restore original signed C predictions
+  and check all seed effects and formula intervals before adding M.
+  Use the same 2,000 paired reduced-formula resamples, component
+  weighting and pooled head energy/stress RMSE as above. Preserve
+  per-seed estimates; intervals are conditional on these three fits.
+* Require complete signed training and separate device clearance before
+  new inference. Interpret results as a comparison with **historical**
+  controls: release, initialization and hardware differences preclude
+  attributing the entire effect to width. Previously measured DEV data
+  are not a fresh test. This diagnostic is not a promotion decision.
