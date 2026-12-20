@@ -54,8 +54,9 @@ def terminals(root,arms,prep,run,csv):
     expected = {(a,s,e) for a in arms for s in old.SEEDS for e in range(1,n+1)}
     require(len(summary)==len(expected) and
             {(r['arm'],int(r['seed']),int(r['epoch'])) for r in summary}==expected,'incomplete comparison table')
+    modes = {arm:('T' if arm=='MED' else arm[1]) for arm in arms}
     for r in summary:
-        ref = draws[r['arm'][1],int(r['seed']),int(r['epoch'])]
+        ref = draws[modes[r['arm']],int(r['seed']),int(r['epoch'])]
         require(all(r[k]==ref[k] for k in ('draw','uid_fnv','parent_fnv','slot_fnv','low_fnv','atoms')) and
                 int(r['updates'])==4096*int(r['epoch']) and int(r['structures'])==256*int(r['updates']),
                 'different signed native stream')
@@ -79,9 +80,9 @@ def terminals(root,arms,prep,run,csv):
                     json.loads((folder/'plan.json').read_text())==signed['plan'] and
                     signed['plan']['prepared']==run['prepared'],'different command or plan')
             log = (folder/'train.log').read_text()
-            mode = 'base' if arm[1]=='F' else 'rotate'
-            version = {'R':42,'B':44,'M':46}[arm[0]]
-            marker = '[S1] MIRAP-S=1' if version==46 else f'[S1] ACE backbone={int(version==44)}'
+            mode = 'base' if modes[arm]=='F' else 'rotate'
+            version = {'RF':42,'RT':42,'BF':44,'BT':44,'MT':46,'MED':47}[arm]
+            marker = {46:'[S1] MIRAP-S=1',47:'[S1] MIRAP-M=1'}.get(version,f'[S1] ACE backbone={int(version==44)}')
             with model.open('rb') as f:
                 require(f.read(12)==f'LOUPFV{version}'.encode()+version.to_bytes(4,'little'),'checkpoint version')
             require(marker in log and f'[Parent] mode={mode} anchor=1474560 ' in log,
@@ -89,7 +90,7 @@ def terminals(root,arms,prep,run,csv):
             for marker,key in [('Draw','draw'),('ParentDraw','parent_fnv')]:
                 field = 'hash' if marker=='Draw' else 'parent'
                 found = re.findall(rf'^\[{marker}\] epoch=(\d+) {field}=([0-9a-f]{{16}})$',log,re.M)
-                require(found==[(str(i),draws[arm[1],seed,i][key]) for i in range(1,n+1)],'native slot mismatch')
+                require(found==[(str(i),draws[modes[arm],seed,i][key]) for i in range(1,n+1)],'native slot mismatch')
             models[name] = model
     require(set(run['fits'])==set(models),'missing comparison cells')
     return driver,models
