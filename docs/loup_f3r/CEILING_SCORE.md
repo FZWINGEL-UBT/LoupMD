@@ -318,8 +318,18 @@ D=tools/loup_f3r_data/facto_score.py
 CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" controls
 ```
 
-For the separate new score, `score TRAINING_SHA OUTPUT` and
-`verify TRAINING_SHA OUTPUT` also require a matching prepared F order,
-signed `results/facto.json`, and the actual per-fit native predictions.
-Peak RSS is host memory, not VRAM. Historical control replay is not a
-result for F.
+**Pre-score runtime amendment (`a166bb657d3a…`).** The first 16,384
+seed-43 pair on leto is excluded in full. P used system libraries instead
+of the signed V48 QA toolchain; C was blocked. The archived outputs
+must not be scored. The approved replacement is a fresh C/P pair from
+the same pristine anchor with unchanged commands, order and budget.
+Neither the comparison nor its interpretation depends on scores from
+the excluded attempt.
+
+`score TRAINING_SHA RUNTIME_SHA OUTPUT` and `verify TRAINING_SHA
+RUNTIME_SHA OUTPUT` require signed `results/facto.json` and
+`results/runtime.json`, the approved amendment, ordered C/P fit and
+guard hashes for all six groups and a matching prepared F order. Check
+the toolchain in the common [runtime verifier](../../tools/loup_f3r_screen/facto_loader.py)
+before the guard and again inside at dispatch. Peak RSS is host memory,
+not VRAM. Historical control replay is not a result for F.

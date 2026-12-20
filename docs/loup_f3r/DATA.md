@@ -1695,3 +1695,23 @@ guard on the historical inference device. `score` and `verify` are
 CPU-only. `train_s` is the native training clock, `wall_s` process time
 and `peak_kib` peak host RSS, **not** device memory. Control replay does
 not certify a new checkpoint or release hardware.
+
+**V48 runtime.** The immutable `FT` training root uses `prepared.json`
+`c65691785664…`, native pin `7e80c7090b4e…`; the evaluator mirror needs
+its `facto_t24.py`, `medium_t24.py` and `ceiling.py` readers. Preserve
+the private cache and scratch settings. With `FT=$C/loup-f3r-facto-e24`
+and `PKG=$C/loup-f3r-kernel/facto48`, use the signed loader (`22a842eb910a…`)
+for the whole trillian inference group, not per frame:
+
+```sh
+tc=$C/benchmark-loup-20261112/prefix/toolchain
+export PATH="$tc/bin:$PATH" LD_LIBRARY_PATH="$tc/lib" PYTHONDONTWRITEBYTECODE=1
+L=$FT/tools/loup_f3r_screen/facto_loader.py
+"$PY" -B "$L" 86 "$PKG/src86"
+# Only after signed training, audit, independent release and fresh idle checks:
+python3 "$GUARD" "$PY" -B "$L" 86 "$PKG/src86" -- \
+  "$PY" -B "$D" predict "$@" --prepared "$PREPARED" --training "$TRAINING"
+```
+
+This verifies binary and library hashes and `ldd` resolution both before
+and inside the guard. Preserve the loader evidence and abort on mismatch.
