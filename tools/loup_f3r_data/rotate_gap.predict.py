@@ -81,8 +81,9 @@ def terminals(root,arms,prep,run,csv):
                     signed['plan']['prepared']==run['prepared'],'different command or plan')
             log = (folder/'train.log').read_text()
             mode = 'base' if modes[arm]=='F' else 'rotate'
-            version = {'RF':42,'RT':42,'BF':44,'BT':44,'MT':46,'MED':47}[arm]
-            marker = {46:'[S1] MIRAP-S=1',47:'[S1] MIRAP-M=1'}.get(version,f'[S1] ACE backbone={int(version==44)}')
+            version = {'RF':42,'RT':42,'BF':44,'BT':44,'MT':46,'MED':47,'FT':48}[arm]
+            marker = {46:'[S1] MIRAP-S=1',47:'[S1] MIRAP-M=1',
+                      48:'[S1] FACTO-S=1'}.get(version,f'[S1] ACE backbone={int(version==44)}')
             with model.open('rb') as f:
                 require(f.read(12)==f'LOUPFV{version}'.encode()+version.to_bytes(4,'little'),'checkpoint version')
             require(marker in log and f'[Parent] mode={mode} anchor=1474560 ' in log,

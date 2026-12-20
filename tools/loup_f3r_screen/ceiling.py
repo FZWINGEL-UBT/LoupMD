@@ -3,6 +3,7 @@
 """Frozen nested OMat24 fits. Only `run` starts native jobs, inside the owner guard.
 
 MIRAP-S and S29: arXiv:2612.16718. OMat24: arXiv:2410.12771.
+FACTO-S reconstruction: arXiv:2611.03276v2 (no ACKS2 or official weights).
 No external initialization, long120 data, test or validation-based selection.
 """
 import argparse
@@ -173,16 +174,19 @@ def prepare(args):
          runner=sha(Path(__file__)),names=[a for n in TIERS for s in SEEDS for a,_,_ in cells(n,s)]))
 
 
-def checkpoint(path,version,species):
-    size = {42:2592,44:2608,46:2624,47:2632}[version]
+def checkpoint(path,version,species,*,heads=('omat24',)):
+    size = {42:2592,44:2608,46:2624,47:2632,48:2640}[version]
     with path.open('rb') as f:
         require(f.read(16)==struct.pack('<8sII',f'LOUPFV{version}'.encode(),version,size),'Wrong architecture')
         cfg = f.read(size)
-        count = len(species)
-        require(struct.unpack_from(f'<{2+count}i',cfg)==(count,1,*species),'Changed vocabulary')
-        head = struct.pack('<II6sdi',1,6,b'omat24',1.,count)
-        require(f.read(len(head))==head,'Wrong head, weight or E0 size')
-        baseline = f.read(count*8)
+        count,nh = len(species),len(heads)
+        require(struct.unpack_from(f'<{2+count}i',cfg)==(count,nh,*species),'Changed vocabulary')
+        require(f.read(4)==struct.pack('<I',nh),'Wrong head count')
+        for label in heads:
+            head = struct.pack(f'<I{len(label)}sd',len(label),label.encode('ascii'),1.)
+            require(f.read(len(head))==head,'Wrong head order or weight')
+        require(f.read(4)==struct.pack('<I',nh*count),'Wrong E0 size')
+        baseline = f.read(nh*count*8)
         require(np.isfinite(np.frombuffer(baseline,'<f8')).all(),'Nonfinite E0')
         stats = b''
         if version in (46,47):
@@ -191,10 +195,15 @@ def checkpoint(path,version,species):
             a = np.frombuffer(stats,'<f8')
             require(np.isfinite(a).all() and (a[features:]>0).all(),'Invalid S12')
         width, = struct.unpack('<I',f.read(4))
+        if version in (47,48):
+            require(struct.unpack_from(f'<{count}i',cfg,364)==(4,)*count,'Different angular truncation')
         if version==47:
-            require(struct.unpack_from(f'<{count}i',cfg,364)==(4,)*count and
-                    tuple(struct.unpack_from('<i',cfg,k)[0] for k in (720,748,804,2616,2624))==(6,3,256,0,1)
-                    and width==1400448+(264+649)*count,'Wrong MIRAP-M geometry or one-head layout')
+            require(tuple(struct.unpack_from('<i',cfg,k)[0] for k in (720,748,804,2616,2624))==(6,3,256,0,1)
+                    and width==1400448+(264+649*nh)*count,'Wrong MIRAP-M geometry or layout')
+        if version==48:
+            require(struct.unpack_from('<4i',cfg,720)==(7,0,0,0) and struct.unpack_from('<i',cfg,748)==(4,)
+                    and tuple(struct.unpack_from('<i',cfg,k)[0] for k in range(2584,2633,8))==(0,0,0,0,0,0,1)
+                    and width==4251136+nh*(1920+2*count),'Wrong FACTO-S geometry or layout')
         offset = f.tell()
     require(width>0 and path.stat().st_size==offset+16*width,'Checkpoint length')
     w = np.memmap(path,mode='r',dtype='<f8',offset=offset,shape=(2,width))
@@ -213,7 +222,8 @@ def commands(n,seed,sm,arch,code,*,pkg=PKG):
     policy = recipe(code)
     visits = STEPS*BATCH//n
     train = common+['--load-ckpt',str(ROOT/'anchors'/key/'anchor.loupf'),'--valid-head',f'omat24={DATA}/eval.xyz',
-        {'B':'--ace-backbone','S':'--mirap-s','M':'--mirap-m'}[arch],'1','--draw-seed',str(seed),'--epochs',str(visits),
+        {'B':'--ace-backbone','S':'--mirap-s','M':'--mirap-m','F':'--facto-s'}[arch],'1',
+        '--draw-seed',str(seed),'--epochs',str(visits),
         '--eval-every','4' if visits==32 else '32','--lr','.003','--lr-final','.0001','--ema','.98',
         '--soap-center','--soap-audit','--save-ckpt','final.loupf','--save-epoch','32','--save-epochs','epoch-']
     for k,v in policy.items():
@@ -245,7 +255,8 @@ def curves(text,n,seed,arch,code,sites,order):
                f'[Schedule] seed={seed} draw_seed={seed} active_caution=0']
     require(all(v in text for v in markers) and '[Data] standardization_s=' not in text and
             ('[S1] MIRAP-S=1' in text)==(arch=='S') and
-            ('[S1] MIRAP-M=1' in text)==(arch=='M'),'Missing path/optimizer marker')
+            ('[S1] MIRAP-M=1' in text)==(arch=='M') and
+            ('[S1] FACTO-S=1' in text)==(arch=='F'),'Missing path/optimizer marker')
     require(fields(text,'Recipe')==[{k:str(v) for k,v in recipe(code).items()}],'Changed objective or optimizer')
     require(fields(text,'Snapshot')==[dict(epoch=str(e),updates=str(e*n//BATCH),path=f'epoch-{e}.loupf')
                                     for e in (0,32)],'Wrong saved epochs')
@@ -274,11 +285,16 @@ def curves(text,n,seed,arch,code,sites,order):
 
 
 def audit(folder,anchor,model,n,seed,arch,code,p,m,order):
-    version = {'B':44,'S':46,'M':47}[arch]
+    version = {'B':44,'S':46,'M':47,'F':48}[arch]
     initial,w = checkpoint(folder/'epoch-0.loupf',version,p['species'])
     require(initial['e0']==anchor['e0'] and np.array_equal(w[0],w[1]),'Changed reference or initial EMA')
     if arch=='B':
         require(np.array_equal(w[:,:anchor['width']],model) and not w[:,-128*80:].any(),'Wrong V42 growth')
+    elif arch=='F':
+        count = len(p['species'])
+        readout = w[:,4251136:-2*count]
+        require(readout.any() and (w[:,-2*count:-count]==1).all() and not w[:,-count:].any(),
+                'Wrong FACTO-S readout, scale or shift initialization')
     else:
         hidden,features = (128,119) if arch=='S' else (256,393)
         require(not w[:,-len(p['species'])*(hidden+features):].any(),'Changed initial MIRAP readouts')
@@ -287,6 +303,9 @@ def audit(folder,anchor,model,n,seed,arch,code,p,m,order):
         require(header==initial and all(not np.array_equal(a,b) for a,b in zip(w,trained)),'Inactive training or changed stats')
         if arch=='B':
             require(all(r[-128*80:].any() for r in trained),'Inactive ACE mixer')
+        elif arch=='F':
+            require(all(not np.array_equal(a,b[4251136:-2*count]) for a,b in zip(readout,trained)),
+                    'Inactive FACTO-S readout')
         else:
             require(all(r[-len(p['species'])*features:].any() for r in trained),'Inactive MIRAP linear readout')
     text = (folder/'train.log').read_text()
@@ -351,7 +370,10 @@ def run_group(root,pkg,group,args,p,m,order,identity,anchor,model,anchor_digest)
         cmd = commands(n,seed,sm,arch,code,pkg=pkg)
         save(folder/'commands.json',cmd)
         print('LAUNCH',name,flush=True)
-        execute(folder,cmd['train'],'train.log')
+        train = cmd['train']
+        if arch=='F':
+            train = ['/usr/bin/time','-f','%e %M','-o','usage.txt',*train]
+        execute(folder,train,'train.log')
         header,curve = audit(folder,anchor,model,n,seed,arch,code,p,m,order)
         for tag,argv in cmd.items():
             if tag!='train':
@@ -410,6 +432,10 @@ def review(prepared,p,m,orders,*,root=ROOT,pkg=PKG,tiers=TIERS,group=cells,archi
                 work = [(r['s1_edges'],r['s2_edges']) for r in fit['curve']]
                 require(geometry.setdefault(arch,work)==work and
                         (n!=16384 or files['epoch-32.loupf']==files['final.loupf']),'Different graph or snapshot')
+                if arch=='F':
+                    wall,rss = (folder/'usage.txt').read_text().split()
+                    require('usage.txt' in files and fit['curve'][-1]['train_s']<=float(wall)<math.inf and
+                            int(rss)>0,'Missing elapsed time or process peak RSS')
                 fits[name] = sha(path)
             require(set(starts)==set(architectures),'Missing architecture')
         require(len(e0)==1,'Different E0 within tier')

@@ -1,23 +1,37 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""MIRAP-M capacity probe on signed S29 C/P cells (arXiv:2612.16718)."""
+"""Nested C/P extensions: MIRAP-M and FACTO-S reconstruction (arXiv:2612.16718, 2611.03276v2)."""
 import argparse
+from dataclasses import dataclass
 import os
 from pathlib import Path
 
 import ceiling as c
 from ceiling import require, pinned, read, save, sha
 
-ROOT = c.HOME/'loup-f3r-medium-run-v1'
-PKG = c.HOME/'loup-f3r-kernel/mirap47'
 CONTROL = '28bf079bf885ae65c3406c08559cec3a13e81136e31ba04b6d9648cac718b760'
+M_RELEASE = 'eaafa5618866956eda23caa0d23969793a87f080ab606fb74a9167a8ba928114'
 TIERS = (16384,2048)
 WORK = ('epoch','updates','structures','atoms','s1_edges','s2_edges','tail_edges')
 
 
-def cells(n,seed):
-    for code in ('CP' if seed%2==0 else 'PC'):
-        yield f'M-{code}-{n}-{seed}','M',code
+@dataclass(frozen=True)
+class Trial:
+    name: str
+    arch: str
+    pkg: Path
+
+    @property
+    def root(self):
+        return c.HOME/f'loup-f3r-{self.name}-run-v1'
+
+    def cells(self,n,seed):
+        for code in ('CP' if seed%2==0 else 'PC'):
+            yield f'{self.arch}-{code}-{n}-{seed}',self.arch,code
+
+
+MEDIUM = Trial('medium','M',c.HOME/'loup-f3r-kernel/mirap47')
+FACTO = Trial('facto','F',c.HOME/'loup-f3r-kernel/facto48')
 
 
 def reference():
@@ -27,7 +41,14 @@ def reference():
     return release,before
 
 
-def controls():
+def binding(trial,before):
+    result = dict(controls=CONTROL,orders=before['orders'],runner=sha(Path(__file__)),shared=sha(Path(c.__file__)))
+    if trial==FACTO:
+        result['medium'] = M_RELEASE
+    return result
+
+
+def controls(trial):
     # Read-only reconstruction with the shared reader, never republish to the old root.
     release,before = reference()
     build = before['build']
@@ -39,21 +60,28 @@ def controls():
     for n in TIERS:
         for seed in c.SEEDS:
             require(c.draws(n,seed)==orders[f'{n}-{seed}'],'Wrong original permutation')
-    save(ROOT/'controls.json',dict(controls=CONTROL,orders=before['orders'],runner=sha(Path(__file__)),
-                                  shared=sha(Path(c.__file__))))
+    if trial==FACTO:
+        medium = read(MEDIUM.root/'results/medium.json',M_RELEASE)
+        p = read(MEDIUM.root/'prepared.json',medium['prepared'])
+        for key,file in [('runner','medium.py'),('shared','ceiling.py')]:
+            pinned(MEDIUM.root/'tools/loup_f3r_screen'/file,p[key])
+        build = p['build']
+        require(build==c.package(build['pin'],build['sums'],build['qa'],pkg=MEDIUM.pkg) and
+                p['orders']==before['orders'] and p['data']==before['data'] and
+                summarize(MEDIUM,medium['prepared'],p,orders,release,m)==medium,'Changed M controls')
+    save(trial.root/'controls.json',binding(trial,before))
 
 
-def prepare(args):
+def prepare(trial,args):
     release,before = reference()
-    signed = read(ROOT/'controls.json',args.replay)
-    require(signed==dict(controls=CONTROL,orders=before['orders'],runner=sha(Path(__file__)),
-                        shared=sha(Path(c.__file__))), 'Different replay')
-    build = c.package(args.pin,args.sums,args.qa,pkg=PKG)
-    names = [name for n in TIERS for s in c.SEEDS for name,_,_ in cells(n,s)]
+    signed = read(trial.root/'controls.json',args.replay)
+    require(signed==binding(trial,before),'Different replay')
+    build = c.package(args.pin,args.sums,args.qa,pkg=trial.pkg)
+    names = [name for n in TIERS for s in c.SEEDS for name,_,_ in trial.cells(n,s)]
     require(len(set(names))==12 and not set(names).intersection(release['fits']),'Wrong scope')
-    (ROOT/'runs').mkdir()
-    (ROOT/'orders.json').symlink_to(pinned(c.ROOT/'orders.json',before['orders']))
-    save(ROOT/'prepared.json',dict(**signed,replay=args.replay,build=build,names=names,
+    (trial.root/'runs').mkdir()
+    (trial.root/'orders.json').symlink_to(pinned(c.ROOT/'orders.json',before['orders']))
+    save(trial.root/'prepared.json',dict(**signed,replay=args.replay,build=build,names=names,
          data=before['data'],species=before['species']))
 
 
@@ -63,9 +91,9 @@ def device(gpu):
     return name,driver,cap
 
 
-def compare(release,fit):
-    key = 'S'+fit['name'][1:]
-    small = read(c.ROOT/'runs'/key/'fit.json',release['fits'][key])
+def compare(release,fit,root=c.ROOT,arch='S'):
+    key = arch+fit['name'][1:]
+    small = read(root/'runs'/key/'fit.json',release['fits'][key])
     require(device(fit['gpu'])==device(small['gpu']) and fit['sm']==small['sm'] and
             fit['anchor']==small['anchor'] and fit['header']['e0']==small['header']['e0'],
             'Changed paired hardware class, reference or anchor')
@@ -74,7 +102,7 @@ def compare(release,fit):
     return fit['gpu']==small['gpu']
 
 
-def run(args,p,m,orders,release):
+def run(trial,args,p,m,orders,release):
     n,seed = args.n,args.seed
     key = f'{n}-{seed}'
     directory = c.ROOT/'anchors'/key
@@ -82,29 +110,37 @@ def run(args,p,m,orders,release):
         pinned(directory/name,digest)
     for stem in ('eval',f'fit-{n}'):
         pinned(c.DATA/(stem+'.xyz'),m['files'][stem+'.xyz']['sha256'])
-    for name,_,_ in cells(n,seed):
-        require(name in p['names'] and not (ROOT/'runs'/name).exists(),'Existing or unapproved cell')
+    for name,_,_ in trial.cells(n,seed):
+        require(name in p['names'] and not (trial.root/'runs'/name).exists(),'Existing or unapproved cell')
     original = 'S-C-'+key
     base = read(c.ROOT/'runs'/original/'fit.json',release['fits'][original])
     require(device(args.gpu)==device(base['gpu']),'Different accelerator class')
     anchor,model = c.load_anchor(directory,n,seed,base['sm'],p)
     identity = c.admit(args,p)
-    c.run_group(ROOT,PKG,cells(n,seed),args,p,m,orders[key],identity,anchor,model,
+    c.run_group(trial.root,trial.pkg,trial.cells(n,seed),args,p,m,orders[key],identity,anchor,model,
                 release['anchors'][key]['anchor.loupf'])
 
 
-def report(args,p,orders,release):
-    result = c.review(args.prepared,p,c.dataset(p['data']),orders,root=ROOT,pkg=PKG,
-                      tiers=TIERS,group=cells,architectures='M')
+def summarize(trial,prepared,p,orders,release,m):
+    result = c.review(prepared,p,m,orders,root=trial.root,pkg=trial.pkg,
+                      tiers=TIERS,group=trial.cells,architectures=trial.arch)
     require(len(result['fits'])==12 and all(a==release['anchors'][k] for k,a in result['anchors'].items()),
             'Incomplete pairs or changed anchor metadata')
-    same = {k:compare(release,read(ROOT/'runs'/k/'fit.json',v)) for k,v in result['fits'].items()}
-    (ROOT/'results').mkdir()
-    save(ROOT/'results/medium.json',dict(**result,controls=CONTROL,same_device=same))
+    fits = {k:read(trial.root/'runs'/k/'fit.json',v) for k,v in result['fits'].items()}
+    result.update(controls=CONTROL,same_device={k:compare(release,f) for k,f in fits.items()})
+    if trial==FACTO:
+        medium = read(MEDIUM.root/'results/medium.json',M_RELEASE)
+        result.update(medium=M_RELEASE,same_medium={k:compare(medium,f,MEDIUM.root,'M') for k,f in fits.items()})
+        result['resources'] = {}
+        for k,f in fits.items():
+            wall,rss = (trial.root/'runs'/k/'usage.txt').read_text().split()
+            result['resources'][k] = dict(train_s=f['curve'][-1]['train_s'],wall_s=float(wall),peak_kib=int(rss))
+    return result
 
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument('--facto',action='store_true',help='Use the separate FACTO-S reconstruction release')
     sub = cli.add_subparsers(dest='stage',required=True)
     sub.add_parser('controls')
     pre = sub.add_parser('prepare')
@@ -118,29 +154,31 @@ def main():
     launch.add_argument('gpu')
     sub.add_parser('report').add_argument('prepared')
     args = cli.parse_args()
-    require(Path.cwd()==ROOT and os.environ['TMPDIR']==os.environ['HOME']==str(ROOT),'Private workspace')
+    trial = FACTO if args.facto else MEDIUM
+    root = trial.root
+    require(Path.cwd()==root and os.environ['TMPDIR']==os.environ['HOME']==str(root),'Private workspace')
     require(args.stage=='run' or os.environ.get('CUDA_VISIBLE_DEVICES')=='','CPU only')
     pinned(c.GUARD,c.GUARD_SHA)
     if args.stage=='controls':
-        controls()
+        controls(trial)
         return
     if args.stage=='prepare':
-        prepare(args)
+        prepare(trial,args)
         return
-    p = read(ROOT/'prepared.json',args.prepared)
-    pinned(Path(__file__),p['runner'])
-    pinned(Path(c.__file__),p['shared'])
-    pinned(ROOT/'controls.json',p['replay'])
+    p = read(root/'prepared.json',args.prepared)
     release,before = reference()
-    require(p['controls']==CONTROL and p['orders']==before['orders'] and p['data']==before['data'] and
-            p['species']==before['species'],'Different historical inputs')
-    orders = read(ROOT/'orders.json',p['orders'])
+    replay = read(root/'controls.json',p['replay'])
+    require(replay==binding(trial,before) and all(p[k]==v for k,v in replay.items()) and
+            p['data']==before['data'] and p['species']==before['species'],'Different historical inputs')
+    orders = read(root/'orders.json',p['orders'])
     build = p['build']
-    require(build==c.package(build['pin'],build['sums'],build['qa'],pkg=PKG),'Changed M package')
+    require(build==c.package(build['pin'],build['sums'],build['qa'],pkg=trial.pkg),'Changed package')
     if args.stage=='run':
-        run(args,p,read(c.DATA/'manifest.json',p['data']),orders,release)
+        run(trial,args,p,read(c.DATA/'manifest.json',p['data']),orders,release)
     else:
-        report(args,p,orders,release)
+        result = summarize(trial,args.prepared,p,orders,release,c.dataset(p['data']))
+        (root/'results').mkdir()
+        save(root/'results'/f'{trial.name}.json',result)
 
 
 if __name__=='__main__':
