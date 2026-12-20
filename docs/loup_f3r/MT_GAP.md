@@ -1,5 +1,19 @@
 # MIRAP-S: matched TRAIN and development errors
 
+**MIRAP-S lost about as much on seen TRAIN configurations as on development.** Every seed had higher force error on both sides than either control. The paired intervals show a clear loss on each side, but neither resolves a change in the DEV−TRAIN gap. The disadvantage is already present in the fit to these visited examples; it is not confined to transfer. This does not distinguish an architectural limit from the effect of this recipe or optimization budget on MIRAP-S.
+
+[Signed estimates, prediction hashes and parity checks](mt_gap.json) · [MIRAP-S reference](https://arxiv.org/abs/2612.16718)
+
+| Equal updates, force RMSE (meV/Å) | DEV | TRAIN | DEV−TRAIN |
+|---|---:|---:|---:|
+| RT | 206.16 | 207.89 | −1.73 |
+| BT | 202.62 | 204.80 | −2.17 |
+| MT | 214.43 | 216.89 | −2.47 |
+| MT−BT | +11.80 [9.93, 13.71] | +12.10 [10.05, 14.20] | −0.29 [−2.90, 2.25] |
+| MT−RT | +8.27 [6.39, 10.08] | +9.01 [6.99, 11.07] | −0.74 [−3.25, 1.75] |
+
+All 72 MT epoch orders matched the signed T proof. Each fit used 98,304 updates; each matched TRAIN configuration appeared seven or eight times, for 14,582 / 14,604 / 14,606 exact visits by seed. The seed 44 fit moved to another device of the same model and driver before training. This comparison makes no timing claim. Maximum absolute force-component discrepancy against signed long120 predictions on the matched DEV sites was below 5.73 × 10⁻⁶ eV/Å. Independent scalar sums reproduced both MT RMSE values to within 10⁻⁸ meV/Å.
+
 ## Fixed comparison
 
 Use only terminal EMA, the exact E24 T stream and seeds 42/43/44. Compare MT (V46) against BT (V44) and RT (V42). Reuse [the signed historical rotation probe](ROTATE_GAP.md) without rematching. CT has a [development comparison](CT.md) but no corresponding signed paired TRAIN residuals; do not score additional fits. The primary architecture screen remains separate. These probes are not used to select a model or checkpoint.
