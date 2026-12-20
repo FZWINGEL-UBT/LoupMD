@@ -3185,6 +3185,75 @@ private:
     bool open_ = false, own_graph_ = false;
 };
 
+// Opt-in LOUP_L2_PERSIST_X=1: attach a capped L2 persisting access-policy window
+// (<= 12 MiB so Ada 48 MiB / 5060 Ti 32 MiB L2 keeps >= 20 MiB for table slabs)
+// covering the first non-first-hidden layer's x0(+x1) across kernel nodes of the
+// captured force graph.
+static void apply_l2_persist_x(LoupHandle* h, cudaGraph_t graph) {
+#if !defined(__HIP_PLATFORM_AMD__) && !defined(LOUP_HIP)
+    static const bool enabled = []() {
+        const char* e = std::getenv("LOUP_L2_PERSIST_X");
+        return e && e[0] && e[0] != '0';
+    }();
+    if (!enabled || !h || !h->gen || !graph) return;
+
+    const void* base_ptr = nullptr;
+    size_t num_bytes = 0;
+    if (!h->gen->l2_persist_x_range(&base_ptr, &num_bytes) || !base_ptr || num_bytes == 0) return;
+
+    int dev = 0;
+    cudaDeviceProp prop{};
+    if (cudaGetDevice(&dev) != cudaSuccess || cudaGetDeviceProperties(&prop, dev) != cudaSuccess) {
+        (void)cudaGetLastError();
+        return;
+    }
+    if (prop.persistingL2CacheMaxSize <= 0 || prop.accessPolicyMaxWindowSize <= 0) return;
+
+    constexpr size_t kCapBytes = 12ull << 20;  // 12 MiB cap
+    const size_t max_persist = std::min<size_t>(kCapBytes, (size_t)prop.persistingL2CacheMaxSize);
+    const size_t persist_bytes = std::min(num_bytes, max_persist);
+    const size_t win_bytes = std::min(persist_bytes, (size_t)prop.accessPolicyMaxWindowSize);
+    if (win_bytes == 0) return;
+
+    if (cudaDeviceSetLimit(cudaLimitPersistingL2CacheSize, persist_bytes) != cudaSuccess) {
+        (void)cudaGetLastError();
+        return;
+    }
+
+    size_t num_nodes = 0;
+    if (cudaGraphGetNodes(graph, nullptr, &num_nodes) != cudaSuccess || num_nodes == 0) {
+        (void)cudaGetLastError();
+        return;
+    }
+    std::vector<cudaGraphNode_t> nodes(num_nodes);
+    if (cudaGraphGetNodes(graph, nodes.data(), &num_nodes) != cudaSuccess) {
+        (void)cudaGetLastError();
+        return;
+    }
+
+    cudaKernelNodeAttrValue attr{};
+    attr.accessPolicyWindow.base_ptr = const_cast<void*>(base_ptr);
+    attr.accessPolicyWindow.num_bytes = win_bytes;
+    attr.accessPolicyWindow.hitRatio = 1.0f;
+    attr.accessPolicyWindow.hitProp = cudaAccessPropertyPersisting;
+    attr.accessPolicyWindow.missProp = cudaAccessPropertyStreaming;
+
+    for (cudaGraphNode_t node : nodes) {
+        cudaGraphNodeType type{};
+        if (cudaGraphNodeGetType(node, &type) != cudaSuccess || type != cudaGraphNodeTypeKernel) {
+            (void)cudaGetLastError();
+            continue;
+        }
+        if (cudaGraphKernelNodeSetAttribute(node, cudaKernelNodeAttributeAccessPolicyWindow, &attr) != cudaSuccess) {
+            (void)cudaGetLastError();
+        }
+    }
+#else
+    (void)h;
+    (void)graph;
+#endif
+}
+
 static int ensure_force_graph(LoupHandle* h, int compute_stress) {
     h->last_pass_stress = compute_stress != 0;  // every launch of the force graph comes through here first
     if (h->force_graph_exec && h->force_graph_stress == compute_stress) return 0;
@@ -3213,6 +3282,7 @@ static int ensure_force_graph(LoupHandle* h, int compute_stress) {
     record_force_pass(h, compute_stress);
     CUDA_CHECK(cap.end(&h->force_graph));
     plan_dbg("after the capture");
+    apply_l2_persist_x(h, h->force_graph);
     CUDA_CHECK(cudaGraphInstantiate(&h->force_graph_exec, h->force_graph, nullptr, nullptr, 0));
     plan_dbg("after the instantiation");
     h->force_graph_stress = compute_stress;

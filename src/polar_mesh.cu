@@ -306,6 +306,29 @@ __global__ LOUP_HIP_BOUNDS(128) void pm_kfwd_kernel(PmeP p, const double* b0, co
     F[t] = cpx<C>(K1 * zx, K1 * zy);
 }
 
+// Fused 2-channel features: evaluates kpoint, B, K0, K1 once for both batched channels (ch = 0, 1).
+// Bit-exact with launching pm_kfwd_kernel twice on (F, X0) and (F + half, X0 + half).
+template <class C>
+__global__ LOUP_HIP_BOUNDS(128) void pm_kfwd2_kernel(PmeP p, long long half, const double* b0, const double* b1,
+                                                     const double* b2, C* __restrict__ F, C* __restrict__ X0) {
+    const long long t = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= half) return;
+    double k[3], k2, B, w;
+    const bool in = kpoint(t, p, b0, b1, b2, k, k2, B, w);
+    double K0 = 0.0, K1 = 0.0;
+    if (in) {
+        const double base = p.FC * B / (p.vol * k2);
+        K0 = base * exp(-0.5 * k2 * (p.sd2 + p.sf2[0]));
+        K1 = base * exp(-0.5 * k2 * (p.sd2 + p.sf2[1]));
+    }
+    const double z0x = F[t].x, z0y = F[t].y;
+    const double z1x = F[t + half].x, z1y = F[t + half].y;
+    X0[t] = cpx<C>(K0 * z0x, K0 * z0y);
+    F[t] = cpx<C>(K1 * z0x, K1 * z0y);
+    X0[t + half] = cpx<C>(K0 * z1x, K0 * z1y);
+    F[t + half] = cpx<C>(K1 * z1x, K1 * z1y);
+}
+
 // energy: E += w C |F|^2 / 2, C = FC B e_d^2 / (vol k^2); F <- C F (in place: its inverse is dE/dQ)
 template <class C>
 __global__ LOUP_HIP_BOUNDS(128) void pm_kenergy_kernel(PmeP p, const double* b0, const double* b1, const double* b2, C* __restrict__ F,
@@ -358,6 +381,50 @@ __global__ LOUP_HIP_BOUNDS(128) void pm_kbwd_kernel(PmeP p, const double* b0, co
         (out ? out : G0)[t] = cpx<C>(K0 * g0.x + K1 * g1.x, K0 * g0.y + K1 * g1.y);
     }
     if (virial) flush6(v, virial);
+}
+
+// Fused 2-channel features reverse: evaluates kpoint, B, K0, K1 once for both batched channels (ch = 0, 1)
+// and accumulates both channels' radial virial in FP64 with a single flush6.
+template <class C>
+__global__ LOUP_HIP_BOUNDS(128) void pm_kbwd2_kernel(PmeP p, long long half, const double* b0, const double* b1,
+                                                     const double* b2, const C* __restrict__ F,
+                                                     const C* __restrict__ G0, double* __restrict__ virial,
+                                                     C* __restrict__ out) {
+    const long long t = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    double v[6] = {0, 0, 0, 0, 0, 0};
+    if (t < half) {
+        double k[3], k2, B, w;
+        const bool in = kpoint(t, p, b0, b1, b2, k, k2, B, w);
+        const double2 g00 = make_double2(G0[t].x, G0[t].y);
+        const double2 g01 = make_double2(G0[t + half].x, G0[t + half].y);
+        const double2 g10 = make_double2(G0[t + 2 * half].x, G0[t + 2 * half].y);
+        const double2 g11 = make_double2(G0[t + 3 * half].x, G0[t + 3 * half].y);
+        double K0 = 0.0, K1 = 0.0;
+        if (in) {
+            const double base = p.FC * B / (p.vol * k2);
+            K0 = base * exp(-0.5 * k2 * (p.sd2 + p.sf2[0]));
+            K1 = base * exp(-0.5 * k2 * (p.sd2 + p.sf2[1]));
+            if (virial) {
+                const double2 f0 = make_double2(F[t].x, F[t].y);
+                const double2 f1 = make_double2(F[t + half].x, F[t + half].y);
+                radial_virial(w * K0 * (f0.x * g00.x + f0.y * g00.y + f1.x * g10.x + f1.y * g10.y),
+                              p.sd2 + p.sf2[0], k, k2, v);
+                radial_virial(w * K1 * (f0.x * g01.x + f0.y * g01.y + f1.x * g11.x + f1.y * g11.y),
+                              p.sd2 + p.sf2[1], k, k2, v);
+            }
+        }
+        out[t] = cpx<C>(K0 * g00.x + K1 * g01.x, K0 * g00.y + K1 * g01.y);
+        out[t + half] = cpx<C>(K0 * g10.x + K1 * g11.x, K0 * g10.y + K1 * g11.y);
+    }
+    if (virial) flush6(v, virial);
+}
+
+inline bool pm_halfspace_fuse_on() {
+    static const bool on = []() {
+        const char* env = std::getenv("LOUP_POLAR_MESH_HALFSPACE");
+        return !(env && env[0] == '0');
+    }();
+    return on;
 }
 
 inline unsigned nblk(long long n, int b = 128) { return (unsigned)((n + b - 1) / b); }
@@ -562,8 +629,12 @@ void PolarMesh::features(cudaStream_t st, int N, const unsigned* fracu, const fl
                 pm_spread_kernel<P, R><<<nblk(N), 128, 0, st>>>(N, p, fracu, q, 8, 4, c_.d0, c_.d1, grid + pts);
                 PCF(PR::fwd(api, plan_f2_, grid, F));
                 auto* G1 = static_cast<C*>(G1_);
-                pm_kfwd_kernel<C><<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F, G1);
-                pm_kfwd_kernel<C><<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F + half, G1 + half);
+                if (pm_halfspace_fuse_on()) {
+                    pm_kfwd2_kernel<C><<<nblk(half), 128, 0, st>>>(p, half, bmod_[0], bmod_[1], bmod_[2], F, G1);
+                } else {
+                    pm_kfwd_kernel<C><<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F, G1);
+                    pm_kfwd_kernel<C><<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F + half, G1 + half);
+                }
                 PCF(PR::inv(api, plan_b2_, G1, grid));
                 PCF(PR::inv(api, plan_b2_, F, grid + 2 * pts));
                 for (int ch = 0; ch < 2; ++ch) {
@@ -670,8 +741,12 @@ void PolarMesh::features_bwd(cudaStream_t st, int N, const unsigned* fracu, cons
                                                                     grid + (size_t)(2 * ch + 1) * pts);
                 }
                 PCF(PR::fwd(api, plan_f4_, grid, G0));
-                pm_kbwd_kernel<C><<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F, G0, G0 + half, virial, G1);
-                pm_kbwd_kernel<C><<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F + half, G0 + 2 * half, G0 + 3 * half, virial, G1 + half);
+                if (pm_halfspace_fuse_on()) {
+                    pm_kbwd2_kernel<C><<<nblk(half), 128, 0, st>>>(p, half, bmod_[0], bmod_[1], bmod_[2], F, G0, virial, G1);
+                } else {
+                    pm_kbwd_kernel<C><<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F, G0, G0 + half, virial, G1);
+                    pm_kbwd_kernel<C><<<nblk(half), 128, 0, st>>>(p, bmod_[0], bmod_[1], bmod_[2], F + half, G0 + 2 * half, G0 + 3 * half, virial, G1 + half);
+                }
                 PCF(PR::inv(api, plan_b2_, G1, grid));
                 for (int ch = 0; ch < 2; ++ch) {
                     O::template gather<1>(st, N, p, fracu, grid + (size_t)ch * pts, q, 8, 4 * ch, c_.d0, c_.d1,

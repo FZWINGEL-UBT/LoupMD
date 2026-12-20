@@ -4653,4 +4653,23 @@ void GenericModel::record(const GenericPassInputs& in) {
     if (!edge_done) assemble_edges(true);
 }
 
+bool GenericModel::l2_persist_x_range(const void** base_ptr, size_t* num_bytes) const {
+    if (!base_ptr || !num_bytes || N_ <= 0) return false;
+    for (const GenericLayer* L : layers_) {
+        if (!L || L->first_hidden || !L->x[0] || L->C_x <= 0) continue;
+        const char* base = reinterpret_cast<const char*>(L->x[0]);
+        const size_t x0_bytes = (size_t)N_ * (size_t)dimL(0) * (size_t)L->C_x * sizeof(float);
+        const char* end = base + x0_bytes;
+        if (L->lmax_x >= 1 && L->x[1]) {
+            const char* x1_end = reinterpret_cast<const char*>(L->x[1]) +
+                                 (size_t)N_ * (size_t)dimL(1) * (size_t)L->C_x * sizeof(float);
+            if (x1_end > base && x1_end > end) end = x1_end;
+        }
+        *base_ptr = base;
+        *num_bytes = static_cast<size_t>(end - base);
+        return *num_bytes > 0;
+    }
+    return false;
+}
+
 }  // namespace loup

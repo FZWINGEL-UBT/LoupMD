@@ -460,6 +460,9 @@ public:
     // keeps the fastest. -1: no pass recorded for this system yet (call again later); 0: unchanged; 1: a variant
     // changed (captured graphs must be re-recorded).
     int tune_conv_variants(cudaStream_t st);
+    // Opt-in L2 residency window (LOUP_L2_PERSIST_X=1): returns the device base
+    // pointer and byte span covering the first non-first-hidden layer's x0(+x1).
+    bool l2_persist_x_range(const void** base_ptr, size_t* num_bytes) const;
 private:
     struct ConvTuneArgs {
         bool valid = false;
