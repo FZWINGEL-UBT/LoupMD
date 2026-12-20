@@ -66,9 +66,16 @@ def score(args,mt,bt,pairs,sites,order,base):
         dev = load(HOME/'loup-f3r-mature/development/mt-e72/mt_development_e72.json',args.development)
         folder = Path('predictions72')
         proof = load(folder/'predictions.json',args.predictions)
-        require(dev['training']['training_report']==proof['training']==args.training and
-                dev['engine']==run['build']['pin'] and proof['driver']==digest(driver) and
-                proof['dose']==args.dose and proof['script']==digest(short.PREDICT),'different H72 release')
+        audit = dev['training']
+        require(audit['training_report']==proof['training']==args.training and
+                audit['prepared']==run['prepared'] and audit['graph']==run['graph'] and
+                audit['mt24']==mt['development'] and audit['bt72']==bt['development'] and
+                proof['driver']==digest(driver) and proof['dose']==args.dose and
+                proof['script']==digest(short.PREDICT),'different H72 release')
+        for name in run['fits']:
+            point = HOME/'loup-f3r-mature/development/mt-e72'/name/'72/inference.json'
+            native = load(point,dev['points'][name]['72']['receipt'])
+            require(native['binaries']==run['build']['builds']['86']['binaries'],'changed DEV binaries')
         checks = residuals(errors[3],folder,proof,ref,original,dev,run)
         result = paired(ARMS,errors[:,:,order],sites[order],contrasts=CONTRASTS)
     else:
