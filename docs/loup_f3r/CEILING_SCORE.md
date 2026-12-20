@@ -89,3 +89,90 @@ Require all 192 CSV-derived full-panel RMSEs to agree with the rounded
 native logs within 0.01 meV/Å. `transfer.numeric_condition` is the
 predeclared triage outcome, not permission to launch. Optional energy
 sidecars have no effect on the scores or the gate.
+
+## Result: better held-out forces under P, no resolved shift in the gap
+
+[Full paired scores](ceiling_score.json) · [Signed fit inventory](ceiling.json)
+
+**P passed the numerical gate for the transfer diagnostic.** All three seeds
+improved held-out force RMSE and energy RMSE for each architecture. P
+reduced pooled energy RMSE by 41.8% (B) and 45.7% (S), but **raised**
+stress RMSE by 0.46 and 0.58 meV/Å³ respectively. The gate is not an
+overall ranking: neither model improved on every metric.
+
+### 16,384 FIT frames, 4,096 updates, 32 visits
+
+| Architecture, recipe | FIT F RMSE / MAE | Holdout F RMSE / MAE | Holdout energy RMSE | Holdout stress RMSE |
+|---|---:|---:|---:|---:|
+| B, C | 161.49 / 119.27 | 371.42 / 222.71 | 107.36 | 36.17 |
+| B, P | 168.85 / 111.12 | 356.06 / 211.81 | 62.50 | 36.62 |
+| S, C | 208.52 / 144.98 | 323.31 / 191.89 | 87.50 | 35.98 |
+| S, P | 220.18 / 142.66 | 309.33 / 182.32 | 47.55 | 36.55 |
+
+| Held-out force contrast (meV/Å) | ΔRMSE [95%] | ΔMAE [95%] |
+|---|---:|---:|
+| P−C, B | −15.36 [−20.27, −10.10] | −10.90 [−12.40, −9.40] |
+| P−C, S | −13.98 [−18.05, −10.02] | −9.57 [−10.72, −8.44] |
+| S−B, C | −48.11 [−55.96, −39.94] | −30.83 [−33.04, −28.59] |
+| S−B, P | −46.74 [−53.71, −39.55] | −29.49 [−31.51, −27.48] |
+| (S−B)P − (S−B)C | +1.37 [−6.04, 8.50] | +1.33 [−0.39, 3.18] |
+
+S had **higher FIT RMSE but lower holdout RMSE** than B with either
+recipe. P also raised FIT RMSE (+7.36 B, +11.66 S) while reducing FIT
+MAE. This distinguishes fitting the training configurations from scoring
+new ones within this sample. The direction of S−B on this small OMat24
+holdout differs from the [full T study](DATA.md#horizon-result-both-improve-no-resolved-narrowing).
+Those studies differ in data, support, head mix, exposure and schedule;
+the difference cannot be attributed to scale alone.
+
+### Size and exposure
+
+Entries are force RMSE (meV/Å) on the **same 256 core / same 2,048
+holdout**. At 32 visits the update counts grow with the tier. At 4,096
+updates the smaller tiers repeat examples more often.
+
+| FIT size | Updates | B C | S C | B P | S P |
+|---|---:|---:|---:|---:|---:|
+| 256 | 64 | 970.04 / 1840.44 | 2262.26 / 2375.84 | 1225.68 / 1802.45 | 2345.54 / 2436.33 |
+| 256 | 4096 | 0.25 / 1592.05 | 0.60 / 1359.75 | 1.75 / 1485.27 | 1.70 / 1339.85 |
+| 2048 | 512 | 152.67 / 938.69 | 281.57 / 660.36 | 150.15 / 841.39 | 310.83 / 640.19 |
+| 2048 | 4096 | 4.77 / 912.40 | 41.02 / 711.52 | 8.68 / 834.36 | 67.36 / 637.94 |
+| 16384 | 4096 | 158.93 / 371.42 | 202.26 / 323.31 | 162.95 / 356.06 | 211.19 / 309.33 |
+
+Both models nearly interpolated 256 frames without approaching their
+larger-tier holdout errors. At fixed updates, both increases in FIT size
+reduced holdout RMSE for all four columns (all eight paired intervals
+below zero). More visits at fixed size did not always help: S C at 2,048
+went from 660.36 to 711.52 on the holdout while improving on the core.
+This is not evidence for a hard limit on either architecture.
+
+### Other preregistered contrasts
+
+Held-out ΔRMSE in meV/Å, 16,384 tier, relative to C unless specified.
+Each row changes the stated recipe component, not a separately tuned
+learning-rate schedule.
+
+| Change | B [95%] | S [95%] |
+|---|---:|---:|
+| W: weights | +1.72 [−1.85, 5.45] | −1.15 [−4.68, 2.25] |
+| R: robust shape | −19.65 [−23.92, −14.69] | −12.83 [−16.75, −8.36] |
+| N: reduction and target | +115.70 [99.80, 134.40] | +198.30 [166.10, 233.68] |
+| O: refresh 8 | −1.07 [−4.28, 2.18] | +0.60 [−3.60, 4.64] |
+| A: LR multiplier 1.0 | +10.78 [6.99, 15.14] | +6.83 [3.02, 11.59] |
+| X: P plus refresh 8 | −12.65 [−17.74, −7.40] | −11.61 [−16.33, −6.61] |
+| X−P: refresh 8 under P | +2.70 [−1.07, 6.96] | +2.37 [−1.49, 6.55] |
+
+R alone improved force RMSE in both models. N alone hurt both, especially
+S. W lowered energy RMSE to 70.00 / 53.62 meV/atom without a resolved
+force RMSE gain. Neither refresh comparison resolved a force RMSE benefit.
+These component effects do not add linearly to P.
+
+**Verification.** Scorer `cbc21e3fdf`, TRAIN `88a4bb1b03d1…`, signed fits
+`28bf079bf885…`, score `ebc945999401…`. The seed-42 large-tier continuation
+`77bb6f676895…` preserved all seven signed fits and covered exactly the
+nine untouched cells on the same GPU, anchor and per-architecture starts.
+All 72 fits and 192 exports passed; maximum discrepancy from native force
+RMSE was 0.00494 meV/Å. CPU replay reproduced the receipt. Independent
+recomputation with the original `rotate_effects.force` estimator matched
+the two primary P−C contrasts and interaction (both metrics, limits and
+seed deltas) to within 10⁻¹⁰ meV/Å.
