@@ -1106,6 +1106,14 @@ __device__ __forceinline__ void b2p_bilinear_fwd_bwd(
 // ============================================================================
 // 3. Flat Mini-Batch GPU Buffers & Model Scratch
 // ============================================================================
+// Training policy, not part of the checkpoint. Wu et al., arXiv:2612.16718,
+// Eq. S29: absolute errors, virial per atom, counts of labelled frames/sites.
+struct Objective {
+    bool absolute = false;
+    bool virial_atom = false;
+    bool atoms = false;
+};
+
 template <typename Real>
 struct DevBatch {
     int B = 0, N = 0, E1 = 0, E2 = 0, Et = 0;
@@ -1129,6 +1137,9 @@ struct DevBatch {
     std::vector<int> h_e1i, h_e1j, h_e1f, h_e2i, h_e2j, h_e2f, h_eti, h_etj, h_etf;
     std::vector<Real> h_e1d, h_e2d, h_etd, h_Fref;
     std::vector<int> h_fn, h_fhd, h_hE, h_hF, h_hS;
+    // Include nE, nF, nW in the existing transfer. A captured launch then
+    // observes the current masks even when B and N don't change on replay.
+    const int* labels() const { return fr_n + B; }
     std::vector<Real> h_fw, h_fv, h_Eref, h_Sref;
 
     ~DevBatch() { free_all(); }
@@ -1153,7 +1164,7 @@ struct DevBatch {
         };
         if (nB > cap_B) {
             cap_B = std::max<size_t>(nB, cap_B * 3 / 2 + 8);
-            realloc_buf(fr_n, cap_B); realloc_buf(fr_hd, cap_B);
+            realloc_buf(fr_n, cap_B + 3); realloc_buf(fr_hd, cap_B);
             realloc_buf(fr_hasE, cap_B); realloc_buf(fr_hasF, cap_B); realloc_buf(fr_hasS, cap_B);
             realloc_buf(fr_w, cap_B); realloc_buf(fr_vol, cap_B);
             realloc_buf(fr_Eref, cap_B); realloc_buf(fr_Sref, 6 * cap_B);
@@ -1191,7 +1202,8 @@ struct DevBatch {
         h_Fref.clear();
         h_fhd.resize(B);
         if constexpr (!FeaturesOnly) {
-            h_fn.resize(B); h_hE.resize(B); h_hF.resize(B); h_hS.resize(B);
+            h_fn.resize(B + 3); h_hE.resize(B); h_hF.resize(B); h_hS.resize(B);
+            h_fn[B] = h_fn[B+1] = h_fn[B+2] = 0;
             h_fw.resize(B); h_fv.resize(B); h_Eref.resize(B); h_Sref.assign(6 * B, Real(0));
         }
 
@@ -1219,6 +1231,9 @@ struct DevBatch {
                 h_fn[b] = fr.n;
                 h_hE[b] = fr.has_E ? 1 : 0; h_hF[b] = fr.has_F ? 1 : 0; h_hS[b] = fr.has_S ? 1 : 0;
                 h_fw[b] = Real(fr.weight); h_fv[b] = Real(fr.vol);
+                h_fn[B] += h_hE[b];
+                h_fn[B+1] += fr.has_F ? fr.n : 0;
+                h_fn[B+2] += fr.has_S && h_fv[b] > Real(1e-9);
                 h_Eref[b] = Real((fr.has_E ? fr.E : 0.0) - e0_sum - fr.E_zbl);
                 if (fr.has_S && fr.vol > 1e-9) {
                     double s6[6] = {fr.S[0], fr.S[4], fr.S[8], fr.S[1], fr.S[2], fr.S[5]};
@@ -3905,9 +3920,13 @@ __global__ void k_g1_loss_and_seeds(
     Real* __restrict__ u_at_out,        // [3 * N] -dL/dF_i
     Real* __restrict__ U_fr_out,        // [6 * B] dL/dW6_fr (with off-diags halved for symmetric matvec!)
     int force_sites, Real force_huber, Real pressure_huber,
-    const int* __restrict__ fr_hd, int delta_head, Real center_weight)
+    const int* __restrict__ fr_hd, int delta_head, Real center_weight,
+    Objective objective, const int* labels)
 {
     const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    // Preserve the native sum (B times the batch mean) before global clipping.
+    // Label counts are unweighted; a branch with zero labels never divides.
+    auto sign = [](Real x) { return Real((x > 0) - (x < 0)); };
     // Frame energies & stresses
     if (tid < B) {
         Real wf = fr_w[tid];
@@ -3915,31 +3934,44 @@ __global__ void k_g1_loss_and_seeds(
         if (fr_hasE[tid] && wE > Real(0)) {
             Real invN = Real(1) / Real(fr_n[tid]);
             Real de = (E_pred[tid] - E_ref[tid]) * invN;
-            atomicAdd(loss_out, (double)(wf * wE * de * de));
-            lamE = Real(2) * wf * wE * de * invN;
+            if (objective.atoms) wE *= Real(B) / Real(labels[0]);
+            if (objective.absolute) {
+                atomicAdd(loss_out, double(wf * wE * fabs(de)));
+                lamE = wf * wE * sign(de) * invN;
+            } else {
+                atomicAdd(loss_out, (double)(wf * wE * de * de));
+                lamE = Real(2) * wf * wE * de * invN;
+            }
         }
         hat_E_out[tid] = Dual<Real>(Real(1), lamE);
 
         if (fr_hasS[tid] && wS > Real(0) && fr_vol[tid] > Real(1e-9)) {
-            Real invV = Real(1) / fr_vol[tid];
+            Real invD = Real(1) / (objective.virial_atom ? Real(fr_n[tid]) : fr_vol[tid]);
+            if (objective.atoms) wS *= Real(B) / Real(labels[2]);
             Real sc = wf * wS / Real(6);
             // Project the diagonal residual onto the hydrostatic direction.
             // Robustify only that mode; never downweight shear, E or F with it.
             Real mean=0, hydro=0;
             if (pressure_huber>0) {
                 for (int k=0;k<3;++k) mean+=W6_pred[6*tid+k]-W6_ref[6*tid+k];
-                mean*=invV/Real(3);
+                mean*=invD/Real(3);
                 Real r=sqrt(pressure_huber*pressure_huber+mean*mean);
                 hydro=mean*(pressure_huber/r);
                 atomicAdd(loss_out,double(Real(3)*sc*mean*mean*(Real(2)*pressure_huber/(r+pressure_huber))));
             }
             // Voigt-6: {xx, yy, zz, xy, xz, yz}; off-diag stress terms count once each in 6-comp MSE
             for (int k = 0; k < 6; ++k) {
-                Real ds = (W6_pred[6*tid + k] - W6_ref[6*tid + k]) * invV;
-                if (k<3) ds-=mean;
-                atomicAdd(loss_out, (double)(sc * ds * ds));
-                if (k<3) ds+=hydro;
-                Real dL_dWk = Real(2) * sc * ds * invV;
+                Real ds = (W6_pred[6*tid + k] - W6_ref[6*tid + k]) * invD;
+                Real dL_dWk;
+                if (objective.absolute) {
+                    atomicAdd(loss_out, double(sc * fabs(ds)));
+                    dL_dWk = sc * sign(ds) * invD;
+                } else {
+                    if (k<3) ds-=mean;
+                    atomicAdd(loss_out, (double)(sc * ds * ds));
+                    if (k<3) ds+=hydro;
+                    dL_dWk = Real(2) * sc * ds * invD;
+                }
                 // Since W_xy = sum gx*dy and U_fr*d uses U[3]*(gx*dy + gy*dx) -> use 0.5 for symmetric off-diag!
                 // Wait: W_xy is symmetric by rotational invariance, so (0.5*dL_dWxy)*(gx*dy + gy*dx) = dL_dWxy * W_xy!
                 U_fr_out[6*tid + k] = (k < 3) ? dL_dWk : (Real(0.5) * dL_dWk);
@@ -3953,9 +3985,21 @@ __global__ void k_g1_loss_and_seeds(
         int fi = atom_fr[tid];
         if (fr_hasF[fi] && wF > Real(0)) {
             Real wf = fr_w[fi];
-            Real inv3N = Real(1) / (Real(3) * Real(force_sites ? force_sites : fr_n[fi]));
+            Real sites = Real(force_sites ? force_sites : fr_n[fi]);
             Real df[3];
             for (int d = 0; d < 3; ++d) df[d] = F_pred[3*tid + d] - F_ref[3*tid + d];
+            if (objective.absolute) {
+                // Vector norm, not RMS or three componentwise absolute errors.
+                Real r;
+                if constexpr (std::is_same_v<Real,float>) r = norm3df(df[0],df[1],df[2]);
+                else r = norm3d(df[0],df[1],df[2]);
+                Real scale = wf * wF * (objective.atoms ? Real(B)/Real(labels[1]) : Real(1)/sites);
+                atomicAdd(loss_out, double(scale * r));
+                for (int d=0; d<3; ++d)
+                    u_at_out[3*tid+d] = r == Real(0) ? Real(0) : -scale * (df[d] / r);
+                return;
+            }
+            Real inv3N = objective.atoms ? Real(B)/(Real(3)*Real(labels[1])) : Real(1)/(Real(3)*sites);
             Real scale = wf * wF * inv3N;
             Real center_grad[3] = {};
             if (delta_head >= 0 && fr_hd[fi] == delta_head) {
@@ -4003,6 +4047,7 @@ public:
     Vocab vocab;
 
     // Optimizer-run settings, deliberately not part of the inference checkpoint.
+    Objective objective;
     int force_sites = 0;
     int delta_head = -1; // training only; requires PairedDraw, never serialized
     Real center_weight = 0;
@@ -4989,7 +5034,7 @@ public:
             batch.fr_n, batch.fr_hasE, batch.fr_hasF, batch.fr_hasS,
             batch.fr_w, batch.fr_vol, d_E, batch.fr_Eref, d_W6, batch.fr_Sref,
             batch.atom_fr, d_F, batch.at_Fref, lp, d_hatEd, d_u_at, d_U_fr, force_sites, force_huber, pressure_huber,
-            batch.fr_hd, delta_head, center_weight);
+            batch.fr_hd, delta_head, center_weight, objective, batch.labels());
 
         if (zero_grad) LFG1_CUDA_CHECK(cudaMemsetAsync(d_gP, 0, (size_t)cfg.off.total * sizeof(Real)));
         if (cfg.mirap_s) return eval_mirap<Dual<Real>>(batch,d_P,true,false);

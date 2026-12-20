@@ -147,8 +147,8 @@ PerHeadEval evaluate_frames_chunked(
     return out;
 }
 
-static void print_per_head(const char* split, const PerHeadEval& ev, const Vocab& vocab) {
-    if (vocab.n_heads <= 1) return;
+static void print_per_head(const char* split, const PerHeadEval& ev, const Vocab& vocab, bool timed_fit=false) {
+    if (vocab.n_heads <= 1 && !timed_fit) return;
     for (int h = 0; h < vocab.n_heads; ++h) {
         const auto& m = ev.by_head[h];
         if (m.n_e == 0 && m.n_f == 0) continue;
@@ -1039,7 +1039,8 @@ static bool run_single_gradcheck(const GradCheckCase& tc) {
             batch.fr_n, batch.fr_hasE, batch.fr_hasF, batch.fr_hasS,
             batch.fr_w, batch.fr_vol, model.d_E, batch.fr_Eref, model.d_W6, batch.fr_Sref,
             batch.atom_fr, model.d_F, batch.at_Fref, model.d_loss, model.d_hatEd, model.d_u_at, model.d_U_fr,
-            model.force_sites, model.force_huber, model.pressure_huber, batch.fr_hd, model.delta_head, model.center_weight);
+            model.force_sites, model.force_huber, model.pressure_huber, batch.fr_hd, model.delta_head, model.center_weight,
+            model.objective, batch.labels());
         double L = 0.0;
         LFG1_CUDA_CHECK(cudaMemcpy(&L, model.d_loss, sizeof(double), cudaMemcpyDeviceToHost));
         return L;
@@ -1389,6 +1390,9 @@ struct TrainOpts {
     int soap_refresh = 10;
     double wd = 0.0;
     double wE = 1.0, wF = 20.0, wS = 5.0;
+    Objective objective;
+    bool init_only = false;
+    int save_epoch = 0;
     int force_sites = 0;
     double force_huber = 0;
     std::string paired_head;
@@ -1438,6 +1442,8 @@ static void print_usage(FILE* out) {
         "  --init-trunk  PATH                Transfer by Z/head-name into dataset-defined target vocab\n"
         "  --save-ckpt   PATH                Save final (live+EMA) checkpoint at end of training\n"
         "  --save-epochs PREFIX              With --eval-every 1, save PREFIX<epoch>.loupf incl. 0\n"
+        "  --save-epoch N                    Limit --save-epochs to 0 and evaluation epoch N\n"
+        "  --init-only                       Fresh TRAIN-only V42 anchor in --save-ckpt, zero updates\n"
         "  --save-best   PATH                Save best-valid-EMA checkpoint whenever valid F improves (needs --valid-head)\n"
         "  --check-gate0a-parity             Gate0A FP16-LUT parity check (p_dim=14, sw prod/arith only; failure is fatal)\n"
         "  --timing                          Opt-in wall-time prints (off by default)\n"
@@ -1495,7 +1501,10 @@ static void print_usage(FILE* out) {
         "  --soap-center                     Track centered variance in each SOAP direction (equal betas only)\n"
         "  --soap-audit                      Report pre-guard excesses at validation boundaries (equal betas only)\n"
         "  --unary-weight X  Multiply TRAIN loss for single-element structures after fitting E0 (default 1)\n"
-        "  --force-sites N   Fixed force denominator 3*N instead of 3*n_atoms (0: per frame)\n"
+        "  --loss-shape squared|absolute     E and Voigt components; forces: norm^2/3 or norm\n"
+        "  --stress-unit stress|virial-atom  Divide the six virial errors by volume or atom count\n"
+        "  --force-reduction frame|atoms     atoms: B times labelled means (E,W frames; F atoms)\n"
+        "  --force-sites N                   In frame mode divide force sum by N (0: actual sites)\n"
         "  --paired-forces NAME=delta|absolute|control   Group displacement pairs on one TRAIN head; even batch\n"
         "  --keep-replay-e0  With --init-trunk, keep energy offsets on unchanged heads, not clones\n"
         "  --pair-center-weight C   Retain 0..1 of the pair-mean squared error in delta mode (default 0)\n"
@@ -1613,6 +1622,8 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--init-trunk") { if (!mark("init-trunk")) return false; const char* v = take_value(); if (!v) return false; opt.init_trunk = v; }
         else if (a == "--save-ckpt") { if (!mark("save-ckpt")) return false; const char* v = take_value(); if (!v) return false; opt.save_ckpt = v; }
         else if (a == "--save-epochs") { if (!mark("save-epochs")) return false; const char* v=take_value(); if (!v || !*v) return false; opt.save_epochs=v; }
+        else if (a == "--save-epoch") { if (!mark("save-epoch") || !take_int(opt.save_epoch)) return false; }
+        else if (a == "--init-only") { if (!mark("init-only")) return false; opt.init_only=true; }
         else if (a == "--save-best") { if (!mark("save-best")) return false; const char* v = take_value(); if (!v) return false; opt.save_best = v; }
         else if (a == "--s1-kind") { if (!mark("s1-kind")) return false; if (!take_int(opt.cfg.s1_kind)) return false; }
         else if (a == "--s1-regime") { if (!mark("s1-regime")) return false; if (!take_int(opt.cfg.s1_regime)) return false; }
@@ -1696,6 +1707,22 @@ static bool parse_cli(int argc, char** argv, TrainOpts& opt, std::string& err) {
         else if (a == "--wE") { if (!mark("wE")) return false; if (!take_double(opt.wE)) return false; }
         else if (a == "--wF") { if (!mark("wF")) return false; if (!take_double(opt.wF)) return false; }
         else if (a == "--unary-weight") { if (!mark("unary-weight") || !take_double(opt.unary_weight)) return false; }
+        else if (a == "--loss-shape" || a == "--stress-unit" || a == "--force-reduction") {
+            if (!mark(a.c_str()+2)) return false;
+            const char* v=take_value();
+            if (!v) return false;
+            auto choice = [&](bool& setting, const char* off, const char* on) {
+                if (std::strcmp(v,off) && std::strcmp(v,on))
+                    return fail(a+" requires "+off+" or "+on);
+                setting = !std::strcmp(v,on);
+                return true;
+            };
+            if (a == "--loss-shape") {
+                if (!choice(opt.objective.absolute,"squared","absolute")) return false;
+            } else if (a == "--stress-unit") {
+                if (!choice(opt.objective.virial_atom,"stress","virial-atom")) return false;
+            } else if (!choice(opt.objective.atoms,"frame","atoms")) return false;
+        }
         else if (a == "--force-sites") { if (!mark("force-sites") || !take_int(opt.force_sites)) return false; }
         else if (a == "--paired-forces") {
             std::string mode;
@@ -1768,8 +1795,29 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (path_clash(opt.save_ckpt, opt.save_best)) return fail("--save-ckpt and --save-best must be different files");
     if (path_clash(opt.save_ckpt, opt.init_trunk)) return fail("--save-ckpt must differ from --init-trunk (would overwrite the transfer source)");
     if (path_clash(opt.save_best, opt.init_trunk)) return fail("--save-best must differ from --init-trunk");
-    if (!opt.save_epochs.empty() && opt.eval_every!=1)
-        return fail("--save-epochs requires --eval-every 1");
+    if (has("save-epoch")) {
+        if (opt.save_epochs.empty() || !has("epochs") || opt.save_epoch<1 || opt.save_epoch>opt.epochs ||
+            opt.eval_every<1 || (opt.save_epoch%opt.eval_every && opt.save_epoch!=1 && opt.save_epoch!=opt.epochs))
+            return fail("--save-epoch requires --save-epochs and an evaluation epoch in 1..--epochs");
+    } else if (!opt.save_epochs.empty() && opt.eval_every!=1)
+        return fail("--save-epochs requires --eval-every 1 or a selected --save-epoch");
+
+    if (opt.init_only) {
+        if (!c.valid_site_joint() || c.freeze_s1 || opt.pair_noise!=0.1 ||
+            opt.train_heads.empty() || opt.save_ckpt.empty())
+            return fail("--init-only needs fresh V42 --pair-noise 0.1, --train-head and --save-ckpt");
+        // No transfer, external references, held-out rows or optimizer settings
+        // in a TRAIN-only initializer. Share the regular model initialization.
+        static const std::set<std::string> init_flags = {
+            "init-only","train-head","save-ckpt","seed","batch","timing","data-threads",
+            "s1-kind","s1-regime","p-dim","sw-mode","coll","tail-k","tail-rc","basis-r2",
+            "warp1","warp2","zbl","rc1","rc2","shell-phase","H1","H-exp","k2","message-pass",
+            "spline-knots","spline-degree","site-rank","refine","pair-noise","ordered",
+            "chemical-mix","tensor-rank","site-joint","angular-transport"
+        };
+        for (const auto& f : opt.explicit_flags)
+            if (!init_flags.count(f)) return fail("--init-only cannot be combined with --"+f);
+    }
 
     if (c.s1_kind < 0 || c.s1_kind > 5) return fail("--s1-kind must be in 0..5");
     if (c.s1_kind==5 && !c.valid_spline())
@@ -1901,6 +1949,13 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
     if (!(opt.unary_weight>0 && std::isfinite(opt.unary_weight)))
         return fail("--unary-weight must be finite and positive");
     if (opt.force_sites < 0) return fail("--force-sites must be >= 0");
+    if (opt.objective.atoms && opt.force_sites)
+        return fail("--force-reduction atoms requires --force-sites 0");
+    if (opt.objective.virial_atom && !opt.wS)
+        return fail("--stress-unit virial-atom requires nonzero --wS");
+    if ((opt.objective.absolute || opt.objective.virial_atom || opt.objective.atoms) &&
+        (opt.force_huber || opt.pressure_huber || !opt.paired_head.empty()))
+        return fail("alternate loss recipes cannot be combined with Huber or paired-force modes");
     if (has("pair-center-weight") &&
         (!opt.paired_delta || !(opt.center_weight>=0 && opt.center_weight<=1)))
         return fail("--pair-center-weight requires --paired-forces NAME=delta and a weight in [0,1]");
@@ -1949,7 +2004,8 @@ static bool validate_cli(const TrainOpts& opt, std::string& err) {
         if (has("save-ckpt") || has("save-best") || has("save-epochs"))
             return fail("checkpoint outputs are not allowed in --load-ckpt evaluation mode (evaluation never writes checkpoints)");
         static const char* kTrain[] = {"freeze-s1","batch","epoch-samples","balance-low","protect-tail","eval-every","skip-train-eval","lr","lr-final","beta1","beta2","ema",
-                                       "soap-lr-mult","soap-refresh","wd","wE","wF","wS","unary-weight","pair-basis","force-sites","force-huber","pressure-huber","draw-seed","active-caution","active-soap","soap-guard","soap-center","soap-audit"};
+                                       "soap-lr-mult","soap-refresh","wd","wE","wF","wS","unary-weight","pair-basis","force-sites","force-huber","pressure-huber","draw-seed","active-caution","active-soap","soap-guard","soap-center","soap-audit",
+                                       "loss-shape","stress-unit","force-reduction","save-epoch"};
         for (const char* f : kTrain)
             if (has(f)) return fail(std::string("--") + f + " is a training flag and is not allowed in --load-ckpt evaluation mode");
     }
@@ -3298,6 +3354,7 @@ int main(int argc, char** argv) {
                 sizeof(TrainReal) == 8 ? "FP64" : "FP32", prop.name, prop.major, prop.minor);
     if (load_eval) std::printf("[Mode] --load-ckpt EVAL-ONLY (checkpoint vocab+geometry govern; no training, no checkpoint writes)\n");
     else if (load_resume) std::printf("[Mode] resume training from --load-ckpt (explicit --epochs %d)\n", opt.epochs);
+    else if (opt.init_only) std::puts("[Mode] TRAIN-only V42 initialization");
     else if (!opt.init_trunk.empty()) std::printf("[Mode] fresh target vocab + --init-trunk transfer\n");
     else if (opt.smoke) std::printf("[Mode] --smoke synthetic\n");
     else std::printf("[Mode] fresh training\n");
@@ -3308,6 +3365,7 @@ int main(int argc, char** argv) {
     // strictly against it (unseen species/head = error). --init-trunk/fresh: the
     // training datasets define the target vocab.
     LoupFModel<TrainReal> model;
+    model.objective = opt.objective;
     model.force_sites = opt.force_sites;
     model.force_huber = TrainReal(opt.force_huber);
     model.pressure_huber = TrainReal(opt.pressure_huber);
@@ -3607,6 +3665,15 @@ int main(int argc, char** argv) {
         std::printf("\n");
     }
 
+    if (opt.init_only) {
+        if (path_exists(opt.save_ckpt) || !model.save_ckpt(opt.save_ckpt)) {
+            std::fprintf(stderr,"error: --init-only needs a new, writable --save-ckpt path\n");
+            return 1;
+        }
+        std::printf("[InitOnly] epoch=0 updates=0 path=%s\n",opt.save_ckpt.c_str());
+        return 0;
+    }
+
     PairBasis<TrainReal> basis;
     if (opt.pair_basis) {
         const auto& c=model.cfg;
@@ -3718,14 +3785,14 @@ int main(int argc, char** argv) {
         have_ev0 = true;
         std::printf("[Epoch   0] Valid E=%.2f meV/at  F=%.2f meV/A  S=%.3f meV/A^3\n",
                     ev0.overall.e_rmse_mev_at, ev0.overall.f_rmse_mev_a, ev0.overall.s_rmse_mev_a3);
-        print_per_head("Valid", ev0, vocab);
+        print_per_head("Valid", ev0, vocab, opt.timing && !load_eval);
     } else if (!train_frames.empty()) {
         ev0 = evaluate_frames_chunked(model, train_frames, model.d_P, ev_batch, 32);
         check_eval_finite(ev0, "train");
         have_ev0 = true;
         std::printf("[Epoch   0] Train E=%.2f meV/at  F=%.2f meV/A  S=%.3f meV/A^3 (no valid set; train metrics are not validation)\n",
                     ev0.overall.e_rmse_mev_at, ev0.overall.f_rmse_mev_a, ev0.overall.s_rmse_mev_a3);
-        print_per_head("Train", ev0, vocab);
+        print_per_head("Train", ev0, vocab, opt.timing);
     }
 
     bool smoke_ok = true;
@@ -3747,6 +3814,10 @@ int main(int argc, char** argv) {
         if (opt.active_soap) std::puts("[SOAP] hold zero-gradient matrices");
         if (opt.soap_guard) std::puts("[SOAP] unit bound on projected steps");
         if (opt.soap_center) std::puts("[SOAP] centered projected variance");
+        std::printf("[Recipe] shape=%s stress_unit=%s force_reduction=%s force_sites=%d wE=%.9g wF=%.9g wS=%.9g clip=%.9g soap_refresh=%d soap_lr_mult=%.9g\n",
+                    opt.objective.absolute ? "absolute":"squared",opt.objective.virial_atom ? "virial-atom":"stress",
+                    opt.objective.atoms ? "atoms":"frame",opt.force_sites,opt.wE,opt.wF,opt.wS,
+                    soap.cfg.grad_clip,soap.cfg.soap_refresh,soap.cfg.soap_lr_mult);
         if (opt.active_caution || has_flag("draw-seed"))
             std::printf("[Schedule] seed=%llu draw_seed=%llu active_caution=%d\n",
                         (unsigned long long)opt.seed,(unsigned long long)draw,int(opt.active_caution));
@@ -3769,7 +3840,7 @@ int main(int argc, char** argv) {
         }
 
         auto snapshot = [&](int ep) {
-            if (opt.save_epochs.empty()) return true;
+            if (opt.save_epochs.empty() || (opt.save_epoch && ep && ep!=opt.save_epoch)) return true;
             const auto path=opt.save_epochs+std::to_string(ep)+".loupf";
             if (path_exists(path) || path==opt.save_best || path==opt.save_ckpt || !model.save_ckpt(path)) {
                 std::fprintf(stderr,"error: --save-epochs needs a new, writable path: %s\n",path.c_str());
@@ -3901,9 +3972,9 @@ int main(int argc, char** argv) {
                                 ep,global_step,1LL*ep*samples,atoms,edges1,edges2,edges_tail,train_only_sec);
                 if (ep == opt.epochs) final_metrics = last.overall;
                 if (opt.timing && have_valid && !opt.skip_train_eval)
-                    print_per_head("Train", evt, vocab);
+                    print_per_head("Train", evt, vocab, true);
                 if (ep == opt.epochs || opt.skip_train_eval || opt.timing)
-                    print_per_head(have_valid ? "Valid" : "Train", last, vocab);
+                    print_per_head(have_valid ? "Valid" : "Train", last, vocab, opt.timing);
                 if (!snapshot(ep)) { cudaFree(d_ep_loss); return 1; }
                 if (opt.timing) train_start = std::chrono::steady_clock::now();
             }

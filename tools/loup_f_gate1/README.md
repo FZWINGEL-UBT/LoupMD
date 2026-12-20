@@ -155,6 +155,67 @@ shared one) via `--init-trunk`. This applies to shared elements; the
 target E0 is still refit. The frozen gate-0 kernel probes only the reciprocal pair
 branch; use `loup_f_md --mode check` for end-to-end force and stress parity.
 
+### Matched objectives and initialization
+
+Training-only choices do not change checkpoint formats, EMA evaluation,
+the conservative force law or the definition of reported RMSEs. Omit the
+options below for the original quadratic, frame-reduced stress loss.
+`[Recipe]` records the effective settings. For the weighted analogue of
+[Wu et al., Eq. S29 and Table S1](https://arxiv.org/abs/2612.16718) use:
+
+```
+--loss-shape absolute --stress-unit virial-atom --force-reduction atoms
+--force-sites 0 --wE 20 --wF 20 --wS 5
+```
+
+* `--loss-shape squared` squares energy error per atom, each of six
+  independent stress or virial errors and force components (site squared
+  norm divided by three). `absolute` uses scalar absolute values and the
+  **Euclidean norm of each site's three-vector**, not component MAE. At
+  exact agreement the subgradient is zero. Average the six tensor
+  components once each. Nondefault modes exclude Huber and paired losses.
+* `--stress-unit stress` divides virial errors by volume (eV/Å³);
+  `virial-atom` divides by atom count (eV/atom). Energy is always per
+  atom (eV/atom); force errors are in eV/Å, before applying the loss.
+* `--force-reduction frame` sums the labelled frame terms. Divide the
+  sum of site penalties in each frame by its own atom count or by the
+  fixed `--force-sites N` when N is positive. No site is sampled.
+  `atoms` requires `--force-sites 0`: multiply the energy and tensor
+  sums by B over the corresponding labelled frame count, and the sum of
+  force penalties by B over all force-labelled atoms. B is the actual
+  batch size, including a partial final batch. Missing terms are skipped.
+  Counts are unweighted; apply each head × frame weight once.
+* This gives **B times** the labelled batch mean before the unchanged
+  global norm clip of one. This is not the paper's optimizer. Under
+  centered blocked SOAP + cautious AMSGrad, `--soap-refresh 8` instead
+  of 32 isolates basis refresh; `--soap-lr-mult 1` instead of 1.5 at
+  unchanged refresh isolates the matrix-to-fallback step ratio.
+
+To compare treatments on a **new TRAIN subset**, first create an unfrozen
+V42 anchor with the ordered V35 geometry below, `--site-joint 1
+--pair-noise 0.1 --init-only --train-head omat24=TRAIN.xyz --seed 42
+--batch 128 --save-ckpt anchor.loupf`. Use a new path and no other split,
+external scale, load, transfer, schedule or loss options. This fits E0,
+force scale and feature statistics on TRAIN, writes identical initial
+live and EMA values and exits before optimizer registration. Then train
+from that anchor with `--load-ckpt anchor.loupf --epochs N`, the same
+seed and TRAIN set, and either `--ace-backbone 1` or `--mirap-s 1`.
+MIRAP-S takes the vocabulary and E0 only and computes its own S12 once.
+For **already paired** runs, load the appropriate V44 or V46 epoch-zero
+file directly, without growth flags. This retains the original frozen
+statistics and restarts the optimizer, not a continuation of its moments.
+
+`--save-epochs PREFIX --save-epoch 32 --eval-every 32` with explicit
+`--epochs` saves only epochs 0 and 32. The selected epoch must be an
+evaluation epoch. `--save-ckpt PATH` still writes the final state.
+Without `--save-epoch`, per-epoch snapshots still require `--eval-every 1`.
+
+`loup_f_forces CHECKPOINT HEAD PANEL.xyz --energy-residuals NEW.csv`
+also writes signed predicted-minus-labelled eV/atom (`frame,atoms,residual_eV_atom`)
+from the same EMA pass. Supply energy labels in addition to forces. The
+ordinary force CSV stays on stdout. Never use development or validation
+residuals to fit reference adjustments.
+
 ### Standalone MIRAP-S on the two-source corpus (experimental LOUPFV46)
 
 Use `--mirap-s 1 --load-ckpt G-42/epoch-0.loupf --seed 42 --epochs N`
