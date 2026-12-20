@@ -245,7 +245,7 @@ def signed(args, visits):
     return models
 
 
-def idle():
+def idle(*,capability='8.9'):
     def query(field):
         return subprocess.check_output(['nvidia-smi','--query-'+field,'--format=csv,noheader,nounits'],
                                        text=True).strip()
@@ -253,7 +253,7 @@ def idle():
     other = query('compute-apps=pid,used_gpu_memory')
     print(socket.gethostname(),state,'idle' if not other else 'occupied',flush=True)
     _,sm,util,free = state.split(', ')
-    if other or sm!='8.9' or int(util)!=0 or int(free)<14336:
+    if other or sm!=capability or int(util)!=0 or int(free)<14336:
         sys.exit(75)
 
 

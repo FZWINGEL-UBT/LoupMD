@@ -17,6 +17,7 @@ from rotate_gap import records
 BINARY_RELEASE = 'eaafa5618866956eda23caa0d23969793a87f080ab606fb74a9167a8ba928114'
 M_GAP = 'fcf3fc71e614228bd3b022d62eb7be5321a10d69b06774eb643313f09da5884e'
 M_ARCHIVE = HOME/'loup-f3r-medium-gap-v1'
+HELD = '7243014908c51b808e7fb6a1a76260763b6fb024fbdc32f74c245b06fb034432'
 ARMS = ('B','S','M','F')
 CONTRASTS = {'S-B':(-1,1),'M-S':(0,-1,1),'M-B':(-1,0,1),
              'F-M':(0,0,-1,1),'F-B':(-1,0,0,1),'F-S':(0,-1,0,1)}
@@ -123,6 +124,12 @@ def main():
         historical.study(mt['training'],dose)
     else:
         inputs = study(args.training,dose,mt,trial,args.build)
+        if args.facto:
+            held = load(HOME/'loup-f3r-facto-gap-v1/facto_gap_held.json',HELD)
+            require(Path.cwd()==HOME/'loup-f3r-facto-gap-sm86-v1' and
+                    held['training']==args.training and held['build']==args.build and
+                    held['pool']==old.POOL and held['pairs']==old.PAIRS and
+                    digest(inputs[0])==held['dev_forces'],'not the same-device FT supplement')
         if args.stage=='predict':
             reader['predict'](args,*inputs[:2],panels={'matched':old.PROBE/'pool.xyz'})
             return
@@ -145,9 +152,10 @@ def main():
         if args.facto:
             log = Path('guard.log')
             before,inside = (json.loads(line) for line in log.read_text().splitlines() if line.startswith('{'))
-            require(before==inside and inside['host']=='leto' and inside['sm']=='89' and
-                    inside['binaries']['loup_f_forces']==digest(inputs[0]),'different FT dispatch')
-            extra.update(runtime=inside,guard=digest(log))
+            require(before==inside and inside['host']=='trillian' and inside['sm']=='86' and
+                    inside['binaries']['loup_f_forces']==held['dev_forces'] and
+                    args.development==held['development'],'different FT dispatch')
+            extra.update(runtime=inside,guard=digest(log),held=HELD,scope='same-device supplement')
         proof,checks = predictions(trial,Path.cwd(),vars(args),inputs,ref,original,errors[-1])
     effects = {k:w+(0,)*(n-len(w)) for k,w in CONTRASTS.items() if len(w)<=n}
     result = paired(ARMS[:n],errors[:,:,order],sites[order],contrasts=effects)

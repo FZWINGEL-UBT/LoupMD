@@ -1,5 +1,27 @@
 # FACTO-S reconstruction: matched fit and transfer on mixed T24
 
+## Held original comparison and prospective supplement
+
+The [original paired run](facto_gap_held.json) on leto (sm89) **failed**
+the RMS parity gate against trillian (sm86) DEV, so it is not scored.
+The model hashes, `omat24` head, site order, species, reference forces and
+pinned QA libraries match. Both the device and batch composition differ:
+the 4,092-frame joined export interleaves TRAIN and DEV, whereas the
+original 3,072-frame OMat24 export is DEV only.
+
+| Seed | RMS (eV/Å) | Max abs (eV/Å) | Matched DEV RMSE shift (meV/Å) |
+|---|---:|---:|---:|
+| 42 | 2.446e−6 | 3.743e−5 | +0.0000101 |
+| 43 | 3.472e−6 | 4.578e−5 | −0.0000242 |
+| 44 | 2.344e−6 | 3.433e−5 | +0.0000046 |
+
+The separate **same-device supplement** uses the exact trillian sm86 DEV
+driver and original paired input, terminal checkpoints and order. The
+original failure stands. Require component RMS <1e−6 eV/Å and maximum
+absolute discrepancy <1e−4 eV/Å for every seed, without changing DEV.
+Compare against the first joined export on the identical panel to
+distinguish device effects from changes in grouping.
+
 **Runtime.** Use the [same QA library environment](FACTO_RUN.md#runtime-admission-amendment-before-scoring)
 for all three terminal calls. The FT prediction runner verifies the pinned
 `facto_loader.py` before and inside the single owner guard. Keep the
@@ -17,4 +39,4 @@ Pool squared scalar residuals over sites and fits before the square root. Report
 
 ## Reproduction
 
-The CPU replay reconstructs the [B/S](mt_gap.json) and [full mixed M](medium_gap.json) estimates, intervals and per-seed changes. It does not substitute the nested monitor for mixed-stream DEV. Use `9b2bb8488e` for the historical M scripts. Use [medium_gap.py](../../tools/loup_f3r_data/medium_gap.py) under the [same private conditions](MEDIUM_GAP.md#reproduction) in the separate `loup-f3r-facto-gap-v1` sibling. Run `--facto controls` on CPU. Only after separate authorization and signed three-fit handoff use `--facto --build BUILD predict --training TRAINING` on an idle, guarded sm89. For CPU parity and analysis use `--facto --build BUILD score --training TRAINING --predictions PREDICTIONS --development DEVELOPMENT`. Arguments are SHA-256 values of `build.json`, `results/facto_e24.json`, `predictions24/predictions.json` and `facto_development_e24.json`.
+The CPU replay reconstructs the [B/S](mt_gap.json) and [full mixed M](medium_gap.json) estimates, intervals and per-seed changes. It does not substitute the nested monitor for mixed-stream DEV. Use `9b2bb8488e` for the historical M scripts and `cae0a16595` for the held sm89 run in `loup-f3r-facto-gap-v1`. Use [medium_gap.py](../../tools/loup_f3r_data/medium_gap.py) under the [same private conditions](MEDIUM_GAP.md#reproduction) in the separate `loup-f3r-facto-gap-sm86-v1` sibling. Run `--facto controls` on CPU. Only after separate authorization and signed three-fit handoff use `--facto --build BUILD predict --training TRAINING` on idle, guarded trillian. For CPU parity and analysis use `--facto --build BUILD score --training TRAINING --predictions PREDICTIONS --development DEVELOPMENT`. Arguments are SHA-256 values of `build.json`, `results/facto_e24.json`, `predictions24/predictions.json` and `facto_development_e24.json`.

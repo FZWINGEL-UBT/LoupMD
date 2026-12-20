@@ -1,0 +1,76 @@
+{
+  "build": "1d9ccfde81898706be5d177f3464cdd2c5f92dbc68dfdb04391e43370ea22188",
+  "dev_forces": "159a8f767d553dcde264404b2f9fe7c5171342d1a4fc12cfd446217c1e1a6b05",
+  "dev_panel": "5690975efd01c58038a437991269d22a8775be46dbe521e1e342fbd6d7291ba8",
+  "development": "1a7cbeb3843ed586af92516bd69dac34631bb5a3ca052142c4ec0f3cbfab01b4",
+  "guard": "e0173ae72de80ac75613d56f93d559b1b6f72aa782170e9a0f4a3ecaf3f8c1c9",
+  "head": "omat24",
+  "pairs": "c6f2ec8e4ee4997b48e99665747b2ace272a9ed4d29843cd970a6b377e7f0860",
+  "points": {
+    "FT-42": {
+      "components": 83163,
+      "final": "a14ac69ed0b2e1e53eab79f2d890bf46da9c3263c2fd3df73dee26c40be3ea21",
+      "match": "795880621fe33e6f24b7f6bbe196d3c19ad65c1f9b40f75d39062c7a798400f0",
+      "max_abs_eVA": 3.743171691894531e-05,
+      "rms_eVA": 2.445589681026547e-06,
+      "shift_meV_A": 1.0099731051482763e-05,
+      "source": "237988ebb4edac9bde420b2f4daa62e567c38f0e72114712a4f91a4daf1814b7"
+    },
+    "FT-43": {
+      "components": 83163,
+      "final": "34ac772541e1109393216b5abefdf8052ebc3a32f6cafc8a1552bf9ac55a25ea",
+      "match": "a98c617d90fec509a57d07c5c3c18beb8267e15183156f9182d04130c3839862",
+      "max_abs_eVA": 4.57763671875e-05,
+      "rms_eVA": 3.4719593608669856e-06,
+      "shift_meV_A": -2.41952678725621e-05,
+      "source": "bcd16ac81bc4c964eeeecd1bfe72e098cd245fe581a5b4f0188fa6f87225cb90"
+    },
+    "FT-44": {
+      "components": 83163,
+      "final": "5cf4d2f95c14964fc0893378022c822de0699efc9751ee29ed8ee082b0ebc162",
+      "match": "bcf594fc8e5f59ef928835ae4f660a1ab009dbeba5819325eea66c66cad232da",
+      "max_abs_eVA": 3.4332275390625e-05,
+      "rms_eVA": 2.343829173349868e-06,
+      "shift_meV_A": 4.558155797251828e-06,
+      "source": "4ac67f3abaf2179570328f46cb183ac183b5a8a6c6941c8356b6d2aaf8bc6989"
+    }
+  },
+  "pool": "d000cf66a4b3f675879a90829f65b85b26cd5c3bb4126c894e942861ec666b39",
+  "predictions": "dd870830a5137ea1b3a437a2d559548c753b0b11d9a1e79469b688368e01e017",
+  "proof": {
+    "dose": "62aa9f49b09064641cd23bb5986ad4e0d25f2e537aa13f6be6b5e3012c7bf876",
+    "driver": "c61e9310d01ef4c5c32d6c16e46afd635de5972f5d2eb318aa8dd63acd980e3e",
+    "files": {
+      "FT-42.matched.csv": "795880621fe33e6f24b7f6bbe196d3c19ad65c1f9b40f75d39062c7a798400f0",
+      "FT-43.matched.csv": "a98c617d90fec509a57d07c5c3c18beb8267e15183156f9182d04130c3839862",
+      "FT-44.matched.csv": "bcf594fc8e5f59ef928835ae4f660a1ab009dbeba5819325eea66c66cad232da"
+    },
+    "host": "leto",
+    "script": "f770bba2a07b8e91977b7ec7c50dc3778d1153dab5e3eec0864514a54a2ac06b",
+    "training": "2c061775c09a5277516eb9adf23e67c0e012972a9aa7c620152df11ecb7de725"
+  },
+  "runtime": {
+    "binaries": {
+      "loup_f_forces": "c61e9310d01ef4c5c32d6c16e46afd635de5972f5d2eb318aa8dd63acd980e3e",
+      "loup_f_md": "02ce443c1b5f17b8f62b086bf1b25ceacced79cd7499640e6b526c92141274d1",
+      "loup_f_train": "c87268eb561dcfa24afacc234afa9b93ddec8b3740c947f4b20fa349c88f7318"
+    },
+    "host": "leto",
+    "libraries": {
+      "libcublas.so.13": "4b884c8d6fd3a30af775172299e5962ead434a71df9e7c608bf02c6fffca1573",
+      "libcublasLt.so.13": "27920274e3f9d3f16df5a35ff611b1ef2eefa6019a2fecc67f3456f4dc9e866d",
+      "libgcc_s.so.1": "5444fbe71e8cfe3bd05cdf2b44bd8c2e553e6e7e276977089b5e4e1a1ceed531",
+      "libstdc++.so.6": "10f0d3c46c070acd4abea2ccf2500ff0ec77e9b90154b82ea2720dba05510cb9"
+    },
+    "library_path": "/mnt/homes/zwingel/benchmark-loup-20261112/prefix/toolchain/lib",
+    "sm": "89",
+    "source": "/mnt/homes/zwingel/loup-f3r-kernel/facto48/src89"
+  },
+  "status": "HOLD: RMS threshold failed; not admitted to scoring",
+  "supplement": "Use the same 2046 pairs and three terminals on trillian sm86, same driver as DEV, unchanged strict thresholds and inference. Report separately. Original gate remains failed.",
+  "thresholds_eVA": {
+    "max_abs": 0.0001,
+    "rms": 1e-06
+  },
+  "training": "2c061775c09a5277516eb9adf23e67c0e012972a9aa7c620152df11ecb7de725"
+}

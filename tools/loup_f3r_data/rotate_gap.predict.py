@@ -60,8 +60,10 @@ def terminals(root,arms,prep,run,csv):
         require(all(r[k]==ref[k] for k in ('draw','uid_fnv','parent_fnv','slot_fnv','low_fnv','atoms')) and
                 int(r['updates'])==4096*int(r['epoch']) and int(r['structures'])==256*int(r['updates']),
                 'different signed native stream')
-    driver = root/'src89/tools/loup_f_gate1/bin/loup_f_forces'
-    pinned(driver,run['build']['builds']['89']['binaries']['loup_f_forces'])
+    # The supplementary FT dispatch must use the exact signed DEV executable.
+    sm = '86' if arms==('FT',) else '89'
+    driver = root/f'src{sm}/tools/loup_f_gate1/bin/loup_f_forces'
+    pinned(driver,run['build']['builds'][sm]['binaries']['loup_f_forces'])
     models = {}
     for arm in arms:
         for seed in old.SEEDS:
@@ -102,12 +104,14 @@ def predict(args,driver,models,*,panels=PANELS):
     dest.mkdir(exist_ok=True)
     pinned(old.GUARD,'4a0dd66cf3efb9ea40f134ca72a54ba8c2739a70735104759d01bd8c50df91e2')
     cmd = ['python3','-B',old.GUARD]
-    if getattr(args,'facto',False):
-        src = HOME/'loup-f3r-facto-e24/src89'
+    facto = getattr(args,'facto',False)
+    if facto:
+        src = HOME/'loup-f3r-facto-e24/src86'
+        require(socket.gethostname()=='trillian','different FT host')
         require(driver==src/'tools/loup_f_gate1/bin/loup_f_forces','different FT prediction driver')
         loader = pinned(src.parent/'tools/loup_f3r_screen/facto_loader.py',
                         '22a842eb910a30fc2b06a0144e1054164e1e26932c8d16b07c57d2e42cc86241')
-        verify = [sys.executable,'-B',loader,'89',src]
+        verify = [sys.executable,'-B',loader,'86',src]
         subprocess.run(verify,check=True)
         cmd.extend([*verify,'--'])
     cmd.extend(['bash','-eC','-c',
@@ -122,7 +126,7 @@ def predict(args,driver,models,*,panels=PANELS):
     for i in range(3):
         if i:
             time.sleep(1)
-        old.idle()
+        old.idle(capability='8.6' if facto else '8.9')
     rc = subprocess.run(cmd).returncode
     if rc:
         sys.exit(rc)
