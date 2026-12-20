@@ -121,8 +121,9 @@ struct GenericLayer {
     // bundle's per-pair tables are byte-identical, as in the MACE-OFF bundles; loup::table_pair)
     int intervals = 0, Q1 = 0, pair_sym = 0;
     int first_hidden = 0, J = 0, K0 = 0;  // layer 0 outer sum over J columns; K0 = S * (J - 1) padded to 16
+    int c0_recv_species = 0;              // R4-MH1-2 (LOUP_L0_QST=1): C0[l] is [S, K0, lin_cols] per receiver species
     int Jt = 0;  // S128: layer 0's table row stride (float4): J, or J - 1 without the density column (kinds 0 / 1)
-    float* C0[4] = {};                    // [K0, lin_cols] (per species when skip_folded)
+    float* C0[4] = {};                    // [K0, lin_cols] (per species when skip_folded or c0_recv_species)
     float* S0[4] = {};                    // [N, 2l+1, K0] (the backward reuses it for dS0)
     int has_sc = 0, sc_species = 0, readout = -1, ro_H = 0, prod_species = 0, prod_segw = 0;
     int skip_folded = 0, ro_folded = 0;
@@ -1014,7 +1015,14 @@ void GenericModel::setup_polar_h2() {
                 if (L->sc_has[l] && !L->sc_species) reg(L->W_sc[l], L->C_in, Co);
                 for (const auto& ex : L->sc_extra[l]) reg(ex.W, L->C_in, Co);
             }
-            if (L->first_hidden && !L->skip_folded) reg(L->C0[l], L->K0, L->lin_cols[l]);
+            if (L->first_hidden && !L->skip_folded) {
+                if (L->c0_recv_species) {
+                    for (int s = 0; s < S_; ++s)
+                        reg(L->C0[l] + (size_t)s * L->K0 * L->lin_cols[l], L->K0, L->lin_cols[l]);
+                } else {
+                    reg(L->C0[l], L->K0, L->lin_cols[l]);
+                }
+            }
             else if (!L->first_hidden) reg(L->W_lin[l], L->n_l3[l] * Cx, L->lin_cols[l]);
             if (L->kind == 4) reg(L->W_2[l], Cm, Cm);
         }
@@ -1247,25 +1255,38 @@ void GenericModel::load(const Bundle& b) {
         for (int l = 0; l < 4; ++l) L->lin_cols[l] = (nl && l == 0) ? 4 * L->C_msg : L->C_msg;
         std::vector<float> c0_pad[4];
         if (L->first_hidden) {
+            L->c0_recv_species = b.has_meta(p + "first_C0_recv") ? mi("first_C0_recv") : 0;
             const int Jp = L->J - 1;
-            std::vector<float> c0_raw[4];
-            bool bias_zero = L->J > 2;
-            for (int l = 0; l < 4; ++l) {
-                const int nc = L->lin_cols[l];
-                c0_raw[l] = b.f32(p + "first_C0_" + std::to_string(l), {S_ * Jp, nc});
-                for (int s = 0; s < S_ && bias_zero; ++s)
-                    for (int j = 0; j < nc; ++j)
-                        if (c0_raw[l][((size_t)s * Jp + Jp - 1) * nc + j] != 0.0f) bias_zero = false;
-            }
-            const int Jp_new = bias_zero ? Jp - 1 : Jp;
-            if (bias_zero) L->J = Jp_new + 1;
-            L->K0 = ((S_ * Jp_new + 15) / 16) * 16;
-            for (int l = 0; l < 4; ++l) {
-                const int nc = L->lin_cols[l];
-                c0_pad[l].assign((size_t)L->K0 * nc, 0.0f);
-                for (int s = 0; s < S_; ++s)
-                    memcpy(&c0_pad[l][(size_t)s * Jp_new * nc], &c0_raw[l][(size_t)s * Jp * nc],
-                           (size_t)Jp_new * nc * sizeof(float));
+            if (L->c0_recv_species) {
+                L->K0 = ((S_ * Jp + 15) / 16) * 16;
+                for (int l = 0; l < 4; ++l) {
+                    const int nc = L->lin_cols[l];
+                    const auto c0_raw = b.f32(p + "first_C0_" + std::to_string(l), {S_, S_ * Jp, nc});
+                    c0_pad[l].assign((size_t)S_ * L->K0 * nc, 0.0f);
+                    for (int r = 0; r < S_; ++r)
+                        memcpy(&c0_pad[l][(size_t)r * L->K0 * nc], &c0_raw[(size_t)r * S_ * Jp * nc],
+                               (size_t)S_ * Jp * nc * sizeof(float));
+                }
+            } else {
+                std::vector<float> c0_raw[4];
+                bool bias_zero = L->J > 2;
+                for (int l = 0; l < 4; ++l) {
+                    const int nc = L->lin_cols[l];
+                    c0_raw[l] = b.f32(p + "first_C0_" + std::to_string(l), {S_ * Jp, nc});
+                    for (int s = 0; s < S_ && bias_zero; ++s)
+                        for (int j = 0; j < nc; ++j)
+                            if (c0_raw[l][((size_t)s * Jp + Jp - 1) * nc + j] != 0.0f) bias_zero = false;
+                }
+                const int Jp_new = bias_zero ? Jp - 1 : Jp;
+                if (bias_zero) L->J = Jp_new + 1;
+                L->K0 = ((S_ * Jp_new + 15) / 16) * 16;
+                for (int l = 0; l < 4; ++l) {
+                    const int nc = L->lin_cols[l];
+                    c0_pad[l].assign((size_t)L->K0 * nc, 0.0f);
+                    for (int s = 0; s < S_; ++s)
+                        memcpy(&c0_pad[l][(size_t)s * Jp_new * nc], &c0_raw[l][(size_t)s * Jp * nc],
+                               (size_t)Jp_new * nc * sizeof(float));
+                }
             }
         }
         if (L->skip_folded) {
@@ -1273,8 +1294,19 @@ void GenericModel::load(const Bundle& b) {
                 const auto wsk = b.f32(p + "W_skip_msg_" + std::to_string(l), {S_, L->C_msg, L->C_msg});
                 const auto wlin = b.f32(p + "W_lin_" + std::to_string(l), {L->n_l3[l] * L->C_x, L->C_msg});
                 L->W_lin[l] = upload(W, fold_species(wlin.data(), L->n_l3[l] * L->C_x, L->C_msg, wsk.data(), S_, L->C_msg));
-                if (L->first_hidden)
-                    L->C0[l] = upload(W, fold_species(c0_pad[l].data(), L->K0, L->C_msg, wsk.data(), S_, L->C_msg));
+                if (L->first_hidden) {
+                    if (L->c0_recv_species) {
+                        std::vector<float> fc0((size_t)S_ * L->K0 * L->C_msg);
+                        for (int r = 0; r < S_; ++r) {
+                            auto sub = fold_mat(c0_pad[l].data() + (size_t)r * L->K0 * L->C_msg, L->K0, L->C_msg,
+                                                wsk.data() + (size_t)r * L->C_msg * L->C_msg, L->C_msg);
+                            memcpy(fc0.data() + (size_t)r * L->K0 * L->C_msg, sub.data(), sub.size() * sizeof(float));
+                        }
+                        L->C0[l] = upload(W, fc0);
+                    } else {
+                        L->C0[l] = upload(W, fold_species(c0_pad[l].data(), L->K0, L->C_msg, wsk.data(), S_, L->C_msg));
+                    }
+                }
             }
         } else {
             for (int l = 0; l < 4; ++l)
@@ -1696,7 +1728,8 @@ void GenericModel::load(const Bundle& b) {
             const bool have_kernels = fused ? (L->prod->ro1c_128 != nullptr && !L->first_hidden)
                                             : (!L->ro_folded && L->prod->fwdc != nullptr);
             CompactLayout cl;
-            if (!(lc && lc[0] == '0') && L->kind == 1 && !L->conv_prune && have_kernels) {
+            if (!(lc && lc[0] == '0') && L->kind == 1 && !L->conv_prune && have_kernels &&
+                !(L->first_hidden && L->c0_recv_species)) {
                 const int C = L->C_msg;
                 std::vector<float> proj[4];
                 int K[4];
@@ -2107,7 +2140,8 @@ void GenericModel::setup_lin_half() {
     }
 #endif
     auto q_h16_layer_ok = [&](const GenericLayer* L) -> bool {
-        if (!want_q_h16_load || L->first_hidden || L->lin_compact || L->skip_folded || L->conv_prune) return false;
+        if (!want_q_h16_load || L->first_hidden || L->lin_compact || L->skip_folded || L->conv_prune || L->density_table)
+            return false;
         if (L->lmax_x != 1 || L->C_x != 128 || L->n_paths != 10 || !L->lp_table4) return false;
         if (L->n_l3[0] != 2 || L->n_l3[1] != 3 || L->n_l3[2] != 3 || L->n_l3[3] != 2) return false;
         if (L->kind == 4 && (!(parts & 1) || !L->h2 || L->C_msg % 128 != 0)) return false;
@@ -2175,9 +2209,24 @@ void GenericModel::setup_lin_half() {
         }
         const int Cx = L->C_x;
         if (L->first_hidden) {
-            for (int l = 0; l < 4; ++l) {
-                if (parts & 8) make(L->hl_flin[l], L->C0[l], L->lin_cols[l], L->K0, true, ex[3]);
-                if (parts & 2) make(L->hl_blin[l], L->C0[l], L->K0, L->lin_cols[l], false, ex[5]);
+            if (L->c0_recv_species) {
+                const int Kh = L->K0;
+                for (int l = 0; l < 4; ++l) {
+                    const int Nc = L->lin_cols[l];
+                    if (!L->C0[l]) continue;
+                    if (parts & 8) L->hs_flin[l].assign(S_, GenericLayer::H2Proj{});
+                    if (parts & 2) L->hs_blin[l].assign(S_, GenericLayer::H2Proj{});
+                    for (int s = 0; s < S_; ++s) {
+                        const float* W = L->C0[l] + (size_t)s * Kh * Nc;
+                        if (parts & 8) make(L->hs_flin[l][s], W, Nc, Kh, true, ex[3]);
+                        if (parts & 2) make(L->hs_blin[l][s], W, Kh, Nc, false, ex[5]);
+                    }
+                }
+            } else {
+                for (int l = 0; l < 4; ++l) {
+                    if (parts & 8) make(L->hl_flin[l], L->C0[l], L->lin_cols[l], L->K0, true, ex[3]);
+                    if (parts & 2) make(L->hl_blin[l], L->C0[l], L->K0, L->lin_cols[l], false, ex[5]);
+                }
             }
             continue;
         }
@@ -3554,7 +3603,7 @@ void GenericModel::record(const GenericPassInputs& in) {
     auto want_l0_m16 = [&](const GenericLayer* L, int& fmt, float& sM) -> bool {
         fmt = 0; sM = 1.0f;
         if (sweep != GenericPassInputs::SweepAll || keep0) return false;
-        if (!L->first_hidden || !L->skip_folded || L->lin_compact || L->density_table || in.features || d_lin_amax_)
+        if (!L->first_hidden || !L->skip_folded || L->kind != 1 || L->lin_compact || L->density_table || in.features || d_lin_amax_)
             return false;
         if (L->C_msg != 128 || !in.gemm_h2_fwd || !in.gemm_h2_rows) return false;
         if (!L->prod || std::strcmp(L->prod->sig, "dd662f9d3a2b5b2b") != 0) return false;
@@ -3621,6 +3670,64 @@ void GenericModel::record(const GenericPassInputs& in) {
     // A hidden-table layer's projection l with the gated store in its epilogue (gf.out = gout_l): LOUP_LIN_HALF's
     // panels on hgemm2f_kernel (gemm_h2_gate_fwd), else sgemm128_gate. A null: only asks whether it would run.
     auto gate0_call = [&](GenericLayer* L, int t, int l, const float* A, const GateArgs& gf) -> bool {
+        if (L->c0_recv_species) {
+            const int Kh = L->K0, Nc = L->lin_cols[l], d = dimL(l);
+            if (!A) {
+                for (int s = 0; s < S; ++s) {
+                    if (count[s] == 0) continue;
+                    GateArgs gfs = gf;
+                    gfs.natoms = count[s];
+                    const int M = count[s] * d;
+                    const GenericLayer::H2Proj* p = (size_t)s < L->hs_flin[l].size() ? &L->hs_flin[l][s] : nullptr;
+                    const float* Ws = L->C0[l] + (size_t)s * Kh * Nc;
+                    if (p && p->B) {
+                        if (!((lin_half_parts_ & 16) && in.gemm_h2_gate_fwd &&
+                              in.gemm_h2_gate_fwd(l, M, Nc, Kh, nullptr, p->sA, p->B, p->os, gfs, false)))
+                            return false;
+                    } else if (polar_h2_ && in.gemm_h2_row_gate_fwd && Nc >= 64 && Kh >= 64 && M >= polar_h2_min_m_) {
+                        auto it = ph2_map_.find(Ws);
+                        if (!(it != ph2_map_.end() && it->second.B)) {
+                            if (!in.gemm_gate_fwd(l, M, Nc, Kh, nullptr, Ws, gfs)) return false;
+                        }
+                    } else {
+                        if (!in.gemm_gate_fwd(l, M, Nc, Kh, nullptr, Ws, gfs)) return false;
+                    }
+                }
+                return true;
+            }
+            if (d_lin_amax_) lin_amax_record(A, (int64_t)N * d * Kh, 16 * t + l, st);
+            for (int s = 0; s < S; ++s) {
+                if (count[s] == 0) continue;
+                lane(4 * l + s);
+                const int a0 = start[s], ns = count[s], M = ns * d;
+                GateArgs gfs = gf;
+                gfs.natoms = ns;
+                gfs.D = L->D ? L->D + a0 : nullptr;
+                gfs.lin0 = L->lin[0] + (int64_t)a0 * L->lin_cols[0];
+                gfs.res0_sp = in.species + a0;
+#if !defined(LOUP_HIP)
+                if (gf.h16_scale != 0.0f)
+                    gfs.out = reinterpret_cast<float*>(reinterpret_cast<__half*>(gf.out) + (int64_t)a0 * d * gf.C);
+                else
+#endif
+                    gfs.out = gf.out + (int64_t)a0 * d * gf.C;
+                const float* As = A + (int64_t)a0 * d * Kh;
+                const float* Ws = L->C0[l] + (size_t)s * Kh * Nc;
+                const GenericLayer::H2Proj* p = (size_t)s < L->hs_flin[l].size() ? &L->hs_flin[l][s] : nullptr;
+                if (p && p->B && (lin_half_parts_ & 16) && in.gemm_h2_gate_fwd) {
+                    in.gemm_h2_gate_fwd(l, M, Nc, Kh, As, p->sA, p->B, p->os, gfs, false);
+                } else if (polar_h2_ && in.gemm_h2_row_gate_fwd && Nc >= 64 && Kh >= 64 && M >= polar_h2_min_m_) {
+                    auto it = ph2_map_.find(Ws);
+                    if (it != ph2_map_.end() && it->second.B)
+                        in.gemm_h2_row_gate_fwd(l, M, Nc, Kh, As, it->second.B, it->second.pB, gfs, nullptr);
+                    else
+                        in.gemm_gate_fwd(l, M, Nc, Kh, As, Ws, gfs);
+                } else {
+                    in.gemm_gate_fwd(l, M, Nc, Kh, As, Ws, gfs);
+                }
+            }
+            return true;
+        }
         const auto& p = L->hl_flin[l];
         if (A && d_lin_amax_) lin_amax_record(A, (int64_t)N * dimL(l) * L->K0, 16 * t + l, st);
         if (p.B)
@@ -3708,21 +3815,39 @@ void GenericModel::record(const GenericPassInputs& in) {
                 gf.res0_sp = in.species;
                 auto gate0 = [&](int l, const float* A) { return gate0_call(L, t, l, A, gf); };
                 gate_vform[t] = vform0_ask(L, t, gf);
-                if (gate_vform[t])
-                    proj(L->hl_flin[0], 16 * t, false, N, L->lin_cols[0], Kh, L->S0[0], L->C0[0], L->lin[0]);
+                if (gate_vform[t]) {
+                    if (L->c0_recv_species) {
+                        fork();
+                        species_proj(L->hs_flin[0], 16 * t, false, 0, Kh, L->lin_cols[0], L->S0[0], L->C0[0],
+                                     (int64_t)Kh * L->lin_cols[0], L->lin[0], 0);
+                        join();
+                    } else {
+                        proj(L->hl_flin[0], 16 * t, false, N, L->lin_cols[0], Kh, L->S0[0], L->C0[0], L->lin[0]);
+                    }
+                }
                 fork();
                 for (int l = gate_vform[t] ? 1 : 0; l < 4; ++l) {
-                    lane(l);
+                    if (!L->c0_recv_species) lane(l);
                     gf.out = L->gout[l];
 #if !defined(LOUP_HIP)
-                    const bool use_gh16 = (gate_vform[t] >> l & 1u) && L->hl_flin[l].B && (Kh % 16 == 0) &&
+                    bool has_h2_l = L->hl_flin[l].B != nullptr;
+                    if (L->c0_recv_species) {
+                        has_h2_l = L->hs_flin[l].size() >= (size_t)S;
+                        for (int s = 0; s < S && has_h2_l; ++s)
+                            if (count[s] > 0 && !L->hs_flin[l][s].B) has_h2_l = false;
+                    }
+                    const bool use_gh16 = (gate_vform[t] >> l & 1u) && has_h2_l && (Kh % 16 == 0) &&
                                           want_gout_h16(L);
                     gf.h16_scale = use_gh16 ? L->w2f_sA[l] : 0.0f;
 #endif
                     if (!(gate_vform[t] >> l & 1u) || !gate0(l, L->S0[l])) {
                         gate_vform[t] &= ~(1u << l);
-                        proj(L->hl_flin[l], 16 * t + l, false, N * dimL(l), L->lin_cols[l], Kh, L->S0[l], L->C0[l],
-                             L->lin[l]);
+                        if (L->c0_recv_species)
+                            species_proj(L->hs_flin[l], 16 * t + l, false, l, Kh, L->lin_cols[l], L->S0[l], L->C0[l],
+                                         (int64_t)Kh * L->lin_cols[l], L->lin[l], 4 * l);
+                        else
+                            proj(L->hl_flin[l], 16 * t + l, false, N * dimL(l), L->lin_cols[l], Kh, L->S0[l], L->C0[l],
+                                 L->lin[l]);
                     }
 #if !defined(LOUP_HIP)
                     else if (use_gh16) {
@@ -4379,7 +4504,14 @@ void GenericModel::record(const GenericPassInputs& in) {
                 const int n_p = (!L->first_hidden && L->conv_prune) ? 1 : 4;
                 unsigned mask = 0u;
                 for (int l = 0; l < n_p; ++l) {
-                    if (L->hl_blin[l].B && (L->lin_cols[l] % 32 == 0)) mask |= 1u << l;
+                    if (L->first_hidden && L->c0_recv_species) {
+                        bool ok = (L->lin_cols[l] % 32 == 0) && L->hs_blin[l].size() >= (size_t)S;
+                        for (int s = 0; s < S && ok; ++s)
+                            if (count[s] > 0 && !L->hs_blin[l][s].B) ok = false;
+                        if (ok) mask |= 1u << l;
+                    } else if (L->hl_blin[l].B && (L->lin_cols[l] % 32 == 0)) {
+                        mask |= 1u << l;
+                    }
                 }
                 if (mask == ((1u << n_p) - 1u)) dlin_h16 = mask;
             }
@@ -4412,8 +4544,10 @@ void GenericModel::record(const GenericPassInputs& in) {
                     g.rform = rform >> l & 1u;
                     if (h2 && (gout_h16[t] >> l & 1u)) g.h16_inv_scale = 1.0f / L->w2f_sA[l];
 #if !defined(LOUP_HIP)
-                    if (h2 && (dlin_h16 & 1u)) g.dl0_h16_scale = L->hl_blin[0].sA;
-                    if (h2 && l >= 1 && (dlin_h16 >> l & 1u)) g.dl_h16_scale = L->hl_blin[l].sA;
+                    if (h2 && (dlin_h16 & 1u))
+                        g.dl0_h16_scale = (L->first_hidden && L->c0_recv_species) ? L->hs_blin[0][0].sA : L->hl_blin[0].sA;
+                    if (h2 && l >= 1 && (dlin_h16 >> l & 1u))
+                        g.dl_h16_scale = (L->first_hidden && L->c0_recv_species) ? L->hs_blin[l][0].sA : L->hl_blin[l].sA;
                     if (h2 && q_h16 && l >= 2) g.cg_fold = 1;
 #endif
                     if (h2) {
@@ -4462,6 +4596,14 @@ void GenericModel::record(const GenericPassInputs& in) {
             } else {
                 fork();
                 for (int l = 0; l < 4; ++l) {
+                    if (L->c0_recv_species) {
+                        const bool ih16 = (dlin_h16 >> l & 1u) != 0u;
+                        const float inv_s = (ih16 && !L->hs_blin[l].empty() && L->hs_blin[l][0].sA > 0.0f)
+                                                ? (1.0f / L->hs_blin[l][0].sA) : 1.0f;
+                        species_proj(L->hs_blin[l], 16 * t + 8 + l, true, l, L->lin_cols[l], Kh, L->dlin[l], L->C0[l],
+                                     (int64_t)Kh * L->lin_cols[l], L->S0[l], 4 * l, 0, 1.0f, ih16, inv_s);
+                        continue;
+                    }
                     lane(l);
 #if !defined(LOUP_HIP)
                     if (dlin_h16 >> l & 1u) {
@@ -4489,7 +4631,7 @@ void GenericModel::record(const GenericPassInputs& in) {
                     using EdgeBwd = void (*)(const int*, int, int, int, int, int, SplineGrid, int, int, const int*, const int*,
                                              const float4*, const int*, const float4*, const float*, const float*, const float*,
                                              const float*, const float*, const float*, ZblParams, double*, double*, double*);
-                    const EdgeBwd tbl[4][2][2] = {
+                    const EdgeBwd tbl[5][2][2] = {
                         {{first_bwd_edge_kernel<2, false, false>, first_bwd_edge_kernel<2, false, true>},
                          {first_bwd_edge_kernel<2, true, false>, first_bwd_edge_kernel<2, true, true>}},
                         {{first_bwd_edge_kernel<3, false, false>, first_bwd_edge_kernel<3, false, true>},
@@ -4497,9 +4639,11 @@ void GenericModel::record(const GenericPassInputs& in) {
                         {{first_bwd_edge_kernel<2, false, false, 65>, first_bwd_edge_kernel<2, false, true, 65>},
                          {first_bwd_edge_kernel<2, true, false, 65>, first_bwd_edge_kernel<2, true, true, 65>}},
                         {{first_bwd_edge_kernel<2, false, false, 66>, first_bwd_edge_kernel<2, false, true, 66>},
-                         {first_bwd_edge_kernel<2, true, false, 66>, first_bwd_edge_kernel<2, true, true, 66>}}};
-                    // 2: S142's fixed 64-column kernel; 3: list 11's 64 + 1 columns (J 66: MH-1)
-                    const int cols = L->J == 66 ? 3 : (L->J - 1 > 64 ? 1 : (L->J == 65 ? 2 : 0));
+                         {first_bwd_edge_kernel<2, true, false, 66>, first_bwd_edge_kernel<2, true, true, 66>}},
+                        {{first_bwd_edge_kernel<1, false, false>, first_bwd_edge_kernel<1, false, true>},
+                         {first_bwd_edge_kernel<1, true, false>, first_bwd_edge_kernel<1, true, true>}}};
+                    // 2: S142's fixed 64-column kernel; 3: list 11's 64 + 1 columns (J 66: MH-1); 4: COLS=1 (Jp <= 32)
+                    const int cols = L->J == 66 ? 3 : (L->J - 1 > 64 ? 1 : (L->J == 65 ? 2 : (L->J - 1 <= 32 ? 4 : 0)));
                     // Each warp still owns complete edges. On small cells process four rather than
                     // 32 per warp. JIT specializations use their original 32-edge launch geometry.
                     const bool narrow = small_edges && (L->J == 65 || L->J == 66) && !L->jit_bwd_edge[in.compute_stress ? 1 : 0];

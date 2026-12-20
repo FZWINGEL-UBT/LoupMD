@@ -211,7 +211,12 @@ void compact_l0_radial(std::map<std::string, BundleEntry>& entries, std::map<std
 
     // Default tolerance calibrated to strict 3x float32 force & stress gates across all foundation models:
     // 3e-7 for standard widths (Jp <= 65), 2e-6 for wide 1024-ch L0 (Jp > 96, unlocking <=96 edge-backward).
-    double tol = (Jp_act > 96) ? 2e-6 : 3e-7;
+    // Under LOUP_LOW_PRECISION=1 (FP16 floor ~1e-4), 1e-5 is still 10x tighter than FP16 and drops MH-1
+    // (K0: 208->96 with QST), OFF24-M (112->80), and OFF23-L (80->64) into first_bwd_edge_kernel (<=96).
+    const char* lp_env = std::getenv("LOUP_LOW_PRECISION");
+    const bool lp_on = lp_env && lp_env[0] &&
+                       std::strcmp(lp_env, "0") != 0 && std::strcmp(lp_env, "off") != 0 && std::strcmp(lp_env, "false") != 0;
+    double tol = lp_on ? 1e-5 : ((Jp_act > 96) ? 2e-6 : 3e-7);
     if (const char* te = std::getenv("LOUP_L0_COMPACT_TOL"); te && te[0]) {
         const double v = std::atof(te);
         if (v > 0.0 && v < 1e-1) tol = v;
@@ -222,6 +227,13 @@ void compact_l0_radial(std::map<std::string, BundleEntry>& entries, std::map<std
     for (int pr = 1; pr < Ptab && one_table; ++pr)
         one_table = std::memcmp(spl, spl + (size_t)pr * I * J * 4, pair_bytes) == 0;
 
+    // R4-MH1-2 (default ON under LP=1, opt-in LOUP_L0_QST=1 under LP=0, opt-out LOUP_L0_QST=0):
+    // per-ordered-pair orthonormal radial basis Q_{s,t} with receiver-indexed C0_t.
+    const char* qst_env = std::getenv("LOUP_L0_QST");
+    const bool want_qst = qst_env && qst_env[0]
+        ? (std::strcmp(qst_env, "1") == 0 || std::strcmp(qst_env, "on") == 0 || std::strcmp(qst_env, "true") == 0)
+        : lp_on;
+    const bool per_pair_qst = want_qst && !one_table && psym == 0 && S > 1 && S <= 16 && Ptab == S * S;
     const bool shared_basis = one_table || (psym == 1 && S > 1);
 
     std::vector<int> iv05;
@@ -247,7 +259,7 @@ void compact_l0_radial(std::map<std::string, BundleEntry>& entries, std::map<std
 
     // Per-sender, per-l Gram matrices G_c0_sl and exact square-root factors R_sl [Jp_act x d_sl]
     // so ||x @ C0_l||_2 == ||x @ R_sl||_2 directly with ZERO subtraction cancellation!
-    const int n_groups = shared_basis ? 1 : S;
+    const int n_groups = shared_basis ? 1 : (per_pair_qst ? S * S : S);
     std::vector<std::vector<double>> G_c0_sl((size_t)S * 4, std::vector<double>((size_t)Jp_act * Jp_act, 0.0));
     std::vector<std::vector<double>> R_sl((size_t)S * 4);
     std::vector<int> d_sl((size_t)S * 4, 0);
@@ -300,6 +312,11 @@ void compact_l0_radial(std::map<std::string, BundleEntry>& entries, std::map<std
             for (int s = 0; s < S; ++s) gb.senders.push_back(s);
             const int np = one_table ? 1 : Ptab;
             for (int pr = 0; pr < np; ++pr) gb.prs.push_back(pr);
+        } else if (per_pair_qst) {
+            const int s = grp / S;
+            const int t = grp % S;
+            gb.senders.push_back(s);
+            gb.prs.push_back(l0_pair_id(psym, Ptab, S, s, t));
         } else {
             gb.senders.push_back(grp);
             for (int si = 0; si < S; ++si) {
@@ -633,8 +650,9 @@ void compact_l0_radial(std::map<std::string, BundleEntry>& entries, std::map<std
     // Project L0.spline by Q_r and L0.first_C0_l by R_r @ (B @ C0_l)
     const int J_new = r_out + 1;
     std::vector<float> new_spl((size_t)Ptab * I * J_new * 4, 0.0f);
+    const size_t c0_rows = per_pair_qst ? (size_t)S * S * r_out : (size_t)S * r_out;
     std::vector<std::vector<float>> new_c0(4);
-    for (int l = 0; l < 4; ++l) new_c0[l].assign((size_t)S * r_out * nc[l], 0.0f);
+    for (int l = 0; l < 4; ++l) new_c0[l].assign(c0_rows * nc[l], 0.0f);
 
     for (int grp = 0; grp < n_groups; ++grp) {
         const auto& gb = groups[grp];
@@ -691,6 +709,7 @@ void compact_l0_radial(std::map<std::string, BundleEntry>& entries, std::map<std
             }
         }
         // Project C0_l via R_r @ (B @ C0_l) in two steps (zero 1/sig blowup!)
+        const size_t recv_base = per_pair_qst ? (size_t)(grp % S) * S * r_out : 0;
         for (int s : gb.senders) {
             for (int l = 0; l < 4; ++l) {
                 const int ncol = nc[l];
@@ -703,7 +722,7 @@ void compact_l0_radial(std::map<std::string, BundleEntry>& entries, std::map<std
                         BC[(size_t)k * ncol + c] = acc;
                     }
                 for (int k = 0; k < rk; ++k) {
-                    float* dst = &new_c0[l][((size_t)s * r_out + k) * ncol];
+                    float* dst = &new_c0[l][(recv_base + (size_t)s * r_out + k) * ncol];
                     for (int c = 0; c < ncol; ++c) {
                         double acc = 0.0;
                         for (int m = k; m < rk; ++m) acc += R_r[(size_t)k * rk + m] * BC[(size_t)m * ncol + c];
@@ -722,14 +741,20 @@ void compact_l0_radial(std::map<std::string, BundleEntry>& entries, std::map<std
     }
     for (int l = 0; l < 4; ++l) {
         auto& ent = entries.at("L0.first_C0_" + std::to_string(l));
-        ent.dims = {(uint64_t)((size_t)S * r_out), (uint64_t)nc[l]};
+        if (per_pair_qst)
+            ent.dims = {(uint64_t)S, (uint64_t)((size_t)S * r_out), (uint64_t)nc[l]};
+        else
+            ent.dims = {(uint64_t)((size_t)S * r_out), (uint64_t)nc[l]};
         ent.data.resize(new_c0[l].size() * sizeof(float));
         std::memcpy(ent.data.data(), new_c0[l].data(), ent.data.size());
     }
     meta["L0.J"] = std::to_string(J_new);
+    if (per_pair_qst) meta["L0.first_C0_recv"] = "1";
     if (std::getenv("LOUP_DEBUG_SPLINE") || std::getenv("LOUP_DEBUG_LAB")) {
-        std::fprintf(stderr, "[loupmd] L0 radial compact (%s): Jp %d -> %d (tol=%.1e, S=%d, psym=%d, one_table=%d)\n",
-                     shared_basis ? "shared" : "per-sender", Jp_act, r_out, tol, S, psym, one_table ? 1 : 0);
+        const int k0_new = ((S * r_out + 15) / 16) * 16;
+        std::fprintf(stderr, "[loupmd] L0 radial compact (%s): Jp %d -> %d, K0 -> %d (tol=%.1e, S=%d, psym=%d, one_table=%d)\n",
+                     shared_basis ? "shared" : (per_pair_qst ? "per-pair-qst" : "per-sender"),
+                     Jp_act, r_out, k0_new, tol, S, psym, one_table ? 1 : 0);
     }
 }
 
