@@ -1,5 +1,15 @@
 # Single-source fitting and recipe comparison
 
+**[Verified release: 72 of 72 fits](ceiling.json).** The nine seed × size groups contain 48 fits at 16,384 structures and 12 each at 2,048 and 256. Each fit used 4,096 updates and 524,288 structure presentations. Within a group, all comparisons shared the same GPU, training order and anchor; each architecture started from identical weights across recipes. The two architectures differ in graph work, so equal exposure is not equal compute.
+
+| Structures | Seed 42 | Seed 43 | Seed 44 |
+|---:|---|---|---|
+| 16,384 | coraline | leto | leeloo |
+| 2,048 | trillian | murphy | leeloo |
+| 256 | trillian | murphy | murphy |
+
+The [seed 42 continuation](ceiling.continuation.json) covered only nine unstarted fits on the original device. The seven completed receipts were preserved. The release binds all 72 fit manifests to their [prepared inputs](ceiling.prepared.json).
+
 This experiment asks whether MIRAP-S (S) or the V44 baseline (B) fits the same DFT examples more closely at a fixed update budget, and whether the answer changes with the objective. It is not a claim about a limiting error, an independent generalization test, or a reproduction of the [MIRAP optimizer](https://arxiv.org/abs/2612.16718). Only the frozen [OMat24](https://arxiv.org/abs/2410.12771) TRAIN source is eligible. No long120 labels or prior learned weights enter this study.
 
 ## Locked before training
