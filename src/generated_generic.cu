@@ -913,7 +913,7 @@ __global__ void __launch_bounds__(256, 3) gconv_bwd_planes_comb_h2(
     float lp_s1, float lp_r21, const float2* __restrict__ x0_f2, const float2* __restrict__ x1_f2,
     const float* __restrict__ dmid0, const float* __restrict__ dmid1, const float* __restrict__ dmid2, const float* __restrict__ dmid3,
     const float* __restrict__ dD, float* __restrict__ dx0_p, float* __restrict__ dx1_p, float* __restrict__ edge_dvec,
-    int dvec_assign, float inv_sQ = 1.0f) {
+    int dvec_assign, float inv_sQ = 1.0f, int l1_fp32 = 0) {
   extern __shared__ uint4 s_q4[];
   __shared__ float s_wmax[8];
   __shared__ float s_scq, s_inv_scq;
@@ -934,13 +934,42 @@ __global__ void __launch_bounds__(256, 3) gconv_bwd_planes_comb_h2(
       const int64_t b1 = (int64_t)rcv * 9 * C2 + cp;
       const int64_t b2 = (int64_t)rcv * 15 * C2 + cp;
       const int64_t b3 = (int64_t)rcv * 14 * C2 + cp;
-      s_q4[0 * C2 + cp] = make_uint4(__ldg(d0 + b0 + 1 * C2), __ldg(d1 + b1 + 2 * C2), __ldg(d1 + b1 + 5 * C2), __ldg(d1 + b1 + 8 * C2));
+      uint32_t m1_20, m1_21, m1_22, m1_10, m1_11, m1_12, m1_00, m1_01, m1_02;
+      if (l1_fp32) {
+        const float qsc = 1.0f / inv_sQ;
+        auto pack1 = [&](int m, int k, float alpha) -> uint32_t {
+          const float2 v = *reinterpret_cast<const float2*>(dmid1 + ((int64_t)rcv * 3 + m) * 3 * C + k * C + 2 * cp);
+          const float sc = alpha * qsc;
+          const __half2 h = __floats2half2_rn(v.x * sc, v.y * sc);
+          return *reinterpret_cast<const uint32_t*>(&h);
+        };
+        m1_20 = pack1(0, 2, 0x1.3988e20000000p+0f);
+        m1_21 = pack1(1, 2, 0x1.3988e20000000p+0f);
+        m1_22 = pack1(2, 2, 0x1.3988e20000000p+0f);
+        m1_10 = pack1(0, 1, 0x1.279a740000000p-1f);
+        m1_11 = pack1(1, 1, 0x1.279a740000000p-1f);
+        m1_12 = pack1(2, 1, 0x1.279a740000000p-1f);
+        m1_00 = pack1(0, 0, 0x1.0000000000000p+0f);
+        m1_01 = pack1(1, 0, 0x1.0000000000000p+0f);
+        m1_02 = pack1(2, 0, 0x1.0000000000000p+0f);
+      } else {
+        m1_20 = __ldg(d1 + b1 + 2 * C2);
+        m1_21 = __ldg(d1 + b1 + 5 * C2);
+        m1_22 = __ldg(d1 + b1 + 8 * C2);
+        m1_10 = __ldg(d1 + b1 + 1 * C2);
+        m1_11 = __ldg(d1 + b1 + 4 * C2);
+        m1_12 = __ldg(d1 + b1 + 7 * C2);
+        m1_00 = __ldg(d1 + b1 + 0 * C2);
+        m1_01 = __ldg(d1 + b1 + 3 * C2);
+        m1_02 = __ldg(d1 + b1 + 6 * C2);
+      }
+      s_q4[0 * C2 + cp] = make_uint4(__ldg(d0 + b0 + 1 * C2), m1_20, m1_21, m1_22);
       s_q4[1 * C2 + cp] = make_uint4(__ldg(d2 + b2 + 2 * C2), __ldg(d2 + b2 + 5 * C2), __ldg(d2 + b2 + 8 * C2), __ldg(d2 + b2 + 11 * C2));
-      s_q4[2 * C2 + cp] = make_uint4(__ldg(d2 + b2 + 14 * C2), __ldg(d1 + b1 + 1 * C2), __ldg(d1 + b1 + 4 * C2), __ldg(d1 + b1 + 7 * C2));
+      s_q4[2 * C2 + cp] = make_uint4(__ldg(d2 + b2 + 14 * C2), m1_10, m1_11, m1_12);
       s_q4[3 * C2 + cp] = make_uint4(__ldg(d2 + b2 + 1 * C2), __ldg(d2 + b2 + 4 * C2), __ldg(d2 + b2 + 7 * C2), __ldg(d2 + b2 + 10 * C2));
       s_q4[4 * C2 + cp] = make_uint4(__ldg(d2 + b2 + 13 * C2), __ldg(d3 + b3 + 1 * C2), __ldg(d3 + b3 + 3 * C2), __ldg(d3 + b3 + 5 * C2));
       s_q4[5 * C2 + cp] = make_uint4(__ldg(d3 + b3 + 7 * C2), __ldg(d3 + b3 + 9 * C2), __ldg(d3 + b3 + 11 * C2), __ldg(d3 + b3 + 13 * C2));
-      s_q4[6 * C2 + cp] = make_uint4(__ldg(d0 + b0 + 0 * C2), __ldg(d1 + b1 + 0 * C2), __ldg(d1 + b1 + 3 * C2), __ldg(d1 + b1 + 6 * C2));
+      s_q4[6 * C2 + cp] = make_uint4(__ldg(d0 + b0 + 0 * C2), m1_00, m1_01, m1_02);
       s_q4[7 * C2 + cp] = make_uint4(__ldg(d2 + b2 + 0 * C2), __ldg(d2 + b2 + 3 * C2), __ldg(d2 + b2 + 6 * C2), __ldg(d2 + b2 + 9 * C2));
       s_q4[8 * C2 + cp] = make_uint4(__ldg(d2 + b2 + 12 * C2), __ldg(d3 + b3 + 0 * C2), __ldg(d3 + b3 + 2 * C2), __ldg(d3 + b3 + 4 * C2));
       s_q4[9 * C2 + cp] = make_uint4(__ldg(d3 + b3 + 6 * C2), __ldg(d3 + b3 + 8 * C2), __ldg(d3 + b3 + 10 * C2), __ldg(d3 + b3 + 12 * C2));
@@ -16770,7 +16799,7 @@ void launch_conv_bwd_lp(cudaStream_t st, int N, int S, int I, const SplineGrid& 
         fn<<<N, 256, 10 * 64 * sizeof(uint4), st>>>(
             N, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, lp_table4, dens, lp_s1, lp_r21,
             reinterpret_cast<const float2*>(x[0]), reinterpret_cast<const float2*>(x[1]),
-            dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign, 1.0f);
+            dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign, 1.0f, 0);
     } else {
         auto fn = want_dx ? pick(gconv_bwd_planes_comb_lp<true, true>, gconv_bwd_planes_comb_lp<true, false>)
                           : pick(gconv_bwd_planes_comb_lp<false, true>, gconv_bwd_planes_comb_lp<false, false>);
@@ -16792,7 +16821,7 @@ void launch_conv_bwd_lp_qh16(cudaStream_t st, int N, int S, int I, const SplineG
                              const float2* act_t_sx, bool preloc, const int* sp, const uint4* lp_table4,
                              const float4* dens, float lp_s1, float lp_r21, float* const* x, float* const* dmid,
                              const float* dD, float* const* dx, bool want_dx, float* edge_dvec, bool dvec_assign,
-                             float inv_sQ) {
+                             float inv_sQ, bool l1_fp32) {
 #ifndef LOUP_CONV_TABLE_FP32
     auto pick = [&](auto f_p, auto f_n) { return preloc ? f_p : f_n; };
     auto fn = want_dx ? pick(gconv_bwd_planes_comb_h2<true, true, true>, gconv_bwd_planes_comb_h2<true, false, true>)
@@ -16800,11 +16829,12 @@ void launch_conv_bwd_lp_qh16(cudaStream_t st, int N, int S, int I, const SplineG
     fn<<<N, 256, 10 * 64 * sizeof(uint4), st>>>(
         N, S, I, sg, perm, psym, rp, snd, vl, act_slab, act_t_sx, sp, lp_table4, dens, lp_s1, lp_r21,
         reinterpret_cast<const float2*>(x[0]), reinterpret_cast<const float2*>(x[1]),
-        dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign, inv_sQ);
+        dmid[0], dmid[1], dmid[2], dmid[3], dD, dx[0], dx[1], edge_dvec, (int)dvec_assign, inv_sQ, (int)l1_fp32);
 #else
     (void)st; (void)N; (void)S; (void)I; (void)sg; (void)perm; (void)psym; (void)rp; (void)snd; (void)vl;
     (void)act_slab; (void)act_t_sx; (void)preloc; (void)sp; (void)lp_table4; (void)dens; (void)lp_s1; (void)lp_r21;
     (void)x; (void)dmid; (void)dD; (void)dx; (void)want_dx; (void)edge_dvec; (void)dvec_assign; (void)inv_sQ;
+    (void)l1_fp32;
     throw std::runtime_error("launch_conv_bwd_lp_qh16 unavailable in LOUP_CONV_TABLE_FP32 build");
 #endif
 }

@@ -29,7 +29,7 @@ void launch_conv_bwd_lp_qh16(cudaStream_t st, int N, int S, int I, const SplineG
                              const float2* act_t_sx, bool preloc, const int* sp, const uint4* lp_table4,
                              const float4* dens, float lp_s1, float lp_r21, float* const* x, float* const* dmid,
                              const float* dD, float* const* dx, bool want_dx, float* edge_dvec, bool dvec_assign,
-                             float inv_sQ);
+                             float inv_sQ, bool l1_fp32 = false);
 void launch_conv_fwd_l2_lp(cudaStream_t st, int N, int C, int S, int I, const SplineGrid& sg, int perm, int psym,
                            const int* rp, const int* snd, const float4* vl, const int* act_slab, const float2* act_t_sx,
                            bool preloc, const int* sp, const uint2* packed, const uint2* lp_table,
@@ -2117,7 +2117,7 @@ void GenericModel::setup_lin_half() {
         return true;
     };
     auto make_blin_q = [&](GenericLayer* L, int l, int Kl, int Kc, int ea, bool qfold) {
-        if (!qfold || l == 0 || !L->W_lin[l] || Kl % 16 != 0 || Kc % 16 != 0) {
+        if (!qfold || l == 0 || (l == 1 && L->kind == 4) || !L->W_lin[l] || Kl % 16 != 0 || Kc % 16 != 0) {
             make(L->hl_blin[l], L->W_lin[l], Kl, Kc, false, ea);
             return;
         }
@@ -3810,7 +3810,7 @@ void GenericModel::record(const GenericPassInputs& in) {
                 return !(lm && (std::strcmp(lm, "0") == 0 || std::strcmp(lm, "stock") == 0));
             }();
             auto can_kcat = [&](int l) -> bool {
-                if (!kcat_env_on || !kcat_lp_ok || !kcat_lab_ok || d_lin_amax_ || L->q_h16_folded) return false;
+                if (!kcat_env_on || !kcat_lp_ok || !kcat_lab_ok || d_lin_amax_) return false;
                 if (sweep != GenericPassInputs::SweepAll || keep0) return false;
                 if (!L->h2 || !in.gemm_h2_gate || !in.gemm_h2_gate_fwd || !(lin_half_parts_ & 64)) return false;
                 if (!res_fused(L, t, l) || !L->hl_flin[l].B || !L->hl_fres[l].B) return false;
@@ -4573,7 +4573,7 @@ void GenericModel::record(const GenericPassInputs& in) {
 #if !defined(LOUP_HIP)
                     rs.a_h16 = (dlin_h16 >> l & 1u) ? 1 : 0;
                     if (gate_kcat[t] >> l & 1u) rs.dD = L->dD;
-                    if (q_h16) rs.c1_h16_scale = q_scale;
+                    if (q_h16 && !(l == 1 && L->kind == 4)) rs.c1_h16_scale = q_scale;
 #endif
                     if (d_lin_amax_)
                         lin_amax_record(L->dlin[l], (int64_t)N * dimL(l) * L->lin_cols[l], 16 * t + 8 + l, st);
@@ -4582,7 +4582,7 @@ void GenericModel::record(const GenericPassInputs& in) {
                     continue;
                 }
 #if !defined(LOUP_HIP)
-                if (q_h16) {
+                if (q_h16 && !(l == 1 && L->kind == 4)) {
                     hgemm2_lp_f32a_h16(N * dimL(l), L->n_l3[l] * Cx, L->lin_cols[l], L->dlin[l], L->hl_blin[l].sA,
                                        L->hl_blin[l].B, L->hl_blin[l].os * q_scale, L->mid[l], 1, st,
                                        (dlin_h16 >> l & 1u) != 0);
@@ -4641,7 +4641,7 @@ void GenericModel::record(const GenericPassInputs& in) {
                                             in.act_senders, in.act_vec_len, in.act_slab, in.act_t_sx, can_preloc(L),
                                             in.species, L->lp_table4, L->density_table, L->lp_s1, L->lp_r21, L->x,
                                             L->mid, density ? L->dD : nullptr, L->dx, t > 0, d_edge_dvec_,
-                                            t == n_layers_ - 1, 1.0f / q_scale);
+                                            t == n_layers_ - 1, 1.0f / q_scale, L->kind == 4);
                 else
 #endif
                     launch_conv_bwd_lp(st, N, S, L->intervals, L->grid, sh_perm_, L->pair_sym, in.act_row_ptr,
