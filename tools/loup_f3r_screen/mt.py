@@ -21,10 +21,15 @@ from ct import HEADS, STATIONS, digests, fields, g, pre, r, require, save, sha25
 
 CT = '75d038d5737ae6912d6b8259a2f436a6565ccd99c4905291d998db92d6afffe0'
 GRAPH = '298b3327eac04a2a8db6bfc16aff918afddbe220be3916ee01cde13564f22f03'
+QA = 'c6399819488b5cbcc77cd21a4115d57438512584687b9f93563d6576ae610671'
 COUNT = 345926
 # V46 flat offsets. Keep each head separate even though W,V both start at zero (Eq. S14).
-BLOCKS = dict(radial=0, angular=8148, projections=12240, embedding=12388, composition=15044,
-              hidden1=17180, hidden2=172828, w0=304924, w1=315548, v0=326172, v1=336049)
+BLOCKS = dict(radial_G=0, radial_L=144, radial_gamma=180, radial_beta=1508, radial_u=2836,
+              angular_G=8148, angular_L=8220, angular_gamma=8256, angular_beta=8920, angular_u=9584,
+              M1=12240, M2=12304, M3=12340, V1=12356, V2=12372, V3=12384, embedding=12388,
+              gate_embedding=15044, gate_w1=16372, gate_b1=16884, gate_w2=16916, gate_b2=17172,
+              hidden1=17180, bias1=171804, hidden2=172828, bias2=303900,
+              w0=304924, w1=315548, v0=326172, v1=336049)
 
 
 def history(root):
@@ -97,8 +102,32 @@ def model(path, anchor, initial):
     if initial:
         require(not params[:,BLOCKS['w0']:].any() and np.array_equal(*params), 'Nonzero readout or unpaired EMA')
     ends = [*list(BLOCKS.values())[1:], COUNT]
-    return header, {k:[hashlib.sha256(row[a:b]).hexdigest() for row in params]
-                    for (k,a),b in zip(BLOCKS.items(), ends, strict=True)}
+    hashes = {k:[hashlib.sha256(row[a:b]).hexdigest() for row in params]
+              for (k,a),b in zip(BLOCKS.items(), ends, strict=True)}
+    hashes['params'] = [hashlib.sha256(row).hexdigest() for row in params]
+    return header, hashes
+
+
+def _starts(root, pkg):
+    qa = g.checked(pkg/'qa/init.json', QA)
+    starts = {}
+    for seed,_ in STATIONS.values():
+        item = qa[str(seed)]
+        folder = pkg/'qa'/('M' if seed==42 else f'seed{seed}')
+        initial, final = folder/'epoch-0.loupf', folder/'final.loupf'
+        header, init = model(initial, r.anchor(root, seed), True)
+        end, trained = model(final, r.anchor(root, seed), False)
+        require(item['seed']==seed and item['heads']==list(HEADS) and header==end and
+                item['sha']==sha256(initial) and item['trained']==sha256(final) and
+                header['config_sha256']==item['cfg'] and init['params']==[item['param']]*2,
+                'Wrong V46 QA seed, metadata or parameters')
+        # Only the 32-update smoke tests every block. The shorter starts have two updates:
+        # zero initial W/V, then still-identical experts give zero softmax adjoint.
+        if seed==42:
+            require(all(init[k][i]!=trained[k][i] for k in BLOCKS for i in range(2)), 'Idle 32-step QA block')
+        starts[str(seed)] = dict(config=item['cfg'], param=item['param'], qa=item['sha'])
+    require(len({v['param'] for v in starts.values()})==3, 'Duplicate scratch starts')
+    return starts
 
 
 def package(root, pin, sums, old):
@@ -114,7 +143,8 @@ def package(root, pin, sums, old):
         # trees to the new headers; retain the old rollout as the independent oracle.
         headers = {k:hashlib.sha256(tar.extractfile(str(pre.GATE/k)).read()).hexdigest()
                    for k in proof['headers']}
-    builds, starts = {}, {}
+    require(hashes['qa/init.json']==QA, 'Unapproved scratch initialization release')
+    builds = {}
     for sm in (86,89):
         src = root/f'src{sm}'
         require(src.samefile(pkg/src.name) and all(sha256(src/pre.GATE/k)==v for k,v in headers.items()),
@@ -123,14 +153,8 @@ def package(root, pin, sums, old):
         files = {path.name:sha256(src/path) for path in paths}
         require(all(files[path.name]==hashes[(Path(src.name)/path).as_posix()] for path in paths), 'Changed binary')
         builds[str(sm)] = dict(md=files.pop('loup_f_md'), binaries=files)
-    for seed,_ in STATIONS.values():
-        key = Path('qa')/('M' if seed==42 else f'seed{seed}')/'epoch-0.loupf'
-        require(sha256(pkg/key)==hashes[str(key)], 'Changed scratch QA')
-        header, init = model(pkg/key, r.anchor(root, seed), True)
-        starts[str(seed)] = dict(config=header['config_sha256'], init=init, qa=hashes[str(key)])
-    require(len({v['init']['hidden1'][0] for v in starts.values()})==3, 'Duplicate scratch starts')
     return dict(pin=pin, archive=hashes['source.tar'], package=str(pkg), sha256sums=sums, builds=builds,
-                headers=headers, starts=starts)
+                headers=headers, qa=QA, starts=_starts(root, pkg))
 
 
 def read_record(folder, ref, graph, start):
@@ -141,7 +165,7 @@ def read_record(folder, ref, graph, start):
     require(folder.name==f'MT-{seed}' and cfg['arm']=='MT' and cfg['initial_G']==sha256(anchor), 'Wrong MT seed')
     header, init = model(folder/'epoch-0.loupf', anchor, True)
     last, terminal = model(folder/'final.loupf', anchor, False)
-    require(header==last and header['config_sha256']==start['config'] and init==start['init'] and
+    require(header==last and header['config_sha256']==start['config'] and init['params']==[start['param']]*2 and
             all(init[k][i]!=terminal[k][i] for k in init for i in range(2)), 'Drifted S12, wrong init or idle block')
     text = (folder/'train.log').read_text()
     require(all(token in text for token in (g.BALANCE, f'Loaded checkpoint {anchor} ', '[S1] MIRAP-S=1',

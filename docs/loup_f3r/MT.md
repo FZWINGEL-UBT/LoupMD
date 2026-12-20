@@ -4,6 +4,8 @@ The treatment is a **fresh architecture**, not a fine-tune or a replication of t
 
 For Eq. S12, compute unweighted descriptor means and ranges once at initialization, per seed, over the 63,427,548 atoms of the 4,681,912 distinct eligible T frames. Exclude the 318,088 masked siblings, all repeated draws and all monitors. Freeze the result. The eligible ordinal fingerprint is separate from the per-epoch draw fingerprints. Zero initial linear and nonlinear readouts make a G or CT initial-prediction equality test inappropriate.
 
+The signed native QA manifest `c6399819488b5cbcc77cd21a4115d57438512584687b9f93563d6576ae610671` fixes the three scratch parameter digests independently of S12. Compare both initial live and EMA arrays exactly. Require movement in all 28 native groups (with the two output matrices additionally split by head) in live and EMA at the terminal fit and the 32-update QA. The two-update seed checks are for initialization: the readouts start at zero and the experts identical, so the first update trains the readouts, the second can separate experts, and the gate can first change on the third. None of the QA data or fitted descriptors transfer to E24.
+
 ## Fixed comparison
 
 | Seed | Host | Accelerator | New | Archived controls only |
