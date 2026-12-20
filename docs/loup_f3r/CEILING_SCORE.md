@@ -221,3 +221,63 @@ D=tools/loup_f3r_data/medium_score.py
 `fit.SIZE` and `fit.core` full FIT and common-prefix forces; `eval.heads`
 and `fit.heads` give full-panel energy and stress. `M-S-change` means
 (M−S)P − (M−S)C; seed order is 42, 43, 44 throughout.
+
+## MIRAP-M result: lower fit and holdout force errors than S
+
+[Paired M scores, all endpoints](medium_score.json) · [Signed M fits](medium.json)
+
+At **16,384 FIT frames and 4,096 updates**, M reduced FIT force RMSE
+relative to S by about 47 meV/Å. Roughly half that absolute difference
+appeared on the internal holdout. Every seed favored M over S on both
+sets under both recipes. On FIT, M drew close to B under C and remained
+slightly worse under P. On the holdout, M improved on both.
+
+| Recipe | M FIT RMSE / MAE | M−S FIT RMSE [95%] | M holdout RMSE / MAE | M−S holdout RMSE [95%] | M−S holdout MAE [95%] |
+|---|---:|---:|---:|---:|---:|
+| C | 160.60 / 114.90 | −47.92 [−48.78, −46.99] | 299.56 / 179.15 | −23.75 [−29.57, −18.40] | −12.74 [−14.05, −11.39] |
+| P | 173.37 / 112.58 | −46.81 [−48.11, −45.56] | 286.98 / 168.74 | −22.35 [−26.59, −18.00] | −13.57 [−14.76, −12.42] |
+
+Force units are meV/Å. Versus B, the corresponding FIT RMSE differences
+were −0.89 [−2.19, 1.03] and +4.53 [3.55, 5.56]; the holdout differences
+were −71.86 [−78.41, −65.22] and −69.09 [−75.65, −62.67]. Under P, M
+lowered its own holdout RMSE by 12.58 [9.20, 15.83] and MAE by 10.40
+[9.42, 11.42] despite an increase in FIT RMSE. The changes in the
+holdout RMSE gaps were unresolved: +1.40 [−3.50, 6.65] for M−S and
++2.77 [−2.56, 7.75] for M−B.
+
+### Smaller tier and endpoint checks
+
+At 2,048 frames M already had lower holdout RMSE than S after 32 visits.
+By 256 visits M had reduced FIT error much further, **without** a lower
+holdout point estimate. The M−S difference depended on the recipe and
+endpoint: the change in holdout RMSE gap was −15.65 [−26.56, −5.48]
+at visit 32 but +28.09 [15.89, 40.39] at visit 256. Comparing either
+of those directly with the 16,384 terminal gap confounds dataset size
+with number of updates or number of visits.
+
+| M size / pass | Recipe | FIT / core / holdout force RMSE | M−S holdout RMSE [95%] | Holdout energy / stress RMSE |
+|---|---|---:|---:|---:|
+| 2048 / 32 | C | 201.59 / 195.67 / 603.90 | −56.46 [−69.10, −41.60] | 200.78 / 40.45 |
+| 2048 / 32 | P | 209.92 / 202.75 / 568.08 | −72.11 [−84.03, −58.49] | 115.60 / 37.80 |
+| 2048 / 256 | C | 8.45 / 8.92 / 617.07 | −94.45 [−107.39, −82.12] | 172.96 / 38.60 |
+| 2048 / 256 | P | 28.65 / 20.11 / 571.59 | −66.35 [−76.98, −56.17] | 112.33 / 37.07 |
+| 16384 / 32 | C | 160.60 / 152.59 / 299.56 | −23.75 [−29.57, −18.40] | 80.19 / 35.17 |
+| 16384 / 32 | P | 173.37 / 164.11 / 286.98 | −22.35 [−26.59, −18.00] | 48.43 / 36.45 |
+
+At 16,384, M's holdout energy RMSE (meV/atom) was lower than S under
+C (80.19 vs 87.50) but not P (48.43 vs 47.55). Stress RMSE (meV/Å³)
+was 35.17 vs 35.98 under C and 36.45 vs 36.55 under P. Thus the
+force improvement does not imply uniform gains. The comparison supports
+a benefit from this larger variant in the nested OMat24 regime only.
+It does not establish a pure parameter-count effect, a mixed T ranking,
+a compute-matched win or a scaling law.
+
+**Verification.** Evaluator `1a51d959fd`, M training `eaafa5618866…`,
+score `309dd5a8b1f6…`. The 12 new fits and 24 matched B/S controls
+shared seed-specific tier anchors and ordered draws. M and S matched
+cumulative work, device class and driver; eight pairs also matched UUID
+(the exceptions were both recipes at 16,384 seed 42 and 2,048 seed 43).
+Maximum CSV versus native force discrepancy: 0.004993 meV/Å. CPU replay
+reproduced the score exactly. Independent resampling via a formula-count
+matrix recovered both 16,384 holdout M−S contrasts and their interaction,
+RMSE and MAE including interval bounds, to within 10⁻¹⁰ meV/Å.
