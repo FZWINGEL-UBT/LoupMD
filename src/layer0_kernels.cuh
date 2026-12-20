@@ -243,6 +243,15 @@ __global__ void __launch_bounds__(128, COLS == 2 ? LOUP_FIRST_BWD_EDGE_MINB2 : 0
             for (int d = 0; d < 16; ++d) blk[c][d] = 0.0f;
         float dD_r = 0.0f, blk64 = 0.0f;  // blk64: column 64's harmonic `lane` (lanes 0..15; C64)
         int cur_rcv = -1, cur_snd_sp = -1;
+        int cpos[COLS];
+        bool cok[COLS];
+        #pragma unroll
+        for (int c = 0; c < COLS; ++c) {
+            const int col = (COLS == 2) ? (2 * lane + c) : (c * 32 + lane);
+            cok[c] = (col < Jp);
+            cpos[c] = (COLS == 2) ? (c == 0 ? lane : Jh + lane) : first_col_pos(col, Jh);
+        }
+        const bool fast_ld2 = (COLS == 2 && (Jp & 1) == 0 && (K0 & 1) == 0);
 
         for (int k = 0; k < cnt; ++k) {
             const int4 mk = s_meta[warp][k];
@@ -250,7 +259,7 @@ __global__ void __launch_bounds__(128, COLS == 2 ? LOUP_FIRST_BWD_EDGE_MINB2 : 0
             if (rcv != cur_rcv || snd_sp != cur_snd_sp) {
                 cur_rcv = rcv;
                 cur_snd_sp = snd_sp;
-                if (COLS == 2 && (Jp & 1) == 0 && (K0 & 1) == 0) {
+                if (fast_ld2) {
                     const int off = snd_sp * Jp + 2 * lane;
                     const bool ok = 2 * lane + 1 < Jp;
                     auto ld2 = [&](const float* base, int64_t row, int d) {
@@ -302,9 +311,8 @@ __global__ void __launch_bounds__(128, COLS == 2 ? LOUP_FIRST_BWD_EDGE_MINB2 : 0
             float pa[COLS], pd[COLS];
             #pragma unroll
             for (int c = 0; c < COLS; ++c) {
-                const int col = (COLS == 2) ? (2 * lane + c) : (c * 32 + lane);
-                if (col < Jp) {
-                    const float4 cf = __ldg(tb + first_col_pos(col, Jh));
+                if (cok[c]) {
+                    const float4 cf = __ldg(tb + cpos[c]);
                     pa[c] = fmaf(t, fmaf(t, fmaf(t, cf.w, cf.z), cf.y), cf.x);
                     pd[c] = fmaf(t, fmaf(t, 3.0f * cf.w, 2.0f * cf.z), cf.y) * sxi;
                 } else {

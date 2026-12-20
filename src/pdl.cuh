@@ -20,13 +20,13 @@
 namespace loup {
 
 __device__ __forceinline__ void pdl_wait() {
-#if !defined(LOUP_HIP) && defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 900 || (defined(LOUP_PDL_ALL_ARCH) && __CUDA_ARCH__ >= 900))
+#if !defined(LOUP_HIP) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
     asm volatile("griddepcontrol.wait;" ::: "memory");
 #endif
 }
 
 __device__ __forceinline__ void pdl_trigger() {
-#if !defined(LOUP_HIP) && defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 900 || (defined(LOUP_PDL_ALL_ARCH) && __CUDA_ARCH__ >= 900))
+#if !defined(LOUP_HIP) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
     asm volatile("griddepcontrol.launch_dependents;" :::);
 #endif
 }
@@ -44,9 +44,7 @@ inline bool pdl_enabled() {
             cudaDeviceGetAttribute(&min, cudaDevAttrComputeCapabilityMinor, dev) != cudaSuccess)
             return false;
         if (!e || !e[0] || (e[0] == '1' && e[1] == 0)) return maj == 9 && min == 0;
-#ifdef LOUP_PDL_ALL_ARCH
-        if (std::strcmp(e, "force") == 0) return maj >= 9;
-#endif
+        if (std::strcmp(e, "force") == 0 || std::strcmp(e, "all") == 0) return maj >= 9;
         return false;
     }();
     return v;

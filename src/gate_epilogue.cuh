@@ -121,7 +121,7 @@ __device__ __forceinline__ void gate_bwd_tile(float* sC, const float* sS, const 
 template <int DEG, int SROW>
 __device__ __forceinline__ void gate_bwd_tile_sum(const float* sC, int tid, const GateArgs& g, float& p, float& q) {
     const float* row = sC + tid * DEG * SROW;
-    const bool vq = DEG > 1 && g.vform;
+    const bool vq = DEG > 1 && (g.vform == 1);
 #pragma unroll
     for (int k = 0; k < 64; k += 4) {
         const int kk = (k + (SROW % 32 == 0 ? 4 * tid : 4 * (tid >> 2))) & 63;
@@ -137,7 +137,7 @@ __device__ __forceinline__ void gate_bwd_tile_sum(const float* sC, int tid, cons
 // 128-column variant of gate_bwd_tile for BN = 128 two-half GEMM tiles (64x128 256t):
 // thread (grp, cl) = (tid / 128, tid % 128) of NGRP groups covers all 128 columns in parallel.
 // Preserves gate_bwd_tile's exact per-element arithmetic and operation order.
-template <int DEG, int SROW, int NGRP, bool RF = false>
+template <int DEG, int SROW, int NGRP, bool RF = false, bool DLIN_H16 = false>
 __device__ __forceinline__ void gate_bwd_tile_128(float* sC, const float* sS, const int* sQ, int a0, int na, int n0,
                                                   int tid, const GateArgs& g) {
     static_assert(!RF || DEG == 3 || DEG == 5, "only degrees 1 and 2 have a residual");
@@ -180,7 +180,10 @@ __device__ __forceinline__ void gate_bwd_tile_128(float* sC, const float* sS, co
                 const float p = l0[j] * s + r0[j];
                 const float d = go[0] * g.cs * dsilu_f(p);
                 if (g.dp0) g.dp0[ro] = d;
-                g.dl0[ro] = d * s;
+                if constexpr (DLIN_H16)
+                    reinterpret_cast<__half*>(g.dl0)[ro] = __float2half_rn((d * s) * g.dl0_h16_scale);
+                else
+                    g.dl0[ro] = d * s;
                 part = fmaf(d, l0[j], part);
             } else {
                 const float gp = l0[j] * s + r0[j];
@@ -193,7 +196,10 @@ __device__ __forceinline__ void gate_bwd_tile_128(float* sC, const float* sS, co
                         const int64_t idx = ((int64_t)a * DEG + m) * N + c;
                         const float o = go[m * SROW];
                         partq = fmaf(o, li[j][m], partq);
-                        g.dl_l[idx] = o * gt * s;
+                        if constexpr (DLIN_H16)
+                            reinterpret_cast<__half*>(g.dl_l)[idx] = __float2half_rn((o * gt * s) * g.dl_h16_scale);
+                        else
+                            g.dl_l[idx] = o * gt * s;
                     }
                     dgp = (1.0f - sg) * partq;
                 } else {
@@ -206,13 +212,19 @@ __device__ __forceinline__ void gate_bwd_tile_128(float* sC, const float* sS, co
                         dg = fmaf(o, p, dg);
                         const float d = o * gt;
                         if (g.dp_l) g.dp_l[idx] = d;
-                        g.dl_l[idx] = d * s;
+                        if constexpr (DLIN_H16)
+                            reinterpret_cast<__half*>(g.dl_l)[idx] = __float2half_rn((d * s) * g.dl_h16_scale);
+                        else
+                            g.dl_l[idx] = d * s;
                         part = fmaf(d, li[j][m], part);
                     }
                     dgp = RF ? (1.0f - sg) * dg : dg * g.cg * sg * (1.0f - sg);
                 }
                 if (g.dp0) g.dp0[ro] = dgp;
-                g.dl0[ro] = dgp * s;
+                if constexpr (DLIN_H16)
+                    reinterpret_cast<__half*>(g.dl0)[ro] = __float2half_rn((dgp * s) * g.dl0_h16_scale);
+                else
+                    g.dl0[ro] = dgp * s;
                 part = fmaf(dgp, l0[j], part);
                 go[SROW] = partq;
             }
@@ -224,7 +236,7 @@ __device__ __forceinline__ void gate_bwd_tile_128(float* sC, const float* sS, co
 template <int DEG, int SROW>
 __device__ __forceinline__ void gate_bwd_tile_sum_128(const float* sC, int tid, const GateArgs& g, float& p, float& q) {
     const float* row = sC + tid * DEG * SROW;
-    const bool vq = DEG > 1 && g.vform;
+    const bool vq = DEG > 1 && (g.vform == 1);
 #pragma unroll
     for (int k = 0; k < 128; k += 4) {
         const int kk = (k + (SROW % 32 == 0 ? 4 * tid : 4 * (tid >> 2))) & 127;

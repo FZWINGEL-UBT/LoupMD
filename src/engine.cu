@@ -1242,6 +1242,14 @@ struct LoupHandle {
     double* d_disp_cell = nullptr;
     bool disp_ready = false;
     bool disp_cell_dev = false;
+    cudaStream_t disp_stream = nullptr;
+    cudaEvent_t ev_disp_fork = nullptr;
+    cudaEvent_t ev_disp_join = nullptr;
+    double* d_disp_energy = nullptr;
+    double* d_disp_virial = nullptr;
+    double* d_disp_forces = nullptr;
+    double* d_disp_eatom = nullptr;
+    int disp_buf_cap = 0;
     loup::CellDev celldev_host{};
     double cell_v0 = 0.0;          // the volume at loup_set_state / loup_import_state: the cell limits refer to it
     bool cell_ref_stale = false;   // the cell has changed since the list was built (a variable-cell run ended so):
@@ -2070,6 +2078,20 @@ static int prepare_dispersion(LoupHandle* h) {
     for (int s = 0; s < h->n_species(); ++s)
         for (int k = h->species_start[s]; k < h->species_start[s + 1]; ++k) z[k] = h->species_z(s);
     if (!h->d_disp_cell) CUDA_CHECK(cudaMalloc(&h->d_disp_cell, 9 * sizeof(double)));
+    if (!h->disp_stream) {
+        CUDA_CHECK(cudaStreamCreateWithFlags(&h->disp_stream, cudaStreamNonBlocking));
+        CUDA_CHECK(cudaEventCreateWithFlags(&h->ev_disp_fork, cudaEventDisableTiming));
+        CUDA_CHECK(cudaEventCreateWithFlags(&h->ev_disp_join, cudaEventDisableTiming));
+    }
+    if (!h->d_disp_energy) CUDA_CHECK(cudaMalloc(&h->d_disp_energy, sizeof(double)));
+    if (!h->d_disp_virial) CUDA_CHECK(cudaMalloc(&h->d_disp_virial, 6 * sizeof(double)));
+    if (h->disp_buf_cap < h->N) {
+        if (h->d_disp_forces) { cudaFree(h->d_disp_forces); h->d_disp_forces = nullptr; }
+        if (h->d_disp_eatom) { cudaFree(h->d_disp_eatom); h->d_disp_eatom = nullptr; }
+        CUDA_CHECK(cudaMalloc(&h->d_disp_forces, 3 * (size_t)h->N * sizeof(double)));
+        CUDA_CHECK(cudaMalloc(&h->d_disp_eatom, (size_t)h->N * sizeof(double)));
+        h->disp_buf_cap = h->N;
+    }
     try {
         h->disp->prepare(h->N, z.data(), h->cell_in, h->stream);
     } catch (const std::exception& e) {
@@ -2680,6 +2702,28 @@ __global__ void tile_restore_active_kernel(int N, SplineGrid grid, int S, int pa
 
 static_assert(offsetof(loup::CellDev, h) == 0, "record_dispersion reads the device cell at the start of CellDev");
 
+__global__ void add_disp_outputs_kernel(int n, const double* __restrict__ de, double* __restrict__ e,
+                                        const double* __restrict__ dae, double* __restrict__ ae,
+                                        const double* __restrict__ df, double* __restrict__ f,
+                                        const double* __restrict__ dv, double* __restrict__ v) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i == 0 && de && e) e[0] += de[0];
+    if (i < 6 && dv && v) v[i] += dv[i];
+    if (i < n) {
+        if (dae && ae) ae[i] += dae[i];
+        if (df && f) {
+            f[3 * i + 0] += df[3 * i + 0];
+            f[3 * i + 1] += df[3 * i + 1];
+            f[3 * i + 2] += df[3 * i + 2];
+        }
+    }
+}
+
+static bool disp_overlap_enabled() {
+    const char* s = std::getenv("LOUP_DISP_OVERLAP");
+    return !(s && s[0] == '0');
+}
+
 // The dispersion term's share of a whole-system pass, after the model's (which zeroes the accumulators first).
 static void record_dispersion(LoupHandle* h, int compute_stress, bool energy_only) {
     if (!h->disp) return;
@@ -2705,6 +2749,30 @@ static void record_force_pass(LoupHandle* h, int compute_stress, bool energy_onl
 
     // A sweep adds to energy, forces and virial: its driver zeroes them once.
     if (!sweep && zero_slab) CUDA_CHECK_THROW(cudaMemsetAsync(h->d_zero_slab, 0, h->zero_slab_bytes, h->stream));
+    bool disp_overlapped = false;
+    if (!sweep && h->disp && h->disp_ready && disp_overlap_enabled() && h->disp_stream && !skip_if_nz) {
+        disp_overlapped = true;
+        CUDA_CHECK_THROW(cudaEventRecord(h->ev_disp_fork, h->stream));
+        CUDA_CHECK_THROW(cudaStreamWaitEvent(h->disp_stream, h->ev_disp_fork, 0));
+        CUDA_CHECK_THROW(cudaMemsetAsync(h->d_disp_energy, 0, sizeof(double), h->disp_stream));
+        if (!energy_only) {
+            CUDA_CHECK_THROW(cudaMemsetAsync(h->d_disp_forces, 0, 3 * (size_t)N * sizeof(double), h->disp_stream));
+            if (compute_stress)
+                CUDA_CHECK_THROW(cudaMemsetAsync(h->d_disp_virial, 0, 6 * sizeof(double), h->disp_stream));
+        } else if (h->pass_atom_energy) {
+            CUDA_CHECK_THROW(cudaMemsetAsync(h->d_disp_eatom, 0, (size_t)N * sizeof(double), h->disp_stream));
+        }
+        loup::dispersion::Inputs din{h->disp_stream, h->d_pos64,
+                                     h->disp_cell_dev ? reinterpret_cast<const double*>(h->d_celldev)
+                                                       : static_cast<const double*>(h->d_disp_cell),
+                                     !energy_only, compute_stress != 0 && !energy_only};
+        loup::dispersion::Outputs dout{h->d_disp_energy,
+                                       (energy_only && h->pass_atom_energy) ? h->d_disp_eatom : nullptr,
+                                       energy_only ? nullptr : h->d_disp_forces,
+                                       (compute_stress && !energy_only) ? h->d_disp_virial : nullptr};
+        h->disp->record(din, dout);
+        CUDA_CHECK_THROW(cudaEventRecord(h->ev_disp_join, h->disp_stream));
+    }
     // With no pair within r_max + skin the pass still runs, on the empty edge list: a model can have an energy per
     // isolated atom (residual first block, readout biases, the long-range term: MACE-MH-1 0.56 eV and MACE-POLAR-1-S
     // 0.64 eV).
@@ -2959,7 +3027,21 @@ static void record_force_pass(LoupHandle* h, int compute_stress, bool energy_onl
             loup::hgemm2_f32a_rows(M, Nc, K, A, sA, B, oscale, C, rs, st, h2_ws(), h->cublas_ws_bytes);
     };
     h->gen->record(in);
-    if (!sweep) record_dispersion(h, compute_stress, energy_only);
+    if (!sweep) {
+        if (disp_overlapped) {
+            CUDA_CHECK_THROW(cudaStreamWaitEvent(h->stream, h->ev_disp_join, 0));
+            add_disp_outputs_kernel<<<(N + 255) / 256, 256, 0, h->stream>>>(
+                N, h->d_disp_energy, h->d_energy_f64,
+                (energy_only && h->pass_atom_energy) ? h->d_disp_eatom : nullptr,
+                (energy_only && h->pass_atom_energy) ? h->pass_atom_energy : nullptr,
+                energy_only ? nullptr : h->d_disp_forces,
+                energy_only ? nullptr : h->d_forces_f64,
+                (compute_stress && !energy_only) ? h->d_disp_virial : nullptr,
+                (compute_stress && !energy_only) ? h->d_virial_grad_f64 : nullptr);
+        } else {
+            record_dispersion(h, compute_stress, energy_only);
+        }
+    }
 }
 
 // Graph captures and other threads (the tests' fast-tier segmentation fault, 20 November 2026; STATUS §6.39). Python's
@@ -3421,6 +3503,13 @@ void loup_destroy(LoupHandle* h) {
     if (h->d_celldev) cudaFree(h->d_celldev);
     h->disp.reset();
     if (h->d_disp_cell) cudaFree(h->d_disp_cell);
+    if (h->d_disp_energy) cudaFree(h->d_disp_energy);
+    if (h->d_disp_virial) cudaFree(h->d_disp_virial);
+    if (h->d_disp_forces) cudaFree(h->d_disp_forces);
+    if (h->d_disp_eatom) cudaFree(h->d_disp_eatom);
+    if (h->ev_disp_fork) cudaEventDestroy(h->ev_disp_fork);
+    if (h->ev_disp_join) cudaEventDestroy(h->ev_disp_join);
+    if (h->disp_stream) cudaStreamDestroy(h->disp_stream);
     h->hyb.destroy();
     if (h->d_cublas_ws) cudaFree(h->d_cublas_ws);
     for (auto& kv : h->bt_cache) cudaFree(kv.second);

@@ -60,8 +60,8 @@ struct Grid {
 
 struct PairParams {
     float s6, s8, a1, a2, rs6, rs8, alpha6, alpha8, beta;
-    float cut2, cn_cut2;
-    float sw_on, sw_width;      // switch on [sw_on, sw_on + sw_width]; width 0: none
+    float cut2, cn_cut2, cn_force_cut2;
+    float sw_on, sw_on2, sw_width, inv_sw_width;      // switch on [sw_on, sw_on + sw_width]; width 0: none
     float ew_b2;                // the split sum's beta^2 (1/bohr^2): the pair kernel subtracts the smooth part; 0: none
 };
 
@@ -206,24 +206,63 @@ __device__ __forceinline__ void walk_rows(int k, int home, const float4* __restr
     }
 }
 
-// Pass 1: coordination numbers (sorted order).
+// Pass 1: coordination numbers (sorted order). When FORCES is true, also accumulates the exact full-cutoff
+// per-atom CN self-gradient sum_j g_kj (3) and virial tensor sum_j g_kj r_kj^T (6), reusing (ir, rco, ex, inv_den).
+// Because g_kj r_kj^T is symmetric in (k, j), V^CN = sum_k (dE/dCN_k) * cn_vir_self[k] is exact over full cn_cut.
+template <bool FORCES>
 __global__ void __launch_bounds__(WPB * 32) cn_kernel(int n, const float4* __restrict__ ps,
                                                       const int* __restrict__ keys, const int* __restrict__ bin_start,
-                                                      const Grid* __restrict__ gp, float cn_cut2,
-                                                      const float* __restrict__ rcov, double* __restrict__ cn) {
+                                                      const Grid* __restrict__ gp, float cn_cut2, int S,
+                                                      const float* __restrict__ rcov, double* __restrict__ cn,
+                                                      double* __restrict__ cn_grad_self,
+                                                      double* __restrict__ cn_vir_self) {
+    extern __shared__ float s_rcov[];
+    for (int t = threadIdx.x; t < S; t += blockDim.x) s_rcov[t] = rcov[t];
+    __syncthreads();
     const int k = (blockIdx.x * blockDim.x + threadIdx.x) >> 5, lane = threadIdx.x & 31;
     if (k >= n) return;
     const Grid g = *gp;
-    const float ri = rcov[__float_as_int(ps[k].w)];
-    float acc = 0.0f;   // per lane: flushed to float64 every 64 terms below 1
+    const float ri = s_rcov[__float_as_int(ps[k].w)];
+    float acc = 0.0f;   // per lane: flushed to float64 every 64 terms (identical in FORCES=true/false)
     double tot = 0.0;
+    float pgx = 0.0f, pgy = 0.0f, pgz = 0.0f;
+    float pv0 = 0.0f, pv1 = 0.0f, pv2 = 0.0f, pv3 = 0.0f, pv4 = 0.0f, pv5 = 0.0f;
     int cnt = 0;
-    walk_rows(k, keys[k], ps, bin_start, g, cn_cut2, lane, [&](int, int sj, float, float, float, float r2) {
-        acc += 1.0f / (1.0f + __expf(-K1 * ((ri + rcov[sj]) * rsqrtf(r2) - 1.0f)));
+    walk_rows(k, keys[k], ps, bin_start, g, cn_cut2, lane, [&](int, int sj, float dx, float dy, float dz, float r2) {
+        const float ir = rsqrtf(r2);
+        const float rco = ri + s_rcov[sj];
+        const float ex = __expf(-K1 * (rco * ir - 1.0f));
+        const float inv_den = __fdividef(1.0f, 1.0f + ex);
+        acc += inv_den;
+        if (FORCES) {
+            const float c_ij = (-K1 * rco) * (ir * ir * ir) * (ex * inv_den * inv_den);
+            const float cdx = c_ij * dx, cdy = c_ij * dy, cdz = c_ij * dz;
+            pgx += cdx; pgy += cdy; pgz += cdz;
+            pv0 += cdx * dx; pv1 += cdx * dy; pv2 += cdx * dz;
+            pv3 += cdy * dy; pv4 += cdy * dz; pv5 += cdz * dz;
+        }
         if (++cnt == 64) { tot += acc; acc = 0.0f; cnt = 0; }
     });
     tot = warp_sum(tot + acc);
-    if (lane == 0) cn[k] = tot;
+    if (FORCES) {
+        const double gx = warp_sum((double)pgx), gy = warp_sum((double)pgy), gz = warp_sum((double)pgz);
+        const double v0 = warp_sum((double)pv0), v1 = warp_sum((double)pv1), v2 = warp_sum((double)pv2);
+        const double v3 = warp_sum((double)pv3), v4 = warp_sum((double)pv4), v5 = warp_sum((double)pv5);
+        if (lane == 0) {
+            cn[k] = tot;
+            cn_grad_self[3 * k + 0] = gx;
+            cn_grad_self[3 * k + 1] = gy;
+            cn_grad_self[3 * k + 2] = gz;
+            cn_vir_self[6 * k + 0] = v0;
+            cn_vir_self[6 * k + 1] = v1;
+            cn_vir_self[6 * k + 2] = v2;
+            cn_vir_self[6 * k + 3] = v3;
+            cn_vir_self[6 * k + 4] = v4;
+            cn_vir_self[6 * k + 5] = v5;
+        }
+    } else if (lane == 0) {
+        cn[k] = tot;
+    }
 }
 
 // Per atom: the normalised Gaussian weights of its reference CNs and their CN derivatives.
@@ -318,8 +357,9 @@ __device__ __forceinline__ void split_long(float b2, float r2, float& h6, float&
 }
 
 // Pass 2: pair energies (halved: each pair is seen from both ends), the direct forces and virial, dE/dCN_i.
-// Shared: s_q[S], then per warp the projections u_i(s, b) = sum_a w_ia C6ref[s_i, s](a, b) and du with dw.
-template <int DAMP, bool FORCES>
+// Shared: s_q[S], then per warp: projections u_i(s, b), du_i(s, b), and for kBJ precomputed (f6, f8, qq, s8*qq).
+// Templated on MAXR (3 when every species in the system has nref <= 3, else 5) for bit-exact zero-skip of w[3..4].
+template <int DAMP, bool FORCES, int MAXR>
 __global__ void __launch_bounds__(WPB * 32) pair_kernel(
         int n, const float4* __restrict__ ps, const int* __restrict__ keys, const int* __restrict__ bin_start,
         const Grid* __restrict__ gp, PairParams p, int S, const float* __restrict__ c6ref,
@@ -329,22 +369,42 @@ __global__ void __launch_bounds__(WPB * 32) pair_kernel(
     extern __shared__ float smem[];
     float* s_q = smem;
     const int wib = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    float* s_u = smem + S + wib * 2 * S * MAXREF;
-    float* s_du = s_u + S * MAXREF;
+    const int wstride_sm = 2 * S * MAXR + 4 * S;
+    float* s_u = smem + S + wib * wstride_sm;
+    float* s_du = s_u + S * MAXR;
+    float* s_f6 = s_du + S * MAXR;
+    float* s_f8 = s_f6 + S;
+    float* s_qq = s_f8 + S;
+    float* s_s8qq = s_qq + S;
     const int k = blockIdx.x * WPB + wib;
     for (int t = threadIdx.x; t < S; t += blockDim.x) s_q[t] = q[t];
+    __syncthreads();
     if (k < n) {
         const int si = __float_as_int(ps[k].w);
-        for (int t = lane; t < S * MAXREF; t += 32) {
-            const int s = t / MAXREF, b = t % MAXREF;
+        for (int t = lane; t < S * MAXR; t += 32) {
+            const int s = t / MAXR, b = t % MAXR;
             const float* tab = c6ref + ((size_t)si * S + s) * MAXREF * MAXREF;
             float u = 0.0f, du = 0.0f;
-            for (int a = 0; a < MAXREF; ++a) {
-                u += w[k * WSTRIDE + a] * tab[a * MAXREF + b];
-                if (FORCES) du += dw[k * MAXREF + a] * tab[a * MAXREF + b];
+            #pragma unroll
+            for (int a = 0; a < MAXR; ++a) {
+                const float tv = tab[a * MAXREF + b];
+                u += w[k * WSTRIDE + a] * tv;
+                if (FORCES) du += dw[k * MAXREF + a] * tv;
             }
             s_u[t] = u;
             s_du[t] = du;
+        }
+        if (DAMP == kBJ) {
+            const float qi = s_q[si];
+            for (int s = lane; s < S; s += 32) {
+                const float qq = 3.0f * qi * s_q[s];
+                const float f = p.a1 * sqrtf(qq) + p.a2;
+                const float f2 = f * f, f6 = f2 * f2 * f2, f8 = f6 * f2;
+                s_f6[s] = f6;
+                s_f8[s] = f8;
+                s_qq[s] = qq;
+                s_s8qq[s] = p.s8 * qq;
+            }
         }
     }
     __syncthreads();
@@ -352,15 +412,17 @@ __global__ void __launch_bounds__(WPB * 32) pair_kernel(
     const Grid g = *gp;
     const int si = __float_as_int(ps[k].w);
     const float qi = s_q[si];
-    // Per lane: float32 partial sums of the forces, virial and dE/dCN, added to the float64 totals every D3_FLUSH
-    // pairs (float64 runs at a fraction of float32's rate on consumer GPUs; status 6.33). The energy is summed in
-    // float64 per pair, so that the energy-only path gives the same energy.
+    const float s6_6 = 6.0f * p.s6;
+    const bool bj_combined_rcp = (DAMP == kBJ) && (p.cut2 <= 2.5e5f);   // r^14 < 1e38: safe in FP32
+    // Per lane: float32 partial sums of energy, forces, virial and dE/dCN, flushed to float64 every D3_FLUSH pairs
+    // in both FORCES=true and FORCES=false paths so energy-only and force paths stay bit-identical.
     double e = 0.0, fx = 0.0, fy = 0.0, fz = 0.0, dcn = 0.0;
     double v[6] = {0, 0, 0, 0, 0, 0};
-    float pfx = 0.0f, pfy = 0.0f, pfz = 0.0f, pdcn = 0.0f;
+    float pe = 0.0f, pfx = 0.0f, pfy = 0.0f, pfz = 0.0f, pdcn = 0.0f;
     float pv[6] = {0, 0, 0, 0, 0, 0};
     int cnt = 0;
     auto flush = [&]() {
+        e += pe; pe = 0.0f;
         if (FORCES) {
             fx += pfx; fy += pfy; fz += pfz; dcn += pdcn;
             pfx = pfy = pfz = pdcn = 0.0f;
@@ -370,12 +432,33 @@ __global__ void __launch_bounds__(WPB * 32) pair_kernel(
     };
     walk_rows(k, keys[k], ps, bin_start, g, p.cut2, lane, [&](int j, int sj, float dx, float dy, float dz, float r2) {
         const float4 w0 = *reinterpret_cast<const float4*>(w + WSTRIDE * (size_t)j);
-        const float w4 = w[WSTRIDE * (size_t)j + 4];
-        const float* u = s_u + sj * MAXREF;
-        const float c6 = u[0] * w0.x + u[1] * w0.y + u[2] * w0.z + u[3] * w0.w + u[4] * w4;
-        const float qq = 3.0f * qi * s_q[sj];
+        const float w4 = (MAXR > 4) ? w[WSTRIDE * (size_t)j + 4] : 0.0f;
+        const float* u = s_u + sj * MAXR;
+        float c6 = u[0] * w0.x + u[1] * w0.y + u[2] * w0.z;
+        if (MAXR > 3) c6 += u[3] * w0.w;
+        if (MAXR > 4) c6 += u[4] * w4;
         float G, dG_r;
-        damping<DAMP>(p, r2, qq, DAMP == kBJ ? 0.0f : r0ab[si * S + sj], G, dG_r);
+        float qq;
+        if (DAMP == kBJ) {
+            const float f6 = s_f6[sj], f8 = s_f8[sj], s8qq = s_s8qq[sj];
+            qq = s_qq[sj];
+            const float r4 = r2 * r2, r6 = r4 * r2, r8 = r6 * r2;
+            const float d6 = r6 + f6, d8 = r8 + f8;
+            float t6, t8;
+            if (bj_combined_rcp) {
+                const float inv = __fdividef(1.0f, d6 * d8);
+                t6 = d8 * inv;
+                t8 = d6 * inv;
+            } else {
+                t6 = __fdividef(1.0f, d6);
+                t8 = __fdividef(1.0f, d8);
+            }
+            G = p.s6 * t6 + s8qq * t8;
+            dG_r = -(s6_6 * r4 * (t6 * t6) + (8.0f * s8qq) * r6 * (t8 * t8));
+        } else {
+            qq = 3.0f * qi * s_q[sj];
+            damping<DAMP>(p, r2, qq, r0ab[si * S + sj], G, dG_r);
+        }
         if (p.ew_b2 > 0.0f) {
             float h6, h8, dh6, dh8;
             split_long(p.ew_b2, r2, h6, h8, dh6, dh8);
@@ -383,18 +466,21 @@ __global__ void __launch_bounds__(WPB * 32) pair_kernel(
             dG_r -= p.s6 * dh6 + p.s8 * qq * dh8;
         }
         float sw = 1.0f, dsw_r = 0.0f;
-        if (p.sw_width > 0.0f) {
-            const float r = sqrtf(r2);
-            if (r > p.sw_on) {
-                const float x = (r - p.sw_on) / p.sw_width;
-                sw = 1.0f - x * x * x * (10.0f - 15.0f * x + 6.0f * x * x);
-                dsw_r = -30.0f * x * x * (1.0f - x) * (1.0f - x) / (p.sw_width * r);
-            }
+        if (p.sw_width > 0.0f && r2 > p.sw_on2) {
+            const float ir = rsqrtf(r2);
+            const float r = r2 * ir;
+            const float x = (r - p.sw_on) * p.inv_sw_width;
+            const float omx = 1.0f - x;
+            const float x2 = x * x;
+            sw = 1.0f - x2 * x * (10.0f + x * (-15.0f + 6.0f * x));
+            dsw_r = (-30.0f * p.inv_sw_width) * x2 * (omx * omx) * ir;
         }
-        e += (double)(-0.5f * c6 * G * sw);
+        pe += -0.5f * c6 * G * sw;
         if (FORCES) {
-            const float* du = s_du + sj * MAXREF;
-            const float dc6i = du[0] * w0.x + du[1] * w0.y + du[2] * w0.z + du[3] * w0.w + du[4] * w4;
+            const float* du = s_du + sj * MAXR;
+            float dc6i = du[0] * w0.x + du[1] * w0.y + du[2] * w0.z;
+            if (MAXR > 3) dc6i += du[3] * w0.w;
+            if (MAXR > 4) dc6i += du[4] * w4;
             const float de_r = -c6 * (dG_r * sw + G * dsw_r);       // dE_ij/dr / r
             pfx += de_r * dx;
             pfy += de_r * dy;
@@ -429,58 +515,57 @@ __global__ void __launch_bounds__(WPB * 32) pair_kernel(
     }
 }
 
-// Pass 3: the CN chain rule, dE/dr_ij through CN = (dE/dCN_i + dE/dCN_j) dcn_ij/dr; then the force of sorted atom
-// k goes to the pass's atom order[k] in eV/A.
+// Pass 3: the CN chain rule:
+//   F_k^CN = (d_k + d_mean) * sum_{r<cn_cut} g_kj + sum_{r<cn_force_cut} (d_j - d_mean) * g_kj.
+// The self+mean term uses cn_grad_self from Pass 1 (full cn_cut), the full-cn_cut CN virial was already added
+// exactly in to_float_kernel, and if max_j |d_j| < 1e-12 (e.g. high-CN oxides) the walk is skipped completely.
 __global__ void __launch_bounds__(WPB * 32) cn_force_kernel(
         int n, const float4* __restrict__ ps, const int* __restrict__ keys, const int* __restrict__ bin_start,
-        const Grid* __restrict__ gp, float cn_cut2, const float* __restrict__ rcov, const float* __restrict__ dedcn,
-        const int* __restrict__ order, const double* __restrict__ force_s, double* __restrict__ forces,
-        double* __restrict__ acc) {
+        const Grid* __restrict__ gp, float cn_force_cut2, int S, const float* __restrict__ rcov,
+        const double* __restrict__ dedcn_d, const float* __restrict__ dedcn_f,
+        const double* __restrict__ cn_grad_self, const unsigned int* __restrict__ cn_max_bits,
+        const double* __restrict__ acc, const int* __restrict__ order, const double* __restrict__ force_s,
+        double* __restrict__ forces) {
+    extern __shared__ float s_rcov[];
+    for (int t = threadIdx.x; t < S; t += blockDim.x) s_rcov[t] = rcov[t];
+    __syncthreads();
     const int k = (blockIdx.x * blockDim.x + threadIdx.x) >> 5, lane = threadIdx.x & 31;
     if (k >= n) return;
-    const Grid g = *gp;
-    const float ri = rcov[__float_as_int(ps[k].w)];
-    const float di = dedcn[k];
+    const float max_abs = __uint_as_float(*cn_max_bits);
+    const double d_mean_d = acc[7] / (double)n;
     double fx = 0.0, fy = 0.0, fz = 0.0;
-    double v[6] = {0, 0, 0, 0, 0, 0};
-    float pfx = 0.0f, pfy = 0.0f, pfz = 0.0f;       // float32 partials, as in pair_kernel
-    float pv[6] = {0, 0, 0, 0, 0, 0};
-    int cnt = 0;
-    auto flush = [&]() {
-        fx += pfx; fy += pfy; fz += pfz;
-        pfx = pfy = pfz = 0.0f;
-        for (int c = 0; c < 6; ++c) { v[c] += pv[c]; pv[c] = 0.0f; }
-        cnt = 0;
-    };
-    walk_rows(k, keys[k], ps, bin_start, g, cn_cut2, lane, [&](int j, int sj, float dx, float dy, float dz, float r2) {
-        const float ir = rsqrtf(r2);
-        const float rco = ri + rcov[sj];
-        const float ex = __expf(-K1 * (rco * ir - 1.0f));
-        const float den = 1.0f + ex;
-        const float s = (di + dedcn[j]) * (-K1 * rco * ir * ir * ex / (den * den)) * ir;
-        if (s == 0.0f) return;
-        pfx += s * dx;
-        pfy += s * dy;
-        pfz += s * dz;
-        const float h = 0.5f * s;
-        pv[0] += h * dx * dx;
-        pv[1] += h * dx * dy;
-        pv[2] += h * dx * dz;
-        pv[3] += h * dy * dy;
-        pv[4] += h * dy * dz;
-        pv[5] += h * dz * dz;
-        if (++cnt == D3_FLUSH) flush();
-    });
-    flush();
-    fx = warp_sum(fx); fy = warp_sum(fy); fz = warp_sum(fz);
-    for (int c = 0; c < 6; ++c) v[c] = warp_sum(v[c]);
+    if (max_abs >= 1e-12f) {
+        const Grid g = *gp;
+        const float ri = s_rcov[__float_as_int(ps[k].w)];
+        const float d_mean = (float)d_mean_d;
+        float pfx = 0.0f, pfy = 0.0f, pfz = 0.0f;
+        walk_rows(k, keys[k], ps, bin_start, g, cn_force_cut2, lane,
+                  [&](int j, int sj, float dx, float dy, float dz, float r2) {
+            const float dj = dedcn_f[j] - d_mean;
+            if (dj == 0.0f) return;
+            const float ir = rsqrtf(r2);
+            const float rco = ri + s_rcov[sj];
+            const float ex = __expf(-K1 * (rco * ir - 1.0f));
+            const float inv_den = __fdividef(1.0f, 1.0f + ex);
+            const float s = dj * ((-K1 * rco) * (ir * ir * ir) * (ex * inv_den * inv_den));
+            pfx += s * dx;
+            pfy += s * dy;
+            pfz += s * dz;
+        });
+        fx = warp_sum((double)pfx);
+        fy = warp_sum((double)pfy);
+        fz = warp_sum((double)pfz);
+    }
     if (lane == 0) {
+        const double dself = dedcn_d[k] + d_mean_d;
+        fx += dself * cn_grad_self[3 * k + 0];
+        fy += dself * cn_grad_self[3 * k + 1];
+        fz += dself * cn_grad_self[3 * k + 2];
         const int a = order[k];
         constexpr double F = HARTREE / BOHR;
         forces[3 * a + 0] += (force_s[3 * k + 0] + fx) * F;
         forces[3 * a + 1] += (force_s[3 * k + 1] + fy) * F;
         forces[3 * a + 2] += (force_s[3 * k + 2] + fz) * F;
-        for (int c = 0; c < 6; ++c) atomicAdd(&acc[1 + c], v[c]);
     }
 }
 
@@ -494,19 +579,35 @@ __global__ void __launch_bounds__(WPB * 32) cn_force_kernel(
 // the block runs over the pairs (j, k) of the list. Each triangle is seen from each of its corners; corner i keeps
 // E/3 and its share of the virial, and the force and dE/dCN_i in full, both of which only involve its own two sides.
 constexpr int ATM_THREADS = 128;
-constexpr int ATM_CHUNK = 384;
-constexpr int ATM_FIELDS = 12;          // per entry: dx dy dz species | w[5] | c6_ij dc6_ij/dCN_i r0_ij
+constexpr int ATM_CHUNK = 128;
 
 struct AtmParams {
-    float cut2, sw_on, sw_width, beta, s9;
+    float cut2, sw_on, sw_on2, sw_width, inv_sw_width, beta, s9;
+    int std_beta;                       // 1 when beta == 16/3 (alpha == 14): enables 0-MUFU 3-NR rc^{-8/3}
 };
 
-// The warp-ordered list of the (atom, image) neighbours of sorted atom k within cut2: fn(slot, j, sj, dx, dy, dz)
-// for the entries with running index in [first, first + count); returns the total number.
+// MUFU-free, division-free FP32 x^{-1/3}: IEEE-754 bit-hack + 3 Newton FMAs for f(u) = u^{-3} - x = 0.
+// u^8 = x^{-8/3} achieves max rel err 1.49e-6 across x in [0.25, 2500] with 0 SFU ops.
+__device__ __forceinline__ float rcp_cbrt_3nr(float x) {
+    const unsigned int bits = __float_as_uint(x);
+    float u = __uint_as_float(0x54a21d2au - bits / 3u);
+    const float c43 = 4.0f / 3.0f;
+    const float x3 = (1.0f / 3.0f) * x;
+    #pragma unroll
+    for (int it = 0; it < 3; ++it) {
+        const float u3 = (u * u) * u;
+        u = u * fmaf(-x3, u3, c43);
+    }
+    return u;
+}
+
+// Warp-ordered list of (atom, image) neighbours of sorted atom k with j >= k within cut2:
+// fn(slot, j, sj, dx, dy, dz) for running index in [first, first + count); returns total count.
+// Because bins store atoms in sorted index order, rows with hi <= k are skipped completely.
 template <typename F>
-__device__ __forceinline__ int walk_list(int k, int home, const float4* __restrict__ ps,
-                                         const int* __restrict__ bin_start, const Grid& g, float cut2, int lane,
-                                         int first, int count, F&& fn) {
+__device__ __forceinline__ int walk_list_ge(int k, int home, const float4* __restrict__ ps,
+                                            const int* __restrict__ bin_start, const Grid& g, float cut2, int lane,
+                                            int first, int count, F&& fn) {
     const float4 pi = ps[k];
     const int nb0 = g.nb[0], nb1 = g.nb[1], nb2 = g.nb[2];
     const int bz = home % nb2, by = (home / nb2) % nb1, bx = home / (nb1 * nb2);
@@ -515,9 +616,6 @@ __device__ __forceinline__ int walk_list(int k, int home, const float4* __restri
     const float rcut = sqrtf(cut2);
     for (int a = 0; a < 3; ++a)
         rc_[a] = min(g.reach[a], (int)ceilf(rcut / g.hb[a] * (1.0f + 1e-5f)));
-    // The column of bins (tx, ty, *) is the line C + u e2 thickened by its cross-section (radius rx); a bin tz holds
-    // u in [tz, tz + 1]. Columns whose line is farther than rcut + rx are skipped, and each column's z range is cut to
-    // the chord |u - u0| <= sqrt((rcut + rx)^2 - d_perp^2) / |e2|, one bin of margin each side (status 6.33).
     const float e0x = g.cell[0] / nb0, e0y = g.cell[1] / nb0, e0z = g.cell[2] / nb0;
     const float e1x = g.cell[3] / nb1, e1y = g.cell[4] / nb1, e1z = g.cell[5] / nb1;
     const float e2x = g.cell[6] / nb2, e2y = g.cell[7] / nb2, e2z = g.cell[8] / nb2;
@@ -532,7 +630,7 @@ __device__ __forceinline__ int walk_list(int k, int home, const float4* __restri
             const float cx = (tx + 0.5f) * e0x + (ty + 0.5f) * e1x - pi.x;
             const float cy = (tx + 0.5f) * e0y + (ty + 0.5f) * e1y - pi.y;
             const float cz = (tx + 0.5f) * e0z + (ty + 0.5f) * e1z - pi.z;
-            const float u0 = -(cx * e2x + cy * e2y + cz * e2z) / e2n2;       // the atom's parameter on the line
+            const float u0 = -(cx * e2x + cy * e2y + cz * e2z) / e2n2;
             const float px = cx + u0 * e2x, py = cy + u0 * e2y, pz = cz + u0 * e2z;
             const float dp2 = px * px + py * py + pz * pz;
             if (dp2 > R2) continue;
@@ -543,14 +641,16 @@ __device__ __forceinline__ int walk_list(int k, int home, const float4* __restri
             while (tz <= zhi) {
                 const int iz = (tz % nb2 + nb2) % nb2, sz = (tz - iz) / nb2;
                 const int len = min(zhi - tz, nb2 - 1 - iz) + 1;
+                const int b0 = (ix * nb1 + iy) * nb2 + iz;
+                const int lo = bin_start[b0], hi = bin_start[b0 + len];
+                if (hi <= k) { tz += len; continue; }
                 const float shx = sx * g.cell[0] + sy * g.cell[3] + sz * g.cell[6];
                 const float shy = sx * g.cell[1] + sy * g.cell[4] + sz * g.cell[7];
                 const float shz = sx * g.cell[2] + sy * g.cell[5] + sz * g.cell[8];
                 const float ox_ = shx - pi.x, oy_ = shy - pi.y, oz_ = shz - pi.z;
-                const int b0 = (ix * nb1 + iy) * nb2 + iz;
-                const int lo = bin_start[b0], hi = bin_start[b0 + len];
                 const bool home_img = sx == 0 && sy == 0 && sz == 0;
-                for (int j0 = lo; j0 < hi; j0 += 32) {
+                const int j_start = lo < k ? k : lo;
+                for (int j0 = j_start; j0 < hi; j0 += 32) {
                     const int j = j0 + lane;
                     bool ok = false;
                     float dx = 0.0f, dy = 0.0f, dz = 0.0f;
@@ -573,206 +673,454 @@ __device__ __forceinline__ int walk_list(int k, int home, const float4* __restri
     return base;
 }
 
-__device__ __forceinline__ void atm_switch(const AtmParams& p, float r2, float& s, float& ds_a) {
-    // s(r) and ds/d(r^2)
+__device__ __forceinline__ void atm_switch_fast(const AtmParams& p, float r2, float iR, float& s, float& ds_a) {
     s = 1.0f;
     ds_a = 0.0f;
-    if (p.sw_width > 0.0f) {
-        const float r = sqrtf(r2);
-        if (r > p.sw_on) {
-            const float x = (r - p.sw_on) / p.sw_width;
-            s = 1.0f - x * x * x * (10.0f - 15.0f * x + 6.0f * x * x);
-            ds_a = -30.0f * x * x * (1.0f - x) * (1.0f - x) / (p.sw_width * 2.0f * r);
-        }
+    if (r2 > p.sw_on2) {
+        const float r = r2 * iR;
+        const float x = (r - p.sw_on) * p.inv_sw_width;
+        const float omx = 1.0f - x;
+        const float x2 = x * x;
+        s = 1.0f - x2 * x * (10.0f + x * (-15.0f + 6.0f * x));
+        ds_a = (-15.0f * p.inv_sw_width) * x2 * (omx * omx) * iR;
     }
 }
 
-template <bool FORCES>
+// A4 Canonical Min-ID Periodic Cyclic-Delta 3-MUFU ATM Kernel:
+// - Filters neighbors to j >= k with exact periodic self-image orbit multiplicity w_orb = 1 / (1 + (ja==k) + (jb==k))
+//   (exact even for L < r_cut small PBC boxes!).
+// - Evaluates each canonical triangle ONCE (3.0x work cut) with only 3 inner-loop MUFUs (rsqrtf(c6jk), rsqrtf(rc),
+//   rcp(1+t)) via factored damping a_ij * a_ik * r0_pow[sj,sk] * rc^{-beta/2} and 0-MUFU 3-NR bit-hack rc^{-8/3}.
+// - Parallelized chunk fill (warp 0 collects geometry, all ATM_THREADS compute weights/damping/switch in parallel).
+// - Single-buffer SoA SMEM + cyclic-delta bijection (0 SMEM atomics, 0 bank conflicts, 1 global atomic flush/neighbor).
+// - Templated on MAXR (3 when every species has nref <= 3, else 5) for exact 40% SMEM/FMA reduction on oxides/water.
+template <bool FORCES, bool STD_BETA, bool PROJ, int MAXR>
 __global__ void __launch_bounds__(ATM_THREADS) atm_kernel(
         int n, const float4* __restrict__ ps, const int* __restrict__ keys, const int* __restrict__ bin_start,
         const Grid* __restrict__ gp, AtmParams p, int S, const float* __restrict__ c6ref,
-        const float* __restrict__ r0ab, const float* __restrict__ w, const float* __restrict__ dw,
+        const float* __restrict__ r0_pow, const float* __restrict__ w, const float* __restrict__ dw,
         double* __restrict__ acc, double* __restrict__ eatom, double* __restrict__ force_s,
-        double* __restrict__ dedcn, int proj) {
+        double* __restrict__ dedcn) {
     extern __shared__ float sm[];
     __shared__ int s_count;
     __shared__ double s_red[11];
-    const int k = blockIdx.x, warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    constexpr int C = ATM_CHUNK;
+    constexpr int OFF_W = 5;
+    constexpr int OFF_SC6 = OFF_W + MAXR;
+    constexpr int OFF_ADAMP = OFF_SC6 + 1;
+    constexpr int OFF_IR = OFF_ADAMP + 1;
+    constexpr int OFF_SW = OFF_IR + 1;
+    constexpr int OFF_DW = OFF_SW + 1;
+    constexpr int OFF_DLNI = OFF_DW + MAXR;
+    constexpr int OFF_DLNJ = OFF_DLNI + 1;
+    constexpr int OFF_DSW = OFF_DLNJ + 1;
+    constexpr int FIELDS = FORCES ? (OFF_DSW + 1) : OFF_DW;
+    constexpr int Q_FIELDS = FORCES ? 5 : 1;
+    const int k = blockIdx.x, tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
     const Grid g = *gp;
     const int si = __float_as_int(ps[k].w);
-    float wk[MAXREF], dwk[MAXREF];
-    for (int a = 0; a < MAXREF; ++a) { wk[a] = w[k * WSTRIDE + a]; dwk[a] = dw[k * MAXREF + a]; }
-    if (threadIdx.x < 11) s_red[threadIdx.x] = 0.0;
-    if (warp == 0) {
-        const int c = walk_list(k, keys[k], ps, bin_start, g, p.cut2, lane, 0, 0,
-                                [](int, int, int, float, float, float) {});
-        if (lane == 0) s_count = c;
+
+    float* buf = sm;
+    float* smem_q = buf + FIELDS * C;
+    float* s_uk = smem_q + Q_FIELDS * C;
+    float* s_duk = FORCES ? (s_uk + S * MAXR) : s_uk;
+    float* s_proj = s_uk + (FORCES ? 2 : 1) * S * MAXR;
+
+    if (tid < 11) s_red[tid] = 0.0;
+    for (int t = tid; t < S * MAXR; t += ATM_THREADS) {
+        const int s = t / MAXR, b = t % MAXR;
+        const float* tab = c6ref + ((size_t)si * S + s) * MAXREF * MAXREF;
+        float u = 0.0f, du = 0.0f;
+        #pragma unroll
+        for (int a = 0; a < MAXR; ++a) {
+            const float tv = tab[a * MAXREF + b];
+            u += w[k * WSTRIDE + a] * tv;
+            if (FORCES) du += dw[k * MAXREF + a] * tv;
+        }
+        s_uk[t] = u;
+        if (FORCES) s_duk[t] = du;
     }
     __syncthreads();
-    const int N = s_count, chunks = (N + ATM_CHUNK - 1) / ATM_CHUNK;
-    // fill chunk c into the buffer at `buf` (one warp)
-    auto fill = [&](float* buf, int c) {
-        float4* pos = reinterpret_cast<float4*>(buf);
-        float* rest = buf + 4 * ATM_CHUNK;
-        walk_list(k, keys[k], ps, bin_start, g, p.cut2, lane, c * ATM_CHUNK, ATM_CHUNK,
-                  [&](int slot, int j, int sj, float dx, float dy, float dz) {
-            pos[slot] = make_float4(dx, dy, dz, __int_as_float(sj));
-            const float* tab = c6ref + ((size_t)si * S + sj) * MAXREF * MAXREF;
-            float wj[MAXREF];
-            for (int b = 0; b < MAXREF; ++b) { wj[b] = w[j * WSTRIDE + b]; rest[b * ATM_CHUNK + slot] = wj[b]; }
-            float c6 = 0.0f, dc6 = 0.0f;
-            for (int a = 0; a < MAXREF; ++a) {
-                float t = 0.0f;
-                for (int b = 0; b < MAXREF; ++b) t += tab[a * MAXREF + b] * wj[b];
-                c6 += wk[a] * t;
-                dc6 += dwk[a] * t;
-            }
-            rest[5 * ATM_CHUNK + slot] = c6;
-            rest[6 * ATM_CHUNK + slot] = dc6;
-            rest[7 * ATM_CHUNK + slot] = (4.0f / 3.0f) * r0ab[si * S + sj];
+
+    auto fill_geom = [&](int c) -> int {
+        return walk_list_ge(k, keys[k], ps, bin_start, g, p.cut2, lane, c * C, C,
+                            [&](int slot, int j, int sj, float dx, float dy, float dz) {
+            buf[0 * C + slot] = dx;
+            buf[1 * C + slot] = dy;
+            buf[2 * C + slot] = dz;
+            buf[3 * C + slot] = __int_as_float(sj);
+            buf[4 * C + slot] = __int_as_float(j);
         });
     };
-    float* bufA = sm;
-    float* bufB = sm + ATM_FIELDS * ATM_CHUNK;
-    double e = 0.0, fx = 0.0, fy = 0.0, fz = 0.0, dcn = 0.0;
-    double v[6] = {0, 0, 0, 0, 0, 0};
-    float pfx = 0.0f, pfy = 0.0f, pfz = 0.0f, pdcn = 0.0f;   // float32 partials, as in pair_kernel; the energy
-    float pv[6] = {0, 0, 0, 0, 0, 0};                         // is summed in float64 per triangle
-    int cnt = 0;
-    auto flush = [&]() {
-        fx += pfx; fy += pfy; fz += pfz; dcn += pdcn;
-        pfx = pfy = pfz = pdcn = 0.0f;
-        for (int c = 0; c < 6; ++c) { v[c] += pv[c]; pv[c] = 0.0f; }
-        cnt = 0;
+    auto fill_props = [&](int nSlot) {
+        if (tid < nSlot) {
+            const float dx = buf[0 * C + tid], dy = buf[1 * C + tid], dz = buf[2 * C + tid];
+            const int sj = __float_as_int(buf[3 * C + tid]);
+            const int j = __float_as_int(buf[4 * C + tid]);
+            const float r2 = dx * dx + dy * dy + dz * dz;
+            const float* uk = s_uk + sj * MAXR;
+            const float* duk = s_duk + sj * MAXR;
+            float c6 = 0.0f, dc6_i = 0.0f, dc6_j = 0.0f;
+            #pragma unroll
+            for (int b = 0; b < MAXR; ++b) {
+                const float wjb = w[j * WSTRIDE + b];
+                buf[(OFF_W + b) * C + tid] = wjb;
+                c6 += uk[b] * wjb;
+                if (FORCES) {
+                    const float dwjb = dw[j * MAXREF + b];
+                    buf[(OFF_DW + b) * C + tid] = dwjb;
+                    dc6_i += duk[b] * wjb;
+                    dc6_j += uk[b] * dwjb;
+                }
+            }
+            const float iRa = rsqrtf(r2);
+            float sc6 = 0.0f, dln_i = 0.0f, dln_j = 0.0f;
+            if (c6 > 0.0f) {
+                const float isq = rsqrtf(c6);
+                sc6 = c6 * isq;
+                if (FORCES) {
+                    const float inv_c6 = isq * isq;
+                    dln_i = dc6_i * inv_c6;
+                    dln_j = dc6_j * inv_c6;
+                }
+            }
+            buf[OFF_SC6 * C + tid] = sc6;
+            float ra_mb;
+            if (STD_BETA) {
+                const float u = rcp_cbrt_3nr(r2);
+                const float u2 = u * u, u4 = u2 * u2;
+                ra_mb = u4 * u4;
+            } else {
+                ra_mb = powf(iRa, p.beta);
+            }
+            buf[OFF_ADAMP * C + tid] = r0_pow[si * S + sj] * ra_mb;
+            buf[OFF_IR * C + tid] = iRa;
+            float swa, dswa;
+            atm_switch_fast(p, r2, iRa, swa, dswa);
+            buf[OFF_SW * C + tid] = swa;
+            if (FORCES) {
+                buf[OFF_DLNI * C + tid] = dln_i;
+                buf[OFF_DLNJ * C + tid] = dln_j;
+                buf[OFF_DSW * C + tid] = dswa;
+            }
+        }
     };
+
+    if (warp == 0) {
+        const int total = fill_geom(0);
+        if (lane == 0) s_count = total;
+    }
+    __syncthreads();
+    const int N = s_count;
+    if (N < 2) return;
+    fill_props(min(C, N));
+    __syncthreads();
+    const int chunks = (N + C - 1) / C;
+
+    double e_tot = 0.0, fx_tot = 0.0, fy_tot = 0.0, fz_tot = 0.0, dcn_tot = 0.0;
+    double v_tot[6] = {0, 0, 0, 0, 0, 0};
+
+    float* q_fx = smem_q;
+    float* q_fy = FORCES ? (smem_q + C) : smem_q;
+    float* q_fz = FORCES ? (smem_q + 2 * C) : smem_q;
+    float* q_dcn = FORCES ? (smem_q + 3 * C) : smem_q;
+    float* q_e = FORCES ? (smem_q + 4 * C) : smem_q;
+
+    float* uj = s_proj + tid;
+    float* duj = s_proj + S * MAXR * C + tid;
+
     for (int A = 0; A < chunks; ++A) {
-        for (int B = A; B < chunks; ++B) {
+        const int nA = min(C, N - A * C);
+        if (A > 0) {
             __syncthreads();
-            if (warp == 0 && B == A) fill(bufA, A);
-            if (warp == 1 && B != A) fill(bufB, B);
+            if (warp == 0) fill_geom(A);
             __syncthreads();
-            const int nA = min(ATM_CHUNK, N - A * ATM_CHUNK), nB = min(ATM_CHUNK, N - B * ATM_CHUNK);
-            const float* X = bufA;
-            const float* Y = B == A ? bufA : bufB;
-            const float4* Xp = reinterpret_cast<const float4*>(X);
-            const float4* Yp = reinterpret_cast<const float4*>(Y);
-            for (int a = threadIdx.x; a < nA; a += ATM_THREADS) {
-                const float4 pj = Xp[a];
-                const int sj = __float_as_int(pj.w);
-                float wj[MAXREF];
-                for (int t = 0; t < MAXREF; ++t) wj[t] = X[(4 + t) * ATM_CHUNK + a];
-                // proj: u_j(s, y) = sum_x w_j[x] C6ref[s_j, s](x, y) once per entry, so that C6_jk takes 5 FMA per
-                // triangle instead of 25 (status 6.33); this thread's column of the shared table
-                float* uj = sm + 2 * ATM_FIELDS * ATM_CHUNK + threadIdx.x;
-                if (proj) {
-                    for (int s2 = 0; s2 < S; ++s2) {
-                        const float* tab = c6ref + ((size_t)sj * S + s2) * MAXREF * MAXREF;
-                        for (int y = 0; y < MAXREF; ++y) {
-                            float u = 0.0f;
-                            for (int x = 0; x < MAXREF; ++x) u += wj[x] * tab[x * MAXREF + y];
-                            uj[(s2 * MAXREF + y) * ATM_THREADS] = u;
+            fill_props(nA);
+            __syncthreads();
+        }
+        int ja = -1, sj = 0;
+        float px = 0.0f, py = 0.0f, pz = 0.0f, ra = 0.0f, iRa = 0.0f, inv2ra = 0.0f;
+        float sc6_a = 0.0f, a_damp_a = 0.0f, swa = 1.0f, dswa = 0.0f, dln_ia = 0.0f, dln_ja = 0.0f;
+        float wj_reg[PROJ ? 1 : MAXR];
+        float dwj_reg[(PROJ || !FORCES) ? 1 : MAXR];
+        if (tid < nA) {
+            px = buf[0 * C + tid]; py = buf[1 * C + tid]; pz = buf[2 * C + tid];
+            sj = __float_as_int(buf[3 * C + tid]);
+            ja = __float_as_int(buf[4 * C + tid]);
+            ra = px * px + py * py + pz * pz;
+            sc6_a = buf[OFF_SC6 * C + tid];
+            a_damp_a = buf[OFF_ADAMP * C + tid];
+            iRa = buf[OFF_IR * C + tid];
+            inv2ra = 0.5f * iRa * iRa;
+            swa = buf[OFF_SW * C + tid];
+            if (FORCES) {
+                dln_ia = buf[OFF_DLNI * C + tid];
+                dln_ja = buf[OFF_DLNJ * C + tid];
+                dswa = buf[OFF_DSW * C + tid];
+            }
+            if (PROJ) {
+                float wloc[MAXR], dwloc[MAXR];
+                #pragma unroll
+                for (int x = 0; x < MAXR; ++x) {
+                    wloc[x] = buf[(OFF_W + x) * C + tid];
+                    if (FORCES) dwloc[x] = buf[(OFF_DW + x) * C + tid];
+                }
+                for (int s2 = 0; s2 < S; ++s2) {
+                    const float* tab = c6ref + ((size_t)sj * S + s2) * MAXREF * MAXREF;
+                    #pragma unroll
+                    for (int y = 0; y < MAXR; ++y) {
+                        float u = 0.0f, du = 0.0f;
+                        #pragma unroll
+                        for (int x = 0; x < MAXR; ++x) {
+                            const float tv = tab[x * MAXREF + y];
+                            u += wloc[x] * tv;
+                            if (FORCES) du += dwloc[x] * tv;
                         }
+                        uj[(s2 * MAXR + y) * C] = u;
+                        if (FORCES) duj[(s2 * MAXR + y) * C] = du;
                     }
                 }
-                const float c6ij = X[9 * ATM_CHUNK + a], dc6ij = X[10 * ATM_CHUNK + a];
-                const float r0ij = X[11 * ATM_CHUNK + a];
-                const float ra = pj.x * pj.x + pj.y * pj.y + pj.z * pj.z;
-                float swa, dswa;
-                atm_switch(p, ra, swa, dswa);
-                for (int b = B == A ? a + 1 : 0; b < nB; ++b) {
-                    const float4 pk = Yp[b];
-                    const float jx = pk.x - pj.x, jy = pk.y - pj.y, jz = pk.z - pj.z;
-                    const float rc = jx * jx + jy * jy + jz * jz;
-                    if (rc >= p.cut2 || rc <= 1e-12f) continue;
-                    const int sk = __float_as_int(pk.w);
-                    float c6jk = 0.0f;
-                    if (proj) {
-                        for (int y = 0; y < MAXREF; ++y)
-                            c6jk += uj[(sk * MAXREF + y) * ATM_THREADS] * Y[(4 + y) * ATM_CHUNK + b];
-                    } else {
-                        const float* tab = c6ref + ((size_t)sj * S + sk) * MAXREF * MAXREF;
-                        for (int x = 0; x < MAXREF; ++x) {
-                            float t = 0.0f;
-                            for (int y = 0; y < MAXREF; ++y) t += tab[x * MAXREF + y] * Y[(4 + y) * ATM_CHUNK + b];
-                            c6jk += wj[x] * t;
-                        }
-                    }
-                    const float c6ik = Y[9 * ATM_CHUNK + b];
-                    const float c9 = p.s9 * sqrtf(c6ij * c6ik * c6jk);
-                    if (!(c9 > 0.0f)) continue;
-                    const float rb = pk.x * pk.x + pk.y * pk.y + pk.z * pk.z;
-                    const float R = sqrtf(ra * rb * rc), iR = 1.0f / R, iR3 = iR * iR * iR;
-                    const float X1 = ra + rc - rb, Y1 = ra - rc + rb, Z1 = -ra + rc + rb;
-                    const float P = X1 * Y1 * Z1;
-                    const float ang = 0.375f * P * iR3 * iR * iR + iR3;
-                    const float r0 = r0ij * Y[11 * ATM_CHUNK + b] * (4.0f / 3.0f) * r0ab[sj * S + sk];
-                    const float t = 6.0f * __powf(r0 * iR, p.beta);
-                    const float f = 1.0f / (1.0f + t);
-                    float swb, dswb, swc, dswc;
-                    atm_switch(p, rb, swb, dswb);
-                    atm_switch(p, rc, swc, dswc);
-                    const float sw = swa * swb * swc;
-                    const float E = c9 * ang * f * sw;
-                    e += (double)(E * (1.0f / 3.0f));
-                    if (FORCES) {
-                        // dE/d(r^2) of the sides ij (a) and ik (b): R depends on each as R / (2 r^2)
-                        const float hR = 0.375f * P * iR3 * iR * iR * 5.0f + 3.0f * iR3;   // -dang/dR * R
-                        const float dfR = f * f * t * p.beta;                             // df/dR * R
-                        const float dPa = Y1 * Z1 + X1 * Z1 - X1 * Y1;
-                        const float dPb = -Y1 * Z1 + X1 * Z1 + X1 * Y1;
-                        const float ga = c9 * ((0.375f * dPa * iR3 * iR * iR - hR / (2.0f * ra)) * f * sw +
-                                               ang * dfR / (2.0f * ra) * sw + ang * f * dswa * swb * swc);
-                        const float gb = c9 * ((0.375f * dPb * iR3 * iR * iR - hR / (2.0f * rb)) * f * sw +
-                                               ang * dfR / (2.0f * rb) * sw + ang * f * swa * dswb * swc);
-                        pfx += 2.0f * (ga * pj.x + gb * pk.x);
-                        pfy += 2.0f * (ga * pj.y + gb * pk.y);
-                        pfz += 2.0f * (ga * pj.z + gb * pk.z);
-                        pv[0] += ga * pj.x * pj.x + gb * pk.x * pk.x;
-                        pv[1] += ga * pj.x * pj.y + gb * pk.x * pk.y;
-                        pv[2] += ga * pj.x * pj.z + gb * pk.x * pk.z;
-                        pv[3] += ga * pj.y * pj.y + gb * pk.y * pk.y;
-                        pv[4] += ga * pj.y * pj.z + gb * pk.y * pk.z;
-                        pv[5] += ga * pj.z * pj.z + gb * pk.z * pk.z;
-                        pdcn += 0.5f * E * (dc6ij / c6ij + Y[10 * ATM_CHUNK + b] / c6ik);
-                        if (++cnt == D3_FLUSH) flush();
-                    }
+            } else {
+                #pragma unroll
+                for (int x = 0; x < MAXR; ++x) {
+                    wj_reg[x] = buf[(OFF_W + x) * C + tid];
+                    if (FORCES) dwj_reg[x] = buf[(OFF_DW + x) * C + tid];
                 }
             }
         }
+
+        float pe = 0.0f, pfx = 0.0f, pfy = 0.0f, pfz = 0.0f, pdcn = 0.0f;
+        float pv0 = 0.0f, pv1 = 0.0f, pv2 = 0.0f, pv3 = 0.0f, pv4 = 0.0f, pv5 = 0.0f;
+        float reg_fx = 0.0f, reg_fy = 0.0f, reg_fz = 0.0f, reg_dcn = 0.0f, reg_e = 0.0f;
+
+        auto eval_tri = [&](int b) {
+            const float bx = buf[0 * C + b], by = buf[1 * C + b], bz = buf[2 * C + b];
+            const float jx = bx - px, jy = by - py, jz = bz - pz;
+            const float rc = jx * jx + jy * jy + jz * jz;
+            if (rc >= p.cut2 || rc <= 1e-12f) return;
+            const int sk = __float_as_int(buf[3 * C + b]);
+            const int jb = __float_as_int(buf[4 * C + b]);
+            float c6jk = 0.0f, dc6_jk_j = 0.0f, dc6_jk_k = 0.0f;
+            if (PROJ) {
+                #pragma unroll
+                for (int y = 0; y < MAXR; ++y) {
+                    const float uval = uj[(sk * MAXR + y) * C];
+                    const float wkb = buf[(OFF_W + y) * C + b];
+                    c6jk += uval * wkb;
+                    if (FORCES) {
+                        dc6_jk_j += duj[(sk * MAXR + y) * C] * wkb;
+                        dc6_jk_k += uval * buf[(OFF_DW + y) * C + b];
+                    }
+                }
+            } else {
+                const float* tab = c6ref + ((size_t)sj * S + sk) * MAXREF * MAXREF;
+                #pragma unroll
+                for (int x = 0; x < MAXR; ++x) {
+                    float tw = 0.0f, tdw = 0.0f;
+                    #pragma unroll
+                    for (int y = 0; y < MAXR; ++y) {
+                        const float tv = tab[x * MAXREF + y];
+                        tw += tv * buf[(OFF_W + y) * C + b];
+                        if (FORCES) tdw += tv * buf[(OFF_DW + y) * C + b];
+                    }
+                    c6jk += wj_reg[x] * tw;
+                    if (FORCES) {
+                        dc6_jk_j += dwj_reg[x] * tw;
+                        dc6_jk_k += wj_reg[x] * tdw;
+                    }
+                }
+            }
+            if (!(c6jk > 0.0f)) return;
+            const float isqrt_c6jk = rsqrtf(c6jk);                              // MUFU #1
+            const float c9 = p.s9 * sc6_a * buf[OFF_SC6 * C + b] * (c6jk * isqrt_c6jk);
+            if (!(c9 > 0.0f)) return;
+            const int cnt_min = 1 + (ja == k ? 1 : 0) + (jb == k ? 1 : 0);
+            const float w_orb = (cnt_min == 1) ? 1.0f : ((cnt_min == 2) ? 0.5f : (1.0f / 3.0f));
+            const float iRc = rsqrtf(rc);                                       // MUFU #2
+            const float iRb = buf[OFF_IR * C + b];
+            const float rb = bx * bx + by * by + bz * bz;
+            const float iR = iRa * iRb * iRc;
+            const float iR2 = iR * iR, iR3 = iR2 * iR, iR5 = iR3 * iR2;
+            const float X1 = ra + rc - rb, Y1 = ra - rc + rb, Z1 = -ra + rc + rb;
+            const float P = X1 * Y1 * Z1;
+            const float t_ang = 0.375f * P * iR5;
+            const float ang = t_ang + iR3;
+            float rc_mb;
+            if (STD_BETA) {
+                const float u = rcp_cbrt_3nr(rc);                               // 0 MUFUs
+                const float u2 = u * u, u4 = u2 * u2;
+                rc_mb = u4 * u4;
+            } else {
+                rc_mb = __powf(iRc, p.beta);
+            }
+            const float t_damp = 6.0f * a_damp_a * buf[OFF_ADAMP * C + b] * (r0_pow[sj * S + sk] * rc_mb);
+            const float f = __fdividef(1.0f, 1.0f + t_damp);                    // MUFU #3
+            float swc, dswc;
+            atm_switch_fast(p, rc, iRc, swc, dswc);
+            const float swb = buf[OFF_SW * C + b];
+            const float sw = swa * swb * swc;
+            const float c9_w = w_orb * c9;
+            const float Et = c9_w * ang * f * sw;
+            pe += Et;
+            if (eatom) {
+                const float e3 = (1.0f / 3.0f) * Et;
+                reg_e += e3;
+                q_e[b] += e3;
+            }
+            if (FORCES) {
+                const float hR = 5.0f * t_ang + 3.0f * iR3;
+                const float dfR = f * f * t_damp * p.beta;
+                const float rad_common = (ang * dfR - hR * f) * sw;
+                const float ang_f = ang * f;
+                const float c375 = 0.375f * iR5 * f * sw;
+                const float dPa = Y1 * Z1 + X1 * Z1 - X1 * Y1;
+                const float dPb = -Y1 * Z1 + X1 * Z1 + X1 * Y1;
+                const float dPc = Y1 * Z1 - X1 * Z1 + X1 * Y1;
+                const float dswb = buf[OFF_DSW * C + b];
+                const float ga = c9_w * (c375 * dPa + rad_common * inv2ra + ang_f * dswa * swb * swc);
+                const float gb = c9_w * (c375 * dPb + rad_common * (0.5f * iRb * iRb) + ang_f * swa * dswb * swc);
+                const float gc = c9_w * (c375 * dPc + rad_common * (0.5f * iRc * iRc) + ang_f * swa * swb * dswc);
+                const float fax = 2.0f * ga * px, fay = 2.0f * ga * py, faz = 2.0f * ga * pz;
+                const float fbx = 2.0f * gb * bx, fby = 2.0f * gb * by, fbz = 2.0f * gb * bz;
+                const float fcx = 2.0f * gc * jx, fcy = 2.0f * gc * jy, fcz = 2.0f * gc * jz;
+                pfx += fax + fbx; pfy += fay + fby; pfz += faz + fbz;
+                reg_fx += -fax + fcx; reg_fy += -fay + fcy; reg_fz += -faz + fcz;
+                q_fx[b] += -fbx - fcx; q_fy[b] += -fby - fcy; q_fz[b] += -fbz - fcz;
+                const float inv_c6jk = isqrt_c6jk * isqrt_c6jk;
+                const float half_E = 0.5f * Et;
+                pdcn += half_E * (dln_ia + buf[OFF_DLNI * C + b]);
+                reg_dcn += half_E * (dln_ja + dc6_jk_j * inv_c6jk);
+                q_dcn[b] += half_E * (buf[OFF_DLNJ * C + b] + dc6_jk_k * inv_c6jk);
+                pv0 += ga * px * px + gb * bx * bx + gc * jx * jx;
+                pv1 += ga * px * py + gb * bx * by + gc * jx * jy;
+                pv2 += ga * px * pz + gb * bx * bz + gc * jx * jz;
+                pv3 += ga * py * py + gb * by * by + gc * jy * jy;
+                pv4 += ga * py * pz + gb * by * bz + gc * jy * jz;
+                pv5 += ga * pz * pz + gb * bz * bz + gc * jz * jz;
+            }
+        };
+
+        // Diagonal chunk (B == A): cyclic-delta bijection over 0..nA-1 (zero SMEM atomics!)
+        if (FORCES) { q_fx[tid] = 0.0f; q_fy[tid] = 0.0f; q_fz[tid] = 0.0f; q_dcn[tid] = 0.0f; }
+        if (eatom) q_e[tid] = 0.0f;
+        __syncthreads();
+        const int halfA = nA >> 1;
+        const bool evenA = (nA & 1) == 0;
+        for (int delta = 1; delta <= halfA; ++delta) {
+            const int a_end = (evenA && delta == halfA) ? halfA : nA;
+            if (tid < a_end) {
+                int b = tid + delta;
+                if (b >= nA) b -= nA;
+                eval_tri(b);
+            }
+            __syncthreads();
+        }
+        if (tid < nA) {
+            if (FORCES) {
+                reg_fx += q_fx[tid]; reg_fy += q_fy[tid]; reg_fz += q_fz[tid]; reg_dcn += q_dcn[tid];
+            }
+            if (eatom) reg_e += q_e[tid];
+        }
+
+        // Off-diagonal chunks (B > A): reuse single `buf` in-place while A-side stays in registers + s_proj!
+        for (int B = A + 1; B < chunks; ++B) {
+            const int nB = min(C, N - B * C);
+            __syncthreads();
+            if (warp == 0) fill_geom(B);
+            if (FORCES) { q_fx[tid] = 0.0f; q_fy[tid] = 0.0f; q_fz[tid] = 0.0f; q_dcn[tid] = 0.0f; }
+            if (eatom) q_e[tid] = 0.0f;
+            __syncthreads();
+            fill_props(nB);
+            __syncthreads();
+            for (int delta = 0; delta < C; ++delta) {
+                const int b = (tid + delta) & (C - 1);
+                if (b < nB) eval_tri(b);
+                __syncthreads();
+            }
+            if (tid < nB) {
+                const int jb = __float_as_int(buf[4 * C + tid]);
+                if (FORCES) {
+                    if (q_fx[tid] != 0.0f) atomicAdd(&force_s[3 * jb + 0], (double)q_fx[tid]);
+                    if (q_fy[tid] != 0.0f) atomicAdd(&force_s[3 * jb + 1], (double)q_fy[tid]);
+                    if (q_fz[tid] != 0.0f) atomicAdd(&force_s[3 * jb + 2], (double)q_fz[tid]);
+                    if (q_dcn[tid] != 0.0f) atomicAdd(&dedcn[jb], (double)q_dcn[tid]);
+                }
+                if (eatom && q_e[tid] != 0.0f) atomicAdd(&eatom[jb], (double)q_e[tid]);
+            }
+        }
+
+        if (tid < nA) {
+            if (FORCES) {
+                if (reg_fx != 0.0f) atomicAdd(&force_s[3 * ja + 0], (double)reg_fx);
+                if (reg_fy != 0.0f) atomicAdd(&force_s[3 * ja + 1], (double)reg_fy);
+                if (reg_fz != 0.0f) atomicAdd(&force_s[3 * ja + 2], (double)reg_fz);
+                if (reg_dcn != 0.0f) atomicAdd(&dedcn[ja], (double)reg_dcn);
+            }
+            if (eatom && reg_e != 0.0f) atomicAdd(&eatom[ja], (double)reg_e);
+        }
+        e_tot += (double)pe;
+        if (FORCES) {
+            fx_tot += (double)pfx; fy_tot += (double)pfy; fz_tot += (double)pfz; dcn_tot += (double)pdcn;
+            v_tot[0] += 2.0 * (double)pv0; v_tot[1] += 2.0 * (double)pv1; v_tot[2] += 2.0 * (double)pv2;
+            v_tot[3] += 2.0 * (double)pv3; v_tot[4] += 2.0 * (double)pv4; v_tot[5] += 2.0 * (double)pv5;
+        }
     }
-    if (FORCES) flush();
-    e = warp_sum(e);
+
+    e_tot = warp_sum(e_tot);
     if (FORCES) {
-        fx = warp_sum(fx); fy = warp_sum(fy); fz = warp_sum(fz); dcn = warp_sum(dcn);
-        for (int c = 0; c < 6; ++c) v[c] = warp_sum(v[c]);
+        fx_tot = warp_sum(fx_tot); fy_tot = warp_sum(fy_tot); fz_tot = warp_sum(fz_tot); dcn_tot = warp_sum(dcn_tot);
+        for (int c = 0; c < 6; ++c) v_tot[c] = warp_sum(v_tot[c]);
     }
     if (lane == 0) {
-        atomicAdd(&s_red[0], e);
+        atomicAdd(&s_red[0], e_tot);
         if (FORCES) {
-            atomicAdd(&s_red[1], fx); atomicAdd(&s_red[2], fy); atomicAdd(&s_red[3], fz);
-            atomicAdd(&s_red[4], dcn);
-            for (int c = 0; c < 6; ++c) atomicAdd(&s_red[5 + c], v[c]);
+            atomicAdd(&s_red[1], fx_tot); atomicAdd(&s_red[2], fy_tot); atomicAdd(&s_red[3], fz_tot);
+            atomicAdd(&s_red[4], dcn_tot);
+            for (int c = 0; c < 6; ++c) atomicAdd(&s_red[5 + c], v_tot[c]);
         }
     }
     __syncthreads();
-    if (threadIdx.x == 0) {
+    if (tid == 0) {
         atomicAdd(&acc[0], s_red[0]);
-        if (eatom) eatom[k] += s_red[0];
+        if (eatom) atomicAdd(&eatom[k], s_red[0] * (1.0 / 3.0));
         if (FORCES) {
-            force_s[3 * k + 0] += s_red[1];
-            force_s[3 * k + 1] += s_red[2];
-            force_s[3 * k + 2] += s_red[3];
-            dedcn[k] += s_red[4];
+            atomicAdd(&force_s[3 * k + 0], s_red[1]);
+            atomicAdd(&force_s[3 * k + 1], s_red[2]);
+            atomicAdd(&force_s[3 * k + 2], s_red[3]);
+            atomicAdd(&dedcn[k], s_red[4]);
             for (int c = 0; c < 6; ++c) atomicAdd(&acc[1 + c], s_red[5 + c]);
         }
     }
 }
 
-// dE/dCN in float32 for the chain rule, which reads it once per pair (a conversion per pair costs as much as a
-// float64 add on consumer GPUs; status 6.33).
-__global__ void to_float_kernel(int n, const double* __restrict__ x, float* __restrict__ y) {
+// Convert dE/dCN to float32, accumulate exact full-cn_cut CN virial sum_k dedcn[k] * cn_vir_self[k] into acc[1..6],
+// accumulate sum(dedcn) into acc[7] for d_mean, and track max |dedcn| bits for the zero-work CN force skip.
+__global__ void to_float_kernel(int n, const double* __restrict__ dedcn, const double* __restrict__ cn_vir_self,
+                                float* __restrict__ y, double* __restrict__ acc,
+                                unsigned int* __restrict__ cn_max_bits) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) y[i] = (float)x[i];
+    const int lane = threadIdx.x & 31;
+    double d = 0.0;
+    unsigned int bits = 0u;
+    double v[6] = {0, 0, 0, 0, 0, 0};
+    if (i < n) {
+        d = dedcn[i];
+        const float df = (float)d;
+        y[i] = df;
+        bits = __float_as_uint(fabsf(df));
+        for (int c = 0; c < 6; ++c) v[c] = d * cn_vir_self[6 * i + c];
+    }
+    d = warp_sum(d);
+    for (int c = 0; c < 6; ++c) v[c] = warp_sum(v[c]);
+    for (int o = 16; o; o >>= 1) {
+        const unsigned int other = (unsigned int)loup_shfl_xor32((int)bits, o);
+        if (other > bits) bits = other;
+    }
+    if (lane == 0) {
+        if (d != 0.0) atomicAdd(&acc[7], d);
+        for (int c = 0; c < 6; ++c) if (v[c] != 0.0) atomicAdd(&acc[1 + c], v[c]);
+        if (bits != 0u) atomicMax(cn_max_bits, bits);
+    }
 }
 
 __global__ void finish_kernel(const double* __restrict__ acc, double* __restrict__ energy,
@@ -851,13 +1199,19 @@ public:
         p_.cn_cut2 = (float)(s.cn_cutoff_bohr * s.cn_cutoff_bohr);
         p_.sw_width = (float)s.smoothing_bohr;
         p_.sw_on = (float)(s.pair_cutoff_bohr - s.smoothing_bohr);
+        p_.sw_on2 = s.smoothing_bohr > 0.0 ? p_.sw_on * p_.sw_on : 1e30f;
+        p_.inv_sw_width = s.smoothing_bohr > 0.0 ? (float)(1.0 / s.smoothing_bohr) : 0.0f;
+        p_.cn_force_cut2 = p_.cn_cut2;
         rmax_ = std::max(s.pair_cutoff_bohr, s.cn_cutoff_bohr);
         three_ = s.three_body;
         a3_.cut2 = (float)(s.three_body_cutoff_bohr * s.three_body_cutoff_bohr);
         a3_.sw_width = (float)s.smoothing_bohr;
         a3_.sw_on = (float)(s.three_body_cutoff_bohr - s.smoothing_bohr);
+        a3_.sw_on2 = s.smoothing_bohr > 0.0 ? a3_.sw_on * a3_.sw_on : 1e30f;
+        a3_.inv_sw_width = s.smoothing_bohr > 0.0 ? (float)(1.0 / s.smoothing_bohr) : 0.0f;
         a3_.beta = (float)((s.alpha + 2.0) / 3.0);
         a3_.s9 = 1.0f;
+        a3_.std_beta = std::fabs((s.alpha + 2.0) / 3.0 - 16.0 / 3.0) < 1e-6 ? 1 : 0;
         split_ = s.long_range == LongRange::Split;
         ew_beta_ = split_ ? SPLIT_BETA_RC / s.pair_cutoff_bohr : 0.0;
         p_.ew_b2 = (float)(ew_beta_ * ew_beta_);
@@ -887,21 +1241,36 @@ public:
         for (int i = 0; i < n; ++i) sp[i] = index[numbers[i]];
         std::vector<int> nref(S);
         std::vector<float> cnref(S * MAXREF, 0.0f), rcov(S), q(S), r0((size_t)S * S),
-            c6((size_t)S * S * MAXREF * MAXREF, 0.0f);
+            r0_pow((size_t)S * S, 0.0f), c6((size_t)S * S * MAXREF * MAXREF, 0.0f);
+        float max_rcov = 0.0f;
+        int max_nref = 0;
+        const double beta3 = (s_.alpha + 2.0) / 3.0;
         for (int a = 0; a < S; ++a) {
             const int za = zs[a];
             nref[a] = nref_[za];
+            if (nref[a] > max_nref) max_nref = nref[a];
             for (int r = 0; r < MAXREF; ++r) cnref[a * MAXREF + r] = (float)cnref_[za * MAXREF + r];
             rcov[a] = (float)rcov_[za];
+            if (rcov[a] > max_rcov) max_rcov = rcov[a];
             q[a] = (float)r2r4_[za];
             for (int b = 0; b < S; ++b) {
                 const int zb = zs[b];
-                r0[a * S + b] = (float)r0ab_[za * kElements + zb];
+                const double r0v = r0ab_[za * kElements + zb];
+                r0[a * S + b] = (float)r0v;
+                r0_pow[a * S + b] = r0v > 0.0 ? (float)std::pow((4.0 / 3.0) * r0v, beta3) : 0.0f;
                 for (int x = 0; x < MAXREF * MAXREF; ++x) {
                     const double v = c6ref_[((size_t)za * kElements + zb) * MAXREF * MAXREF + x];
                     c6[((size_t)a * S + b) * MAXREF * MAXREF + x] = v > 0.0 ? (float)v : 0.0f;
                 }
             }
+        }
+        max_r_ = (max_nref <= 3) ? 3 : MAXREF;
+        {
+            const float cn_cut = (float)s_.cn_cutoff_bohr;
+            const char* full_env = std::getenv("LOUP_D3_CN_FORCE_FULL");
+            const bool full_cn = full_env && std::string(full_env) == "1";
+            const float cf_cut = full_cn ? cn_cut : std::min(cn_cut, std::max(16.0f, 5.5f * max_rcov));
+            p_.cn_force_cut2 = cf_cut * cf_cut;
         }
         int nb[3];
         const int nbins = bins_for(cell, rmax_, nb);
@@ -920,18 +1289,22 @@ public:
         species_.alloc(n, bytes_);
         ps_.alloc(n, bytes_);
         cn_.alloc(n, bytes_);
+        cn_grad_self_.alloc(3 * (size_t)n, bytes_);
+        cn_vir_self_.alloc(6 * (size_t)n, bytes_);
         w_.alloc((size_t)n * WSTRIDE, bytes_);
         dw_.alloc((size_t)n * MAXREF, bytes_);
         dedcn_.alloc(n, bytes_);
         dedcn_f_.alloc(n, bytes_);
         force_s_.alloc(3 * (size_t)n, bytes_);
         eatom_.alloc(n, bytes_);
-        acc_.alloc(7, bytes_);
+        acc_.alloc(8, bytes_);                  // [0]: E, [1..6]: virial, [7]: sum(dedcn)
+        cn_max_bits_.alloc(1, bytes_);
         nref_d_.alloc(S, bytes_);
         cnref_d_.alloc(cnref.size(), bytes_);
         rcov_d_.alloc(S, bytes_);
         q_d_.alloc(S, bytes_);
         r0_d_.alloc(r0.size(), bytes_);
+        r0_pow_d_.alloc(r0_pow.size(), bytes_);
         c6_d_.alloc(c6.size(), bytes_);
         species_.upload(sp, stream);
         nref_d_.upload(nref, stream);
@@ -939,6 +1312,7 @@ public:
         rcov_d_.upload(rcov, stream);
         q_d_.upload(q, stream);
         r0_d_.upload(r0, stream);
+        r0_pow_d_.upload(r0_pow, stream);
         c6_d_.upload(c6, stream);
         iota_kernel<<<(n + 255) / 256, 256, 0, stream>>>(n, iota_.p);
         end_bit_ = 1;
@@ -947,20 +1321,46 @@ public:
         CK(cub::DeviceRadixSort::SortPairs(nullptr, sort_bytes_, bin_of_.p, keys_.p, iota_.p, order_.p, n, 0,
                                            end_bit_, stream));
         sort_tmp_.alloc(sort_bytes_, bytes_);
-        smem_ = (size_t)(S + 2 * WPB * S * MAXREF) * sizeof(float);
-        smem3_ = (size_t)2 * ATM_FIELDS * ATM_CHUNK * sizeof(float);
-        {   // the three-body projections (atm_kernel's proj) when they fit the shared memory of a block;
-            // LOUP_D3_ATM_PROJ=0 (testing) keeps the per-triangle table walk
-            const size_t with = smem3_ + (size_t)S * MAXREF * ATM_THREADS * sizeof(float);
+        smem_ = (size_t)(S + WPB * (2 * S * max_r_ + 4 * S)) * sizeof(float);
+        {   // Single-buffer canonical ATM SMEM sizing (separate for FORCES=true/false and MAXR=3/5)
             int dev = 0, optin = 0;
             CK(cudaGetDevice(&dev));
             CK(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev));
             const char* env = std::getenv("LOUP_D3_ATM_PROJ");
-            atm_proj_ = with <= (size_t)optin && !(env && std::string(env) == "0") ? 1 : 0;
-            if (atm_proj_) {
-                smem3_ = with;
-                CK(cudaFuncSetAttribute(atm_kernel<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)with));
-                CK(cudaFuncSetAttribute(atm_kernel<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)with));
+            const bool allow_proj = !(env && std::string(env) == "0");
+            const int mr = max_r_;
+            const int fields_f = 12 + 2 * mr;
+            const int fields_e = 9 + mr;
+            const size_t base_f = ((size_t)(fields_f + 5) * ATM_CHUNK + (size_t)2 * S * mr) * sizeof(float);
+            const size_t with_f = base_f + (size_t)2 * S * mr * ATM_THREADS * sizeof(float);
+            atm_proj_f_ = allow_proj && with_f <= (size_t)optin ? 1 : 0;
+            smem3_f_ = atm_proj_f_ ? with_f : base_f;
+            const size_t base_e = ((size_t)(fields_e + 1) * ATM_CHUNK + (size_t)S * mr) * sizeof(float);
+            const size_t with_e = base_e + (size_t)S * mr * ATM_THREADS * sizeof(float);
+            atm_proj_e_ = allow_proj && with_e <= (size_t)optin ? 1 : 0;
+            smem3_e_ = atm_proj_e_ ? with_e : base_e;
+            auto set_smem = [](auto fn, size_t sz) {
+                if (sz > 48u * 1024u)
+                    CK(cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)sz));
+            };
+            if (mr == 3) {
+                set_smem(atm_kernel<true, true, true, 3>, smem3_f_);
+                set_smem(atm_kernel<true, false, true, 3>, smem3_f_);
+                set_smem(atm_kernel<true, true, false, 3>, smem3_f_);
+                set_smem(atm_kernel<true, false, false, 3>, smem3_f_);
+                set_smem(atm_kernel<false, true, true, 3>, smem3_e_);
+                set_smem(atm_kernel<false, false, true, 3>, smem3_e_);
+                set_smem(atm_kernel<false, true, false, 3>, smem3_e_);
+                set_smem(atm_kernel<false, false, false, 3>, smem3_e_);
+            } else {
+                set_smem(atm_kernel<true, true, true, 5>, smem3_f_);
+                set_smem(atm_kernel<true, false, true, 5>, smem3_f_);
+                set_smem(atm_kernel<true, true, false, 5>, smem3_f_);
+                set_smem(atm_kernel<true, false, false, 5>, smem3_f_);
+                set_smem(atm_kernel<false, true, true, 5>, smem3_e_);
+                set_smem(atm_kernel<false, false, true, 5>, smem3_e_);
+                set_smem(atm_kernel<false, true, false, 5>, smem3_e_);
+                set_smem(atm_kernel<false, false, false, 5>, smem3_e_);
             }
         }
         if (split_) {
@@ -1006,33 +1406,61 @@ public:
                                            end_bit_, st));
         bin_start_kernel<<<(n + 256) / 256, 256, 0, st>>>(n, nbins_, keys_.p, bin_start_.p);
         gather_kernel<<<(n + 255) / 256, 256, 0, st>>>(n, pw_.p, species_.p, order_.p, ps_.p);
-        CK(cudaMemsetAsync(acc_.p, 0, 7 * sizeof(double), st));
+        CK(cudaMemsetAsync(acc_.p, 0, 8 * sizeof(double), st));
+        if (forces) CK(cudaMemsetAsync(cn_max_bits_.p, 0, sizeof(unsigned int), st));
         const int blocks = (n + WPB - 1) / WPB, threads = WPB * 32;
-        cn_kernel<<<blocks, threads, 0, st>>>(n, ps_.p, keys_.p, bin_start_.p, grid_.p, p_.cn_cut2, rcov_d_.p, cn_.p);
+        const size_t smem_rcov = (size_t)S_ * sizeof(float);
+        if (forces)
+            cn_kernel<true><<<blocks, threads, smem_rcov, st>>>(n, ps_.p, keys_.p, bin_start_.p, grid_.p, p_.cn_cut2,
+                                                                S_, rcov_d_.p, cn_.p, cn_grad_self_.p, cn_vir_self_.p);
+        else
+            cn_kernel<false><<<blocks, threads, smem_rcov, st>>>(n, ps_.p, keys_.p, bin_start_.p, grid_.p, p_.cn_cut2,
+                                                                 S_, rcov_d_.p, cn_.p, nullptr, nullptr);
         weight_kernel<<<(n + 127) / 128, 128, 0, st>>>(n, ps_.p, nref_d_.p, cnref_d_.p, cn_.p, w_.p, dw_.p);
         double* eatom = out.atom_energy ? eatom_.p : nullptr;
-#define LOUP_D3_PAIR(D, F) pair_kernel<D, F><<<blocks, threads, smem_, st>>>(n, ps_.p, keys_.p, bin_start_.p, \
+#define LOUP_D3_PAIR(D, F, MR) pair_kernel<D, F, MR><<<blocks, threads, smem_, st>>>(n, ps_.p, keys_.p, bin_start_.p, \
             grid_.p, p_, S_, c6_d_.p, q_d_.p, r0_d_.p, w_.p, dw_.p, acc_.p, eatom, force_s_.p, dedcn_.p)
+#define LOUP_D3_PAIR_D(F, MR) do { \
+            if (damp_ == kBJ) LOUP_D3_PAIR(kBJ, F, MR); \
+            else if (damp_ == kZero) LOUP_D3_PAIR(kZero, F, MR); \
+            else LOUP_D3_PAIR(kZeroM, F, MR); \
+        } while (0)
         if (forces) {
-            if (damp_ == kBJ) LOUP_D3_PAIR(kBJ, true);
-            else if (damp_ == kZero) LOUP_D3_PAIR(kZero, true);
-            else LOUP_D3_PAIR(kZeroM, true);
+            if (max_r_ == 3) LOUP_D3_PAIR_D(true, 3);
+            else LOUP_D3_PAIR_D(true, 5);
         } else {
-            if (damp_ == kBJ) LOUP_D3_PAIR(kBJ, false);
-            else if (damp_ == kZero) LOUP_D3_PAIR(kZero, false);
-            else LOUP_D3_PAIR(kZeroM, false);
+            if (max_r_ == 3) LOUP_D3_PAIR_D(false, 3);
+            else LOUP_D3_PAIR_D(false, 5);
         }
+#undef LOUP_D3_PAIR_D
 #undef LOUP_D3_PAIR
         if (three_) {
             // after the pair kernel (it adds to the forces, dE/dCN and per-atom energies), before the CN chain rule
-            if (forces)
-                atm_kernel<true><<<n, ATM_THREADS, smem3_, st>>>(n, ps_.p, keys_.p, bin_start_.p, grid_.p, a3_, S_,
-                                                                c6_d_.p, r0_d_.p, w_.p, dw_.p, acc_.p, eatom,
-                                                                force_s_.p, dedcn_.p, atm_proj_);
-            else
-                atm_kernel<false><<<n, ATM_THREADS, smem3_, st>>>(n, ps_.p, keys_.p, bin_start_.p, grid_.p, a3_, S_,
-                                                                 c6_d_.p, r0_d_.p, w_.p, dw_.p, acc_.p, eatom,
-                                                                 force_s_.p, dedcn_.p, atm_proj_);
+#define LOUP_D3_ATM(F, SB, PR, MR, SM) atm_kernel<F, SB, PR, MR><<<n, ATM_THREADS, SM, st>>>(n, ps_.p, keys_.p, \
+                bin_start_.p, grid_.p, a3_, S_, c6_d_.p, r0_pow_d_.p, w_.p, dw_.p, acc_.p, eatom, force_s_.p, dedcn_.p)
+#define LOUP_D3_ATM_R(F, SB, PR, SM) do { \
+                if (max_r_ == 3) LOUP_D3_ATM(F, SB, PR, 3, SM); \
+                else LOUP_D3_ATM(F, SB, PR, 5, SM); \
+            } while (0)
+            if (forces) {
+                if (a3_.std_beta) {
+                    if (atm_proj_f_) LOUP_D3_ATM_R(true, true, true, smem3_f_);
+                    else LOUP_D3_ATM_R(true, true, false, smem3_f_);
+                } else {
+                    if (atm_proj_f_) LOUP_D3_ATM_R(true, false, true, smem3_f_);
+                    else LOUP_D3_ATM_R(true, false, false, smem3_f_);
+                }
+            } else {
+                if (a3_.std_beta) {
+                    if (atm_proj_e_) LOUP_D3_ATM_R(false, true, true, smem3_e_);
+                    else LOUP_D3_ATM_R(false, true, false, smem3_e_);
+                } else {
+                    if (atm_proj_e_) LOUP_D3_ATM_R(false, false, true, smem3_e_);
+                    else LOUP_D3_ATM_R(false, false, false, smem3_e_);
+                }
+            }
+#undef LOUP_D3_ATM_R
+#undef LOUP_D3_ATM
         }
         if (split_) {
             // the k sum and the self term: after the pair kernels (they add to forces, dE/dCN and per-atom energies)
@@ -1058,10 +1486,12 @@ public:
 #undef LOUP_D3_SPLIT
         }
         if (forces) {
-            to_float_kernel<<<(n + 255) / 256, 256, 0, st>>>(n, dedcn_.p, dedcn_f_.p);
-            cn_force_kernel<<<blocks, threads, 0, st>>>(n, ps_.p, keys_.p, bin_start_.p, grid_.p, p_.cn_cut2,
-                                                        rcov_d_.p, dedcn_f_.p, order_.p, force_s_.p, out.forces,
-                                                        acc_.p);
+            to_float_kernel<<<(n + 255) / 256, 256, 0, st>>>(n, dedcn_.p, cn_vir_self_.p, dedcn_f_.p, acc_.p,
+                                                             cn_max_bits_.p);
+            cn_force_kernel<<<blocks, threads, smem_rcov, st>>>(n, ps_.p, keys_.p, bin_start_.p, grid_.p,
+                                                                p_.cn_force_cut2, S_, rcov_d_.p, dedcn_.p, dedcn_f_.p,
+                                                                cn_grad_self_.p, cn_max_bits_.p, acc_.p, order_.p,
+                                                                force_s_.p, out.forces);
         }
         finish_kernel<<<1, 32, 0, st>>>(acc_.p, out.energy, forces && in.virial ? out.virial : nullptr);
         if (out.atom_energy)
@@ -1173,15 +1603,16 @@ private:
     DevBuf<KVec> kvec_d_;
     DevBuf<double2> rho6_d_, rho8_d_;
     DevBuf<float3> frac_d_;
-    int atm_proj_ = 0;
+    int atm_proj_f_ = 0, atm_proj_e_ = 0, max_r_ = MAXREF;
     int n_ = 0, S_ = 0, nbins_ = 0, nb_[3] = {1, 1, 1}, end_bit_ = 1;
-    size_t bytes_ = 0, sort_bytes_ = 0, smem_ = 0, smem3_ = 0;
+    size_t bytes_ = 0, sort_bytes_ = 0, smem_ = 0, smem3_f_ = 0, smem3_e_ = 0;
     DevBuf<Grid> grid_;
     DevBuf<float3> pw_;
     DevBuf<int> bin_of_, keys_, iota_, order_, bin_start_, species_, nref_d_;
+    DevBuf<unsigned int> cn_max_bits_;
     DevBuf<float4> ps_;
-    DevBuf<double> cn_, dedcn_, force_s_, eatom_, acc_;
-    DevBuf<float> w_, dw_, cnref_d_, rcov_d_, q_d_, r0_d_, c6_d_, dedcn_f_;
+    DevBuf<double> cn_, cn_grad_self_, cn_vir_self_, dedcn_, force_s_, eatom_, acc_;
+    DevBuf<float> w_, dw_, cnref_d_, rcov_d_, q_d_, r0_d_, r0_pow_d_, c6_d_, dedcn_f_;
     DevBuf<unsigned char> sort_tmp_;
 };
 

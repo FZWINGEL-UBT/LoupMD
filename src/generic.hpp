@@ -63,6 +63,20 @@ struct GateArgs {
     // W_2 forward reads __half via cp.async; gate_bwd_tile_128 reads __half * h16_inv_scale.
     float h16_scale = 0.0f;
     float h16_inv_scale = 0.0f;
+    // Opt-in LOUP_LP_DLIN_H16 (0-ULP under LOUP_LOW_PRECISION=1|fp16):
+    // gate_bwd_tile_128 writes dl0 as __half scaled by dl0_h16_scale (= hl_blin[0].sA) and
+    // dl_l (l >= 1) as __half scaled by dl_h16_scale (= hl_blin[l].sA);
+    // backward hl_blin / hl_bcat / hl_bres GEMMs read A as __half via cp.async when a_h16 != 0.
+    float dl0_h16_scale = 0.0f;
+    float dl_h16_scale = 0.0f;
+    int a_h16 = 0;
+    // R5 #3 (LOUP_RES_KCAT): forward K-Concat W_lin|W_res (mid_l @ W_lin * s_a + x_l @ W_res -> gate -> gout_l),
+    // paired with exact adjoint-trace dD = -beta * s_a * <dmid_l, mid_l> in hl_bcat's epilogue (vform == 2).
+    const float* kcat_A2 = nullptr;
+    const void* kcat_B2 = nullptr;
+    int kcat_K2 = 0;
+    float kcat_sA2 = 0.0f;
+    float kcat_os2 = 0.0f;
 };
 // Runs the projection fused with degree l's gate (M = natoms (2l + 1), N = C) when the GEMM's plan and shape allow;
 // false: nothing launched (the caller runs the plain GEMM and the gate kernel for l). Backward: dgout_l = A[M, K] @

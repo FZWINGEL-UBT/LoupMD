@@ -2215,23 +2215,29 @@ __global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1_fused_h1_m16_ae0a447
   t_u = fmaf(dx14, x14, t_u);
   t_u = fmaf(dx15, x15, t_u);
   const float y0 = fmaf(2.0f, P1, t_u + P2) * 0x1.5555560000000p-2f;
-  __shared__ float s_y[512];
-  __shared__ float s_part[32][16];
-  __shared__ float s_dh[16];
-  if (active) s_y[c] = y0;
-  __syncthreads();
+  float4 rw0 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), rw1 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+  float4 rw2 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), rw3 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
   if (active) {
-    const int k = c & 15, c0 = (c >> 4) * 16;
-    float p = 0.0f;
+    const float4* rp = reinterpret_cast<const float4*>(ro_W1 + c * 16);
+    rw0 = __ldg(rp + 0); rw1 = __ldg(rp + 1); rw2 = __ldg(rp + 2); rw3 = __ldg(rp + 3);
+  }
+  __shared__ float s_part[16][16];
+  __shared__ float s_dh[16];
+  const float rw[16] = {rw0.x, rw0.y, rw0.z, rw0.w, rw1.x, rw1.y, rw1.z, rw1.w,
+                        rw2.x, rw2.y, rw2.z, rw2.w, rw3.x, rw3.y, rw3.z, rw3.w};
+  const int warp = c >> 5, lane = c & 31;
+  #pragma unroll
+  for (int k = 0; k < 16; ++k) {
+    float v = active ? y0 * rw[k] : 0.0f;
     #pragma unroll
-    for (int q = 0; q < 16; ++q) p = fmaf(s_y[c0 + q], __ldg(ro_W1 + (c0 + q) * 16 + k), p);
-    s_part[c >> 4][k] = p;
+    for (int off = 16; off > 0; off >>= 1) v += loup_shfl_xor32(v, off);
+    if (lane == k) s_part[warp][k] = v;
   }
   __syncthreads();
   if (c < 16) {
     float hsum = (sc_skip16 ? __ldg(sc_skip16 + (int64_t)a * 16 + c) : 0.0f) + __ldg(ro_b1 + c);
-    const int n_chunks = C >> 4;
-    for (int j = 0; j < n_chunks; ++j) hsum += s_part[j][c];
+    const int nw = (int)(blockDim.x >> 5);
+    for (int j = 0; j < nw; ++j) hsum += s_part[j][c];
     const float sig = 1.0f / (1.0f + expf(-hsum));
     const float w2 = __ldg(ro_W2 + c) * ro_act_c;
     double e = (double)(hsum * sig) * (double)w2;
@@ -2246,7 +2252,7 @@ __global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1_fused_h1_m16_ae0a447
   float g0 = 0.0f;
   if (active) {
     #pragma unroll
-    for (int k = 0; k < 16; ++k) g0 = fmaf(s_dh[k], __ldg(ro_W1 + c * 16 + k), g0);
+    for (int k = 0; k < 16; ++k) g0 = fmaf(s_dh[k], rw[k], g0);
   }
   const float gs = g0 * s;
   if (active) loup_store_h1(dm0, ((int64_t)a * 1 + 0) * C + c, (int64_t)N * 1 * C, dx0 * gs);
@@ -5232,23 +5238,29 @@ __global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1_fused_ae0a447b65f4fc
   t_u = fmaf(dx14, x14, t_u);
   t_u = fmaf(dx15, x15, t_u);
   const float y0 = fmaf(2.0f, P1, t_u + P2) * 0x1.5555560000000p-2f;
-  __shared__ float s_y[512];
-  __shared__ float s_part[32][16];
-  __shared__ float s_dh[16];
-  if (active) s_y[c] = y0;
-  __syncthreads();
+  float4 rw0 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), rw1 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+  float4 rw2 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), rw3 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
   if (active) {
-    const int k = c & 15, c0 = (c >> 4) * 16;
-    float p = 0.0f;
+    const float4* rp = reinterpret_cast<const float4*>(ro_W1 + c * 16);
+    rw0 = __ldg(rp + 0); rw1 = __ldg(rp + 1); rw2 = __ldg(rp + 2); rw3 = __ldg(rp + 3);
+  }
+  __shared__ float s_part[16][16];
+  __shared__ float s_dh[16];
+  const float rw[16] = {rw0.x, rw0.y, rw0.z, rw0.w, rw1.x, rw1.y, rw1.z, rw1.w,
+                        rw2.x, rw2.y, rw2.z, rw2.w, rw3.x, rw3.y, rw3.z, rw3.w};
+  const int warp = c >> 5, lane = c & 31;
+  #pragma unroll
+  for (int k = 0; k < 16; ++k) {
+    float v = active ? y0 * rw[k] : 0.0f;
     #pragma unroll
-    for (int q = 0; q < 16; ++q) p = fmaf(s_y[c0 + q], __ldg(ro_W1 + (c0 + q) * 16 + k), p);
-    s_part[c >> 4][k] = p;
+    for (int off = 16; off > 0; off >>= 1) v += loup_shfl_xor32(v, off);
+    if (lane == k) s_part[warp][k] = v;
   }
   __syncthreads();
   if (c < 16) {
     float hsum = (sc_skip16 ? __ldg(sc_skip16 + (int64_t)a * 16 + c) : 0.0f) + __ldg(ro_b1 + c);
-    const int n_chunks = C >> 4;
-    for (int j = 0; j < n_chunks; ++j) hsum += s_part[j][c];
+    const int nw = (int)(blockDim.x >> 5);
+    for (int j = 0; j < nw; ++j) hsum += s_part[j][c];
     const float sig = 1.0f / (1.0f + expf(-hsum));
     const float w2 = __ldg(ro_W2 + c) * ro_act_c;
     double e = (double)(hsum * sig) * (double)w2;
@@ -5263,7 +5275,7 @@ __global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1_fused_ae0a447b65f4fc
   float g0 = 0.0f;
   if (active) {
     #pragma unroll
-    for (int k = 0; k < 16; ++k) g0 = fmaf(s_dh[k], __ldg(ro_W1 + c * 16 + k), g0);
+    for (int k = 0; k < 16; ++k) g0 = fmaf(s_dh[k], rw[k], g0);
   }
   const float gs = g0 * s;
   if (active) dm0[((int64_t)a * 1 + 0) * C + c] = dx0 * gs;
@@ -5319,23 +5331,29 @@ __global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1s_fused_ae0a447b65f4f
   y0 = fmaf(w1, v0, y0);
   const float w2 = active ? __ldg(wr + 2 * C) : 0.0f;
   y0 = fmaf(w2, v1, y0);
-  __shared__ float s_y[512];
-  __shared__ float s_part[32][16];
-  __shared__ float s_dh[16];
-  if (active) s_y[c] = y0;
-  __syncthreads();
+  float4 rw0 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), rw1 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+  float4 rw2 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), rw3 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
   if (active) {
-    const int k = c & 15, c0 = (c >> 4) * 16;
-    float p = 0.0f;
+    const float4* rp = reinterpret_cast<const float4*>(ro_W1 + c * 16);
+    rw0 = __ldg(rp + 0); rw1 = __ldg(rp + 1); rw2 = __ldg(rp + 2); rw3 = __ldg(rp + 3);
+  }
+  __shared__ float s_part[16][16];
+  __shared__ float s_dh[16];
+  const float rw[16] = {rw0.x, rw0.y, rw0.z, rw0.w, rw1.x, rw1.y, rw1.z, rw1.w,
+                        rw2.x, rw2.y, rw2.z, rw2.w, rw3.x, rw3.y, rw3.z, rw3.w};
+  const int warp = c >> 5, lane = c & 31;
+  #pragma unroll
+  for (int k = 0; k < 16; ++k) {
+    float v = active ? y0 * rw[k] : 0.0f;
     #pragma unroll
-    for (int q = 0; q < 16; ++q) p = fmaf(s_y[c0 + q], __ldg(ro_W1 + (c0 + q) * 16 + k), p);
-    s_part[c >> 4][k] = p;
+    for (int off = 16; off > 0; off >>= 1) v += loup_shfl_xor32(v, off);
+    if (lane == k) s_part[warp][k] = v;
   }
   __syncthreads();
   if (c < 16) {
     float hsum = (sc_skip16 ? __ldg(sc_skip16 + (int64_t)a * 16 + c) : 0.0f) + __ldg(ro_b1 + c);
-    const int n_chunks = C >> 4;
-    for (int j = 0; j < n_chunks; ++j) hsum += s_part[j][c];
+    const int nw = (int)(blockDim.x >> 5);
+    for (int j = 0; j < nw; ++j) hsum += s_part[j][c];
     const float sig = 1.0f / (1.0f + expf(-hsum));
     const float w2 = __ldg(ro_W2 + c) * ro_act_c;
     double e = (double)(hsum * sig) * (double)w2;
@@ -5350,7 +5368,7 @@ __global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1s_fused_ae0a447b65f4f
   float g0 = 0.0f;
   if (active) {
     #pragma unroll
-    for (int k = 0; k < 16; ++k) g0 = fmaf(s_dh[k], __ldg(ro_W1 + c * 16 + k), g0);
+    for (int k = 0; k < 16; ++k) g0 = fmaf(s_dh[k], rw[k], g0);
   }
   float dx0 = w0 * g0;
   float dv0 = w1 * g0;
@@ -5543,23 +5561,29 @@ __global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1c_fused_ae0a447b65f4f
     y0 = fmaf(w1, v0, y0);
     y0 = fmaf(w2, v1, y0);
   }
-  __shared__ float s_y[512];
-  __shared__ float s_part[32][16];
+  float4 rw0 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), rw1 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+  float4 rw2 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), rw3 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+  if (c < C) {
+    const float4* rp = reinterpret_cast<const float4*>(ro_W1 + c * 16);
+    rw0 = __ldg(rp + 0); rw1 = __ldg(rp + 1); rw2 = __ldg(rp + 2); rw3 = __ldg(rp + 3);
+  }
+  __shared__ float s_part[16][16];
   __shared__ float s_dh[16];
-  s_y[c] = y0;
-  __syncthreads();
-  {
-    const int k = c & 15, c0 = (c >> 4) * 16;
-    float p = 0.0f;
+  const float rw[16] = {rw0.x, rw0.y, rw0.z, rw0.w, rw1.x, rw1.y, rw1.z, rw1.w,
+                        rw2.x, rw2.y, rw2.z, rw2.w, rw3.x, rw3.y, rw3.z, rw3.w};
+  const int warp = c >> 5, lane = c & 31;
+  #pragma unroll
+  for (int k = 0; k < 16; ++k) {
+    float v = (c < C) ? y0 * rw[k] : 0.0f;
     #pragma unroll
-    for (int q = 0; q < 16; ++q) p = fmaf(s_y[c0 + q], __ldg(ro_W1 + (c0 + q) * 16 + k), p);
-    s_part[c >> 4][k] = p;
+    for (int off = 16; off > 0; off >>= 1) v += loup_shfl_xor32(v, off);
+    if (lane == k) s_part[warp][k] = v;
   }
   __syncthreads();
   if (c < 16) {
     float hsum = (sc_skip16 ? __ldg(sc_skip16 + (int64_t)a * 16 + c) : 0.0f) + __ldg(ro_b1 + c);
-    const int n_chunks = (int)(blockDim.x >> 4);
-    for (int j = 0; j < n_chunks; ++j) hsum += s_part[j][c];
+    const int nw = (int)(blockDim.x >> 5);
+    for (int j = 0; j < nw; ++j) hsum += s_part[j][c];
     const float sig = 1.0f / (1.0f + expf(-hsum));
     const float w2 = __ldg(ro_W2 + c) * ro_act_c;
     double e = (double)(hsum * sig) * (double)w2;
@@ -5572,8 +5596,10 @@ __global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1c_fused_ae0a447b65f4f
   }
   __syncthreads();
   float g0 = 0.0f;
-  #pragma unroll
-  for (int k = 0; k < 16; ++k) g0 = fmaf(s_dh[k], __ldg(ro_W1 + c * 16 + k), g0);
+  if (c < C) {
+    #pragma unroll
+    for (int k = 0; k < 16; ++k) g0 = fmaf(s_dh[k], rw[k], g0);
+  }
   float dot = 0.0f;
   if (c < n_ang) {
     const int p1 = pos[c], p2 = pos[n_ang + c], p3 = pos[2 * n_ang + c];
@@ -7521,23 +7547,29 @@ __global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1_fused_h2_ae0a447b65f
   t_u = fmaf(dx14, x14, t_u);
   t_u = fmaf(dx15, x15, t_u);
   const float y0 = fmaf(2.0f, P1, t_u + P2) * 0x1.5555560000000p-2f;
-  __shared__ float s_y[512];
-  __shared__ float s_part[32][16];
-  __shared__ float s_dh[16];
-  if (active) s_y[c] = y0;
-  __syncthreads();
+  float4 rw0 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), rw1 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+  float4 rw2 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), rw3 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
   if (active) {
-    const int k = c & 15, c0 = (c >> 4) * 16;
-    float p = 0.0f;
+    const float4* rp = reinterpret_cast<const float4*>(ro_W1 + c * 16);
+    rw0 = __ldg(rp + 0); rw1 = __ldg(rp + 1); rw2 = __ldg(rp + 2); rw3 = __ldg(rp + 3);
+  }
+  __shared__ float s_part[16][16];
+  __shared__ float s_dh[16];
+  const float rw[16] = {rw0.x, rw0.y, rw0.z, rw0.w, rw1.x, rw1.y, rw1.z, rw1.w,
+                        rw2.x, rw2.y, rw2.z, rw2.w, rw3.x, rw3.y, rw3.z, rw3.w};
+  const int warp = c >> 5, lane = c & 31;
+  #pragma unroll
+  for (int k = 0; k < 16; ++k) {
+    float v = active ? y0 * rw[k] : 0.0f;
     #pragma unroll
-    for (int q = 0; q < 16; ++q) p = fmaf(s_y[c0 + q], __ldg(ro_W1 + (c0 + q) * 16 + k), p);
-    s_part[c >> 4][k] = p;
+    for (int off = 16; off > 0; off >>= 1) v += loup_shfl_xor32(v, off);
+    if (lane == k) s_part[warp][k] = v;
   }
   __syncthreads();
   if (c < 16) {
     float hsum = (sc_skip16 ? __ldg(sc_skip16 + (int64_t)a * 16 + c) : 0.0f) + __ldg(ro_b1 + c);
-    const int n_chunks = C >> 4;
-    for (int j = 0; j < n_chunks; ++j) hsum += s_part[j][c];
+    const int nw = (int)(blockDim.x >> 5);
+    for (int j = 0; j < nw; ++j) hsum += s_part[j][c];
     const float sig = 1.0f / (1.0f + expf(-hsum));
     const float w2 = __ldg(ro_W2 + c) * ro_act_c;
     double e = (double)(hsum * sig) * (double)w2;
@@ -7552,7 +7584,7 @@ __global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1_fused_h2_ae0a447b65f
   float g0 = 0.0f;
   if (active) {
     #pragma unroll
-    for (int k = 0; k < 16; ++k) g0 = fmaf(s_dh[k], __ldg(ro_W1 + c * 16 + k), g0);
+    for (int k = 0; k < 16; ++k) g0 = fmaf(s_dh[k], rw[k], g0);
   }
   const float gs = g0 * s;
   if (active) loup_store_h2(dm0, ((int64_t)a * 1 + 0) * C + c, (int64_t)N * 1 * C, dx0 * gs);
@@ -13669,23 +13701,29 @@ __global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1_fused_4715eda4cc3ebd
   y0 = fmaf(w3, v10, y0);
   const float w4 = active ? __ldg(wr + 4 * C) : 0.0f;
   y0 = fmaf(w4, v18, y0);
-  __shared__ float s_y[512];
-  __shared__ float s_part[32][16];
-  __shared__ float s_dh[16];
-  if (active) s_y[c] = y0;
-  __syncthreads();
+  float4 rw0 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), rw1 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+  float4 rw2 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), rw3 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
   if (active) {
-    const int k = c & 15, c0 = (c >> 4) * 16;
-    float p = 0.0f;
+    const float4* rp = reinterpret_cast<const float4*>(ro_W1 + c * 16);
+    rw0 = __ldg(rp + 0); rw1 = __ldg(rp + 1); rw2 = __ldg(rp + 2); rw3 = __ldg(rp + 3);
+  }
+  __shared__ float s_part[16][16];
+  __shared__ float s_dh[16];
+  const float rw[16] = {rw0.x, rw0.y, rw0.z, rw0.w, rw1.x, rw1.y, rw1.z, rw1.w,
+                        rw2.x, rw2.y, rw2.z, rw2.w, rw3.x, rw3.y, rw3.z, rw3.w};
+  const int warp = c >> 5, lane = c & 31;
+  #pragma unroll
+  for (int k = 0; k < 16; ++k) {
+    float v = active ? y0 * rw[k] : 0.0f;
     #pragma unroll
-    for (int q = 0; q < 16; ++q) p = fmaf(s_y[c0 + q], __ldg(ro_W1 + (c0 + q) * 16 + k), p);
-    s_part[c >> 4][k] = p;
+    for (int off = 16; off > 0; off >>= 1) v += loup_shfl_xor32(v, off);
+    if (lane == k) s_part[warp][k] = v;
   }
   __syncthreads();
   if (c < 16) {
     float hsum = (sc_skip16 ? __ldg(sc_skip16 + (int64_t)a * 16 + c) : 0.0f) + __ldg(ro_b1 + c);
-    const int n_chunks = C >> 4;
-    for (int j = 0; j < n_chunks; ++j) hsum += s_part[j][c];
+    const int nw = (int)(blockDim.x >> 5);
+    for (int j = 0; j < nw; ++j) hsum += s_part[j][c];
     const float sig = 1.0f / (1.0f + expf(-hsum));
     const float w2 = __ldg(ro_W2 + c) * ro_act_c;
     double e = (double)(hsum * sig) * (double)w2;
@@ -13700,7 +13738,7 @@ __global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1_fused_4715eda4cc3ebd
   float g0 = 0.0f;
   if (active) {
     #pragma unroll
-    for (int k = 0; k < 16; ++k) g0 = fmaf(s_dh[k], __ldg(ro_W1 + c * 16 + k), g0);
+    for (int k = 0; k < 16; ++k) g0 = fmaf(s_dh[k], rw[k], g0);
   }
   float dx0 = w0 * g0;
   float dv0 = w1 * g0;
@@ -13820,23 +13858,29 @@ __global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1s_fused_4715eda4cc3eb
   y0 = fmaf(w0, x0, y0);
   const float w1 = active ? __ldg(wr + 1 * C) : 0.0f;
   y0 = fmaf(w1, v0, y0);
-  __shared__ float s_y[512];
-  __shared__ float s_part[32][16];
-  __shared__ float s_dh[16];
-  if (active) s_y[c] = y0;
-  __syncthreads();
+  float4 rw0 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), rw1 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+  float4 rw2 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), rw3 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
   if (active) {
-    const int k = c & 15, c0 = (c >> 4) * 16;
-    float p = 0.0f;
+    const float4* rp = reinterpret_cast<const float4*>(ro_W1 + c * 16);
+    rw0 = __ldg(rp + 0); rw1 = __ldg(rp + 1); rw2 = __ldg(rp + 2); rw3 = __ldg(rp + 3);
+  }
+  __shared__ float s_part[16][16];
+  __shared__ float s_dh[16];
+  const float rw[16] = {rw0.x, rw0.y, rw0.z, rw0.w, rw1.x, rw1.y, rw1.z, rw1.w,
+                        rw2.x, rw2.y, rw2.z, rw2.w, rw3.x, rw3.y, rw3.z, rw3.w};
+  const int warp = c >> 5, lane = c & 31;
+  #pragma unroll
+  for (int k = 0; k < 16; ++k) {
+    float v = active ? y0 * rw[k] : 0.0f;
     #pragma unroll
-    for (int q = 0; q < 16; ++q) p = fmaf(s_y[c0 + q], __ldg(ro_W1 + (c0 + q) * 16 + k), p);
-    s_part[c >> 4][k] = p;
+    for (int off = 16; off > 0; off >>= 1) v += loup_shfl_xor32(v, off);
+    if (lane == k) s_part[warp][k] = v;
   }
   __syncthreads();
   if (c < 16) {
     float hsum = (sc_skip16 ? __ldg(sc_skip16 + (int64_t)a * 16 + c) : 0.0f) + __ldg(ro_b1 + c);
-    const int n_chunks = C >> 4;
-    for (int j = 0; j < n_chunks; ++j) hsum += s_part[j][c];
+    const int nw = (int)(blockDim.x >> 5);
+    for (int j = 0; j < nw; ++j) hsum += s_part[j][c];
     const float sig = 1.0f / (1.0f + expf(-hsum));
     const float w2 = __ldg(ro_W2 + c) * ro_act_c;
     double e = (double)(hsum * sig) * (double)w2;
@@ -13851,7 +13895,7 @@ __global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1s_fused_4715eda4cc3eb
   float g0 = 0.0f;
   if (active) {
     #pragma unroll
-    for (int k = 0; k < 16; ++k) g0 = fmaf(s_dh[k], __ldg(ro_W1 + c * 16 + k), g0);
+    for (int k = 0; k < 16; ++k) g0 = fmaf(s_dh[k], rw[k], g0);
   }
   float dx0 = w0 * g0;
   float dv0 = w1 * g0;
@@ -13941,23 +13985,29 @@ __global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1c_fused_4715eda4cc3eb
     y0 = fmaf(w0, x0, y0);
     y0 = fmaf(w1, v0, y0);
   }
-  __shared__ float s_y[512];
-  __shared__ float s_part[32][16];
+  float4 rw0 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), rw1 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+  float4 rw2 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), rw3 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+  if (c < C) {
+    const float4* rp = reinterpret_cast<const float4*>(ro_W1 + c * 16);
+    rw0 = __ldg(rp + 0); rw1 = __ldg(rp + 1); rw2 = __ldg(rp + 2); rw3 = __ldg(rp + 3);
+  }
+  __shared__ float s_part[16][16];
   __shared__ float s_dh[16];
-  s_y[c] = y0;
-  __syncthreads();
-  {
-    const int k = c & 15, c0 = (c >> 4) * 16;
-    float p = 0.0f;
+  const float rw[16] = {rw0.x, rw0.y, rw0.z, rw0.w, rw1.x, rw1.y, rw1.z, rw1.w,
+                        rw2.x, rw2.y, rw2.z, rw2.w, rw3.x, rw3.y, rw3.z, rw3.w};
+  const int warp = c >> 5, lane = c & 31;
+  #pragma unroll
+  for (int k = 0; k < 16; ++k) {
+    float v = (c < C) ? y0 * rw[k] : 0.0f;
     #pragma unroll
-    for (int q = 0; q < 16; ++q) p = fmaf(s_y[c0 + q], __ldg(ro_W1 + (c0 + q) * 16 + k), p);
-    s_part[c >> 4][k] = p;
+    for (int off = 16; off > 0; off >>= 1) v += loup_shfl_xor32(v, off);
+    if (lane == k) s_part[warp][k] = v;
   }
   __syncthreads();
   if (c < 16) {
     float hsum = (sc_skip16 ? __ldg(sc_skip16 + (int64_t)a * 16 + c) : 0.0f) + __ldg(ro_b1 + c);
-    const int n_chunks = (int)(blockDim.x >> 4);
-    for (int j = 0; j < n_chunks; ++j) hsum += s_part[j][c];
+    const int nw = (int)(blockDim.x >> 5);
+    for (int j = 0; j < nw; ++j) hsum += s_part[j][c];
     const float sig = 1.0f / (1.0f + expf(-hsum));
     const float w2 = __ldg(ro_W2 + c) * ro_act_c;
     double e = (double)(hsum * sig) * (double)w2;
@@ -13970,8 +14020,10 @@ __global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1c_fused_4715eda4cc3eb
   }
   __syncthreads();
   float g0 = 0.0f;
-  #pragma unroll
-  for (int k = 0; k < 16; ++k) g0 = fmaf(s_dh[k], __ldg(ro_W1 + c * 16 + k), g0);
+  if (c < C) {
+    #pragma unroll
+    for (int k = 0; k < 16; ++k) g0 = fmaf(s_dh[k], rw[k], g0);
+  }
   float dot = 0.0f;
   if (c < n_ang) {
     const int p1 = pos[c], p2 = pos[n_ang + c], p3 = pos[2 * n_ang + c];
@@ -14564,23 +14616,29 @@ __global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1_fused_h2_4715eda4cc3
   y0 = fmaf(w3, v10, y0);
   const float w4 = active ? __ldg(wr + 4 * C) : 0.0f;
   y0 = fmaf(w4, v18, y0);
-  __shared__ float s_y[512];
-  __shared__ float s_part[32][16];
-  __shared__ float s_dh[16];
-  if (active) s_y[c] = y0;
-  __syncthreads();
+  float4 rw0 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), rw1 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+  float4 rw2 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), rw3 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
   if (active) {
-    const int k = c & 15, c0 = (c >> 4) * 16;
-    float p = 0.0f;
+    const float4* rp = reinterpret_cast<const float4*>(ro_W1 + c * 16);
+    rw0 = __ldg(rp + 0); rw1 = __ldg(rp + 1); rw2 = __ldg(rp + 2); rw3 = __ldg(rp + 3);
+  }
+  __shared__ float s_part[16][16];
+  __shared__ float s_dh[16];
+  const float rw[16] = {rw0.x, rw0.y, rw0.z, rw0.w, rw1.x, rw1.y, rw1.z, rw1.w,
+                        rw2.x, rw2.y, rw2.z, rw2.w, rw3.x, rw3.y, rw3.z, rw3.w};
+  const int warp = c >> 5, lane = c & 31;
+  #pragma unroll
+  for (int k = 0; k < 16; ++k) {
+    float v = active ? y0 * rw[k] : 0.0f;
     #pragma unroll
-    for (int q = 0; q < 16; ++q) p = fmaf(s_y[c0 + q], __ldg(ro_W1 + (c0 + q) * 16 + k), p);
-    s_part[c >> 4][k] = p;
+    for (int off = 16; off > 0; off >>= 1) v += loup_shfl_xor32(v, off);
+    if (lane == k) s_part[warp][k] = v;
   }
   __syncthreads();
   if (c < 16) {
     float hsum = (sc_skip16 ? __ldg(sc_skip16 + (int64_t)a * 16 + c) : 0.0f) + __ldg(ro_b1 + c);
-    const int n_chunks = C >> 4;
-    for (int j = 0; j < n_chunks; ++j) hsum += s_part[j][c];
+    const int nw = (int)(blockDim.x >> 5);
+    for (int j = 0; j < nw; ++j) hsum += s_part[j][c];
     const float sig = 1.0f / (1.0f + expf(-hsum));
     const float w2 = __ldg(ro_W2 + c) * ro_act_c;
     double e = (double)(hsum * sig) * (double)w2;
@@ -14595,7 +14653,7 @@ __global__ void __launch_bounds__(MAX_B, MIN_BLK) gprod_ro1_fused_h2_4715eda4cc3
   float g0 = 0.0f;
   if (active) {
     #pragma unroll
-    for (int k = 0; k < 16; ++k) g0 = fmaf(s_dh[k], __ldg(ro_W1 + c * 16 + k), g0);
+    for (int k = 0; k < 16; ++k) g0 = fmaf(s_dh[k], rw[k], g0);
   }
   float dx0 = w0 * g0;
   float dv0 = w1 * g0;

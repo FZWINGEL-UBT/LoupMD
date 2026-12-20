@@ -136,7 +136,7 @@ __device__ __forceinline__ void gate_bwd_tile_dD(const float* sC, const float* s
 // side): N % 64 == 0, K % 32 == 0, A and B 16-byte aligned.
 __device__ __forceinline__ void prefetch_l2(const void* p) { asm volatile("prefetch.global.L2 [%0];" ::"l"(p)); }
 
-template <int DEG, bool RF = false>
+template <int DEG, bool RF = false, bool FP32X = false>
 __global__ void __launch_bounds__(128, 2) hgemm2_kernel(int M, int N, int K, const __half* __restrict__ A,
                                                         const __half* __restrict__ B, float oscale,
                                                         float* __restrict__ C, GateArgs g) {
@@ -176,15 +176,20 @@ __global__ void __launch_bounds__(128, 2) hgemm2_kernel(int M, int N, int K, con
 
     // acc: the running sum (FP32, round-to-nearest adds); accP, accX: H H and X of the current 32 of K in the MMAs' own
     // accumulators, restarted from zero after each (see the top: the tensor cores' FP32 accumulation truncates).
-    float acc[4][4][4], accP[4][4][4];
-    unsigned accX[4][4][2];
+    float acc[4][4][4], accP[FP32X ? 1 : 4][4][4];
+    float accXf[FP32X ? 4 : 1][4][4];
+    unsigned accX[FP32X ? 1 : 4][4][2];
 #pragma unroll
     for (int i = 0; i < 4; ++i)
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
 #pragma unroll
-            for (int e = 0; e < 4; ++e) acc[i][j][e] = accP[i][j][e] = 0.0f;
-            accX[i][j][0] = accX[i][j][1] = 0u;
+            for (int e = 0; e < 4; ++e) {
+                acc[i][j][e] = 0.0f;
+                if constexpr (FP32X) accXf[i][j][e] = 0.0f;
+                else accP[i][j][e] = 0.0f;
+            }
+            if constexpr (!FP32X) accX[i][j][0] = accX[i][j][1] = 0u;
         }
 
     // ldmatrix row roles: A (rows lane & 15 of a 16-row tile, k chunk + (lane >> 4)); B (n rows of the matrix
@@ -219,14 +224,16 @@ __global__ void __launch_bounds__(128, 2) hgemm2_kernel(int M, int N, int K, con
         const int st = kt & 1;
 #pragma unroll
         for (int kk = 0; kk < 2; ++kk) {
-            // [n tile pair][b0, b1 of tile 2j; b0, b1 of tile 2j + 1]: H(B), L(B) 2^-c, H(B) 2^-c
-            unsigned bh[2][4], bl[2][4], bc[2][4];
+            // [n tile pair][b0, b1 of tile 2j; b0, b1 of tile 2j + 1]: H(B), L(B)
+            unsigned bh[2][4], bl[2][4], bc[FP32X ? 1 : 2][4];
 #pragma unroll
             for (int j = 0; j < 2; ++j) {
                 ldsm4(stage_b(st, 0) + swz(b_row + 16 * j, 2 * kk + b_kc), bh[j]);
                 ldsm4(stage_b(st, 1) + swz(b_row + 16 * j, 2 * kk + b_kc), bl[j]);
+                if constexpr (!FP32X) {
 #pragma unroll
-                for (int r = 0; r < 4; ++r) bc[j][r] = hmul2u(bh[j][r], kHCScale2);
+                    for (int r = 0; r < 4; ++r) bc[j][r] = hmul2u(bh[j][r], kHCScale2);
+                }
             }
 #pragma unroll
             for (int i = 0; i < 4; ++i) {
@@ -236,28 +243,46 @@ __global__ void __launch_bounds__(128, 2) hgemm2_kernel(int M, int N, int K, con
 #pragma unroll
                 for (int j = 0; j < 4; ++j) {
                     const int jp = j >> 1, jb = 2 * (j & 1);
-                    mma16816(accP[i][j], ah, bh[jp][jb], bh[jp][jb + 1]);
-                    jam4(accP[i][j]);
-                    mma16816h(accX[i][j], ah, bl[jp][jb], bl[jp][jb + 1]);
-                    mma16816h(accX[i][j], al, bc[jp][jb], bc[jp][jb + 1]);
+                    if constexpr (FP32X) {
+                        float d[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                        mma16816(d, ah, bh[jp][jb], bh[jp][jb + 1]);
+                        jam4(d);
+#pragma unroll
+                        for (int e = 0; e < 4; ++e) acc[i][j][e] += d[e];
+                        mma16816(accXf[i][j], ah, bl[jp][jb], bl[jp][jb + 1]);
+                        mma16816(accXf[i][j], al, bh[jp][jb], bh[jp][jb + 1]);
+                    } else {
+                        mma16816(accP[i][j], ah, bh[jp][jb], bh[jp][jb + 1]);
+                        jam4(accP[i][j]);
+                        mma16816h(accX[i][j], ah, bl[jp][jb], bl[jp][jb + 1]);
+                        mma16816h(accX[i][j], al, bc[jp][jb], bc[jp][jb + 1]);
+                    }
                 }
             }
         }
-        // After every 32 of K (the bound that fixes kHC): this step's H H + X 2^(c - 11) into the running sum, with
-        // round-to-nearest adds; both MMA accumulators restart from zero.
+        if constexpr (!FP32X) {
+#pragma unroll
+            for (int i = 0; i < 4; ++i)
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+#pragma unroll
+                    for (int h = 0; h < 2; ++h) {
+                        const float2 x = __half22float2(*reinterpret_cast<const __half2*>(&accX[i][j][h]));
+                        acc[i][j][2 * h] += fmaf(x.x, (float)(1 << (kHC - 11)), accP[i][j][2 * h]);
+                        acc[i][j][2 * h + 1] += fmaf(x.y, (float)(1 << (kHC - 11)), accP[i][j][2 * h + 1]);
+                        accP[i][j][2 * h] = accP[i][j][2 * h + 1] = 0.0f;
+                    }
+                    accX[i][j][0] = accX[i][j][1] = 0u;
+                }
+        }
+    }
+    if constexpr (FP32X) {
 #pragma unroll
         for (int i = 0; i < 4; ++i)
 #pragma unroll
-            for (int j = 0; j < 4; ++j) {
+            for (int j = 0; j < 4; ++j)
 #pragma unroll
-                for (int h = 0; h < 2; ++h) {
-                    const float2 x = __half22float2(*reinterpret_cast<const __half2*>(&accX[i][j][h]));
-                    acc[i][j][2 * h] += fmaf(x.x, (float)(1 << (kHC - 11)), accP[i][j][2 * h]);
-                    acc[i][j][2 * h + 1] += fmaf(x.y, (float)(1 << (kHC - 11)), accP[i][j][2 * h + 1]);
-                    accP[i][j][2 * h] = accP[i][j][2 * h + 1] = 0.0f;
-                }
-                accX[i][j][0] = accX[i][j][1] = 0u;
-            }
+                for (int e = 0; e < 4; ++e) acc[i][j][e] = fmaf(accXf[i][j][e], 1.0f / 2048.0f, acc[i][j][e]);
     }
 
     // Accumulator element e of (i, j): row wm 64 + 16 i + lane / 4 (+ 8 for e >= 2), column wn 32 + 8 j + 2 (lane % 4)
@@ -328,6 +353,32 @@ __device__ __forceinline__ void split2f(float2 x, float s, unsigned& h, unsigned
     const __half2 ll = __floats2half2_rn(a - hf.x, b - hf.y);
     h = *reinterpret_cast<const unsigned*>(&hh);
     l = *reinterpret_cast<const unsigned*>(&ll);
+}
+
+// R5 #5 (hgemm2_fp32x): residual scaled by 2^11 so both cross terms accumulate in FP32 without kHB11 or K32 flush.
+__device__ __forceinline__ void split2f_s11(float2 x, float s, unsigned& h, unsigned& l) {
+    const float a = x.x * s, b = x.y * s;
+    const __half2 hh = __floats2half2_rn(a, b);
+    const float2 hf = __half22float2(hh);
+    const __half2 ll = __floats2half2_rn((a - hf.x) * 2048.0f, (b - hf.y) * 2048.0f);
+    h = *reinterpret_cast<const unsigned*>(&hh);
+    l = *reinterpret_cast<const unsigned*>(&ll);
+}
+
+// R5 #5 (LOUP_H2_FP32X=auto|1|0): FP32-acc cross terms for pro GPUs (sm_80, sm_90, sm_100) where FP32-acc TC
+// matches FP16-acc TC rate (1:1); off by default on consumer GPUs (sm_86, sm_89, sm_120).
+inline bool h2_fp32x_enabled() {
+    const char* e = std::getenv("LOUP_H2_FP32X");
+    if (e && e[0]) {
+        if (e[0] == '0') return false;
+        if (e[0] == '1') return true;
+    }
+    int dev = 0, maj = 0, min = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess) return false;
+    cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev);
+    cudaDeviceGetAttribute(&min, cudaDevAttrComputeCapabilityMinor, dev);
+    const int cc = maj * 10 + min;
+    return cc == 80 || cc == 90 || cc == 100;
 }
 
 constexpr unsigned kHB11 = 0x10001000u;  // 2^-11 in both halves
@@ -640,12 +691,16 @@ __global__ void __launch_bounds__(128, 2) hgemm2f_kernel(int M, int N, int K, co
             }
     } else if constexpr (DEG < 0) {
         // hgemm2_f32a_rows (list 13; beta 0): the row scale, and with c2 the column split (a 64-wide tile lies in one
-        // part). An instance of its own, so the plain one below keeps its code.
+        // part). With ga.dD != nullptr and !part2 (R5 #3): exact adjoint-trace dD = -beta * s_a * <dmid, mid>.
         const bool part2 = ga.c2 && n0 >= ga.n1;
         const bool scaled = ga.rdeg && (!ga.c2 || part2);
+        const bool adj_dD = (ga.dD != nullptr) && !part2 && (ga.rdeg > 0);
         const int ldc = !ga.c2 ? N : (part2 ? N - ga.n1 : ga.n1);
         float* const Cb = part2 ? ga.c2 + (n0 - ga.n1) : C + n0;
         const float os = part2 ? ga.os2 : oscale;
+        float rdot[MI][2];
+#pragma unroll
+        for (int i = 0; i < MI; ++i) rdot[i][0] = rdot[i][1] = 0.0f;
 #pragma unroll
         for (int i = 0; i < MI; ++i)
 #pragma unroll
@@ -653,13 +708,53 @@ __global__ void __launch_bounds__(128, 2) hgemm2f_kernel(int M, int N, int K, co
                 const int r = m0 + er + 16 * i + 8 * h;
                 if (r >= M) continue;
                 const float rs = scaled ? fmaf(ga.D[r / ga.rdeg], ga.beta, ga.alpha) * os : os;
+                float acc_dot = 0.0f;
 #pragma unroll
                 for (int j = 0; j < NJ; ++j) {
                     if (j >= jn) continue;
-                    *reinterpret_cast<float2*>(Cb + (int64_t)r * ldc + ec + 8 * j) =
-                        make_float2(acc[i][j][2 * h] * rs, acc[i][j][2 * h + 1] * rs);
+                    float2* dst = reinterpret_cast<float2*>(Cb + (int64_t)r * ldc + ec + 8 * j);
+                    const float2 nv = make_float2(acc[i][j][2 * h] * rs, acc[i][j][2 * h + 1] * rs);
+                    if (adj_dD) {
+                        const float2 ov = *dst;
+                        acc_dot = fmaf(nv.x, ov.x, fmaf(nv.y, ov.y, acc_dot));
+                    }
+                    *dst = nv;
                 }
+                rdot[i][h] = acc_dot;
             }
+        if (adj_dD) {
+#pragma unroll
+            for (int i = 0; i < MI; ++i)
+#pragma unroll
+                for (int h = 0; h < 2; ++h) {
+                    float v = rdot[i][h];
+                    v += loup_shfl_xor32(v, 1);
+                    v += loup_shfl_xor32(v, 2);
+                    rdot[i][h] = v;
+                }
+            const int a0 = m0 / ga.rdeg;
+            const int r_end = min(M, m0 + kHM) - 1;
+            const int na = (r_end >= m0) ? (r_end / ga.rdeg - a0 + 1) : 0;
+            float* s_dD = reinterpret_cast<float*>(hsm);
+            __syncthreads();
+            if (tid < na) s_dD[tid] = 0.0f;
+            __syncthreads();
+            if ((lane & 3) == 0) {
+#pragma unroll
+                for (int i = 0; i < MI; ++i)
+#pragma unroll
+                    for (int h = 0; h < 2; ++h) {
+                        const int r = m0 + er + 16 * i + 8 * h;
+                        if (r < M) atomicAdd(s_dD + (r / ga.rdeg - a0), rdot[i][h]);
+                    }
+            }
+            __syncthreads();
+            if (tid < na) {
+                const int a = a0 + tid;
+                const float sa = 1.0f / fmaf(ga.D[a], ga.beta, ga.alpha);
+                atomicAdd(ga.dD + a, -ga.beta * sa * s_dD[tid]);
+            }
+        }
     } else {
 #pragma unroll
         for (int i = 0; i < MI; ++i)
@@ -685,31 +780,33 @@ __global__ void __launch_bounds__(128, 2) hgemm2f_kernel(int M, int N, int K, co
 
 // The two panels of a weight: out[0 .. n) = H = rn(w scale), out[n .. 2n) = rn((w scale - H) 2^(11 - c)), the
 // correction already at the cross term's shift.
-__global__ void split_half_kernel(int64_t n, const float* __restrict__ w, float scale, __half* __restrict__ out) {
+__global__ void split_half_kernel(int64_t n, const float* __restrict__ w, float scale, float bl_scale,
+                                  __half* __restrict__ out) {
     const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     const float a = w[i] * scale;
     const __half h = __float2half_rn(a);
     const float hf = __half2float(h);
     out[i] = h;
-    out[n + i] = __float2half_rn((a - hf) * (1.0f / (float)(1 << (kHC - 11))));
+    out[n + i] = __float2half_rn((a - hf) * bl_scale);
 }
 
 // The panels of w^T for w [R][Cc] (out [2][Cc][R]): the forward projection's B (hgemm2_f32a takes B as [N][K]).
-__global__ void split_half_t_kernel(int R, int Cc, const float* __restrict__ w, float scale, __half* __restrict__ out) {
+__global__ void split_half_t_kernel(int R, int Cc, const float* __restrict__ w, float scale, float bl_scale,
+                                    __half* __restrict__ out) {
     const int64_t n = (int64_t)R * Cc, i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     const int64_t j = i / R, r = i % R;
     const float a = w[r * Cc + j] * scale;
     const __half h = __float2half_rn(a);
     out[i] = h;
-    out[n + i] = __float2half_rn((a - __half2float(h)) * (1.0f / (float)(1 << (kHC - 11))));
+    out[n + i] = __float2half_rn((a - __half2float(h)) * bl_scale);
 }
 
 // The panels of a weight padded to [2][Np][Kp] (Np = N rounded up to 64, Kp = K rounded up to 32; zeros in the padding)
 // for hgemm2f_kernel's tails: element (r, k) is w[r][k] (w [Nr][Kc]) or, with trans, w[k][r] (w [Kc][Nr]).
 __global__ void split_half_pad_kernel(int Nr, int Kc, int Np, int Kp, const float* __restrict__ w, int trans,
-                                      float scale, __half* __restrict__ out) {
+                                      float scale, float bl_scale, __half* __restrict__ out) {
     const int64_t n = (int64_t)Np * Kp, i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     const int r = (int)(i / Kp), k = (int)(i % Kp);
@@ -717,7 +814,7 @@ __global__ void split_half_pad_kernel(int Nr, int Kc, int Np, int Kp, const floa
     if (r < Nr && k < Kc) a = (trans ? w[(int64_t)k * Nr + r] : w[(int64_t)r * Kc + k]) * scale;
     const __half h = __float2half_rn(a);
     out[i] = h;
-    out[n + i] = __float2half_rn((a - __half2float(h)) * (1.0f / (float)(1 << (kHC - 11))));
+    out[n + i] = __float2half_rn((a - __half2float(h)) * bl_scale);
 }
 
 // list 22: hgemm2f_kernel's split-K reduction. ws holds S slices [S][M][N] of raw sums; C = their sum in the order
@@ -787,7 +884,10 @@ void launch_hgemm2(int M, int N, int K, const __half* A, const __half* B, float 
                    cudaStream_t stream) {
     const int rows = DEG ? kHM / DEG * DEG : kHM;
     const dim3 grid(N / kHN, (M + rows - 1) / rows);
-    hgemm2_kernel<DEG, RF><<<grid, 128, kHSmem, stream>>>(M, N, K, A, B, oscale, C, g);
+    if (h2_fp32x_enabled())
+        hgemm2_kernel<DEG, RF, true><<<grid, 128, kHSmem, stream>>>(M, N, K, A, B, oscale, C, g);
+    else
+        hgemm2_kernel<DEG, RF, false><<<grid, 128, kHSmem, stream>>>(M, N, K, A, B, oscale, C, g);
 }
 
 #include "hgemm2_tiles.cuh"
@@ -813,6 +913,13 @@ void hgemm2_init() {
     cudaFuncSetAttribute(hgemm2_kernel<3>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
     cudaFuncSetAttribute(hgemm2_kernel<5>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
     cudaFuncSetAttribute(hgemm2_kernel<7>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    cudaFuncSetAttribute(hgemm2_kernel<0, false, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    cudaFuncSetAttribute(hgemm2_kernel<1, false, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    cudaFuncSetAttribute(hgemm2_kernel<3, false, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    cudaFuncSetAttribute(hgemm2_kernel<5, false, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    cudaFuncSetAttribute(hgemm2_kernel<7, false, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    cudaFuncSetAttribute(hgemm2_kernel<3, true, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    cudaFuncSetAttribute(hgemm2_kernel<5, true, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
     auto wide_carveout = [](auto tail) {
         constexpr bool T = decltype(tail)::value;
         auto set = [](auto fn) { cudaFuncSetAttribute(fn, cudaFuncAttributePreferredSharedMemoryCarveout, 100); };
@@ -873,6 +980,9 @@ void hgemm2_f32a_variant(int v, int M, int N, int K, const float* A, float sA, c
             return;
     }
     // list 22: split-K into ws for small M and long K (variant 1 only), then the reduction's plain store
+    if (v == 1 && h2_fp32x_enabled() &&
+        hgemm2_tiles_try_f32a(M, N, K, A, sA, b, oscale, C, beta, ga, 0, stream))
+        return;
     if (const int S = v == 1 && ws ? hgemm2_split_k(M, N, K, ws_bytes) : 1; S > 1) {
         const dim3 gs((N + kHN - 1) / kHN, (M + kHM - 1) / kHM, S);
         if (h2_tail(N, K, 0.0f))
@@ -897,13 +1007,13 @@ void hgemm2_f32a_rows(int M, int N, int K, const float* A, float sA, const void*
     {
         const H2LowPrecMode lp = parse_h2_low_prec_mode();
         (void)parse_h2_lab_mode();
-        if ((M >= 1000 || lp != H2LowPrecMode::Off) &&
+        if ((M >= 1000 || lp != H2LowPrecMode::Off || h2_fp32x_enabled()) &&
             hgemm2_tiles_try_f32a(M, N, K, A, sA, b, oscale, C, 0.0f, rs, -1, stream))
             return;
     }
     // list 22: split-K as hgemm2_f32a (the split instances end before the DEG-specific epilogue, so the plain ones serve);
     // the reduction takes the row scale and the column split
-    if (const int S = ws ? hgemm2_split_k(M, N, K, ws_bytes) : 1; S > 1) {
+    if (const int S = (ws && !rs.dD) ? hgemm2_split_k(M, N, K, ws_bytes) : 1; S > 1) {
         const dim3 gs((N + kHN - 1) / kHN, (M + kHM - 1) / kHM, S);
         if (h2_tail(N, K, 0.0f))
             hgemm2f_kernel<kHFwdVariant, 0, true, true><<<gs, 128, kHSmem, stream>>>(M, N, K, A, sA, b, oscale, ws, 0.0f,
@@ -997,8 +1107,9 @@ int64_t hgemm2_pad_elems(int Nr, int Kc) {
 void hgemm2_split_pad(int Nr, int Kc, const float* w, bool trans, int e, void* out, cudaStream_t stream) {
     const int Np = (Nr + kHN - 1) / kHN * kHN, Kp = (Kc + kHK - 1) / kHK * kHK;
     const int64_t n = (int64_t)Np * Kp;
+    const float bl_scale = h2_fp32x_enabled() ? 2048.0f : (1.0f / (float)(1 << (kHC - 11)));
     split_half_pad_kernel<<<(unsigned)((n + 255) / 256), 256, 0, stream>>>(Nr, Kc, Np, Kp, w, trans ? 1 : 0,
-                                                                           std::ldexp(1.0f, e),
+                                                                           std::ldexp(1.0f, e), bl_scale,
                                                                            static_cast<__half*>(out));
 }
 
@@ -1015,14 +1126,16 @@ int hgemm2_weight_exponent(const float* w, int64_t n) {
 
 // out [2 n] halves: the panels of w [n] at scale 2^e (hgemm2_weight_exponent).
 void hgemm2_split(int64_t n, const float* w, int e, void* out, cudaStream_t stream) {
-    split_half_kernel<<<(unsigned)((n + 255) / 256), 256, 0, stream>>>(n, w, std::ldexp(1.0f, e),
+    const float bl_scale = h2_fp32x_enabled() ? 2048.0f : (1.0f / (float)(1 << (kHC - 11)));
+    split_half_kernel<<<(unsigned)((n + 255) / 256), 256, 0, stream>>>(n, w, std::ldexp(1.0f, e), bl_scale,
                                                                        static_cast<__half*>(out));
 }
 
 // out [2 R Cc] halves: the panels of w^T, w [R][Cc], at scale 2^e.
 void hgemm2_split_t(int R, int Cc, const float* w, int e, void* out, cudaStream_t stream) {
     const int64_t n = (int64_t)R * Cc;
-    split_half_t_kernel<<<(unsigned)((n + 255) / 256), 256, 0, stream>>>(R, Cc, w, std::ldexp(1.0f, e),
+    const float bl_scale = h2_fp32x_enabled() ? 2048.0f : (1.0f / (float)(1 << (kHC - 11)));
+    split_half_t_kernel<<<(unsigned)((n + 255) / 256), 256, 0, stream>>>(R, Cc, w, std::ldexp(1.0f, e), bl_scale,
                                                                          static_cast<__half*>(out));
 }
 
