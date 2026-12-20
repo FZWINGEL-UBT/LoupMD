@@ -176,3 +176,28 @@ RMSE was 0.00494 meV/Å. CPU replay reproduced the receipt. Independent
 recomputation with the original `rotate_effects.force` estimator matched
 the two primary P−C contrasts and interaction (both metrics, limits and
 seed deltas) to within 10⁻¹⁰ meV/Å.
+
+## Separate MIRAP-M size diagnostic: fixed comparisons
+
+Test whether the larger V47 model (M) reduces S's fit error, and whether
+any improvement carries over to the fixed holdout. Add **12** fits:
+M under C and P, 2,048 and 16,384 FIT frames, seeds 42–44. No additional
+optimizer, data tier, epoch, head, model selection or external label.
+Reuse signed B/S predictions from the original study; do not refit them.
+
+* Require identical data hashes, tier-specific TRAIN anchors, permutation
+  hashes and exposure counts through every reported pass. S and M share
+  the analytic core and neighbor cutoffs but not their learned features
+  or parameter count. Hold seed and per-tier order fixed, not random
+  tensors across widths or training seconds.
+* At 16,384 / 4,096 updates, primary contrasts are **M−S under C and
+  under P** on full FIT and the internal holdout. Also report M−B, P−C
+  within each architecture and the changes in those architecture gaps.
+  Report the smaller tier both at pass 32 and at 4,096 updates, and the
+  common 256-frame prefix for both sizes. Pass 32 is already terminal
+  at 16,384. Keep the same component errors, formula draws and seed
+  pairing as above; give native E/S RMSE on full FIT and holdout.
+* A lower FIT error alone is not evidence of better transfer. These
+  comparisons condition on historical controls with different binaries
+  and possibly different devices. They cannot establish an asymptotic
+  capacity limit or authorize mixed T training.

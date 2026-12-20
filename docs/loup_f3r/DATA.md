@@ -1454,3 +1454,34 @@ points were predicted on the same guarded trillian A4000; all historical
 points were read from their original archives. Seed 44 ran only after
 three fresh spaced idle checks following a between-job utilization refusal.
 CPU re-scoring reproduced the receipt exactly.
+
+## P transfer to the mixed T schedule: terminal-only preregistration
+
+The [small nested study](CEILING_SCORE.md) passed its conditional gate.
+Does changing the loss still improve **held-out force and energy errors**
+under the full two-head T schedule? P is the only follow-on recipe, with
+the original optimizer. See the [native objective and bridge](S29_BRIDGE.md).
+There is no selection of training length, optimizer or architecture here.
+
+* B = V44 (BT), S = MIRAP-S (MT). Compare six fresh P fits to the
+  six original C controls, not to the nested or H72 models. Require
+  byte-identical same-architecture starts, including E0 and frozen
+  descriptor statistics, three paired seeds (42–44), identical T order,
+  atoms, heads and 98,304 updates per fit. Geometry counts must agree
+  **within** architecture. No comparing training-loss values across
+  objectives.
+* Score **only** the E24 EMA on the same long120 development masks.
+  Primary: P−C for each architecture on general OMat24 force RMSE and
+  MAE. Report the other masks, both full heads, S−B for each recipe,
+  and (S−B)P − (S−B)C. Negative error changes favor P or S respectively.
+  Pool component errors across fits, and carry the four cells and all
+  seeds through the same 2,000 paired reduced-formula draws per mask.
+  Report 95% conditional limits and seed effects. Use native per-head
+  energy and tensile-stress RMSE, pooled in quadrature; no frame-level
+  intervals on those rounded logs.
+* This is **historical control reuse**, not a randomized contemporaneous
+  comparison. The first-batch release checks passed on both SM classes
+  but do not establish trajectory identity, especially given B's noisy
+  first centered SOAP step. Reusing these DEV panels tests transfer to a
+  known regime, not independent final-test performance. No clock matching,
+  interpolation, tuning, automatic H72 or promotion.
