@@ -28,6 +28,8 @@ The ratios compare actual training clocks on the same devices at the same fixed 
 
 **Unresolved training anomaly.** All three F runs had large, recurrent online loss spikes, despite lower terminal monitor RMSE. M's corresponding final losses were 0.8850, 0.8861 and 0.8865. The native `[Epoch] loss` averages the live pre-update objective before gradient clipping over the presentations in that epoch. It is not the loss of the saved EMA or a sum over earlier epochs. The logs do not identify the responsible examples or distinguish extreme residuals from an implementation defect. No spike, seed or endpoint was omitted or replaced. The complete live-loss series is in the CSV.
 
+The [TRAIN-only tail audit](FACTO_TAIL.md) bounds the logged residuals and checks the frozen F and M endpoints on dense periodic cells without attributing the live spikes.
+
 ## Fixed controls before any fit
 
 * Reuse [M](MEDIUM_T24.md), [S](MT.md) and [B](ROTATE.md) T24 C terminals. Preserve seed 42 on trillian, 43 on leto, 44 on leeloo (historical S44 ran on leto). No additional controls, P, extra horizon, time cut, tuning or selection. Only `FT-42`, `FT-43`, `FT-44` may train, independently from the original G V42 epoch-zero anchors. Only the terminal EMA at **98,304 updates** may be evaluated, after all three training signatures and explicit independent device releases. No peeking at partial scores. No replacement or stitched state on interruption.
