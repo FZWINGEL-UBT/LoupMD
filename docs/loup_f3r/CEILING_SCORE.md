@@ -333,3 +333,59 @@ guard hashes for all six groups and a matching prepared F order. Check
 the toolchain in the common [runtime verifier](../../tools/loup_f3r_screen/facto_loader.py)
 before the guard and again inside at dispatch. Peak RSS is host memory,
 not VRAM. Historical control replay is not a result for F.
+
+## FACTO-S reconstruction result: lower force errors, substantially more training time
+
+[Full paired scores, seed effects and clocks](facto_score.json)
+
+At **16,384 FIT frames and 4,096 updates**, F reduced force RMSE and
+MAE relative to M on both FIT and the internal holdout under both
+recipes. All three seeds agreed. The F–M advantage was not measurably
+different under P than under C at this tier. This is a fixed-update
+result, **not** a fixed-time advantage.
+
+| Panel | Recipe | F RMSE / MAE | M RMSE / MAE | F−M RMSE [95%] | F−M MAE [95%] |
+|---|---|---:|---:|---:|---:|
+| FIT | C | 121.27 / 88.73 | 160.60 / 114.90 | −39.32 [−40.33, −38.35] | −26.18 [−26.58, −25.75] |
+| FIT | P | 135.45 / 86.47 | 173.37 / 112.58 | −37.92 [−39.35, −36.48] | −26.11 [−26.58, −25.65] |
+| Holdout | C | 262.16 / 155.14 | 299.56 / 179.15 | −37.40 [−44.75, −28.51] | −24.01 [−25.88, −22.12] |
+| Holdout | P | 247.95 / 145.21 | 286.98 / 168.74 | −39.02 [−46.79, −31.47] | −23.53 [−25.44, −21.60] |
+
+Forces in meV/Å. Holdout RMSE changes by seed (42/43/44) were −37.88 /
+−29.20 / −44.97 under C and −41.17 / −37.55 / −38.33 under P. Leaving
+out any one formula kept both differences negative. Holdout F−B was
+−109.26 / −108.11 and F−S −61.15 / −61.37 (C / P).
+
+Within F, P reduced holdout RMSE by 14.21 [11.07, 18.18] and MAE
+by 9.92 [9.05, 10.79], even though FIT RMSE rose by 14.18. The
+**change in the F−M gap** was −1.62 [−6.40, 2.88] for holdout RMSE
+and +0.48 [−0.69, 1.61] for MAE. These are different questions.
+Holdout energy RMSE (meV/atom) was 60.66 / 31.91 for F versus
+80.19 / 48.43 for M. Stress RMSE (meV/Å³) was 35.43 / 36.40 versus
+35.17 / 36.45: the force gains did not imply a comparable stress gain.
+
+**Smaller tier.** At 2,048 FIT frames, P initially had a *higher*
+holdout RMSE than C for F. The sign reversed by the fixed terminal
+budget. The small final FIT errors do not imply small holdout errors.
+
+| Pass | Updates | F FIT RMSE C / P | F holdout RMSE C / P | Holdout F−M C / P |
+|---|---:|---:|---:|---:|
+| 32 | 512 | 189.93 / 270.48 | 489.95 / 512.19 | −113.95 / −55.89 |
+| 256 | 4,096 | 3.42 / 11.26 | 456.24 / 434.15 | −160.83 / −137.44 |
+
+**Cost and scope.** All 12 historical M pairs matched F's physical GPU
+and driver. At 4,096 updates the native F clock was 5.12–5.18× M on the
+A4000 and 7.34–7.50× on the two Ada workstations. Across F fits:
+242.22–287.56 s native training, 253.27–325.30 s process wall,
+0.65–0.94 GiB peak host RSS. These are separate historical runs, not
+interleaved timings. No claim follows about equal-time accuracy, mixed
+T24 transfer, production throughput or the official model.
+
+**Verification.** Evaluator `cfbbdf654d`, signed fits `45e8188bdba4…`,
+runtime `1b2d92d4b0cc…`, score `c3d5cabb4933…`. The six guard groups
+and all C/P fit hashes matched the amended roster; excluded outputs
+were not scored. Maximum CSV versus native force discrepancy was below
+0.004993 meV/Å. CPU replay matched exactly. An independent calculation
+from the CSV components and a 2,000-row matrix of formula multiplicities
+recovered both primary holdout contrasts and their interaction, including
+RMSE and MAE interval bounds, to within 10⁻¹⁰ meV/Å.
