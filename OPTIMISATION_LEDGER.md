@@ -41,6 +41,12 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 20 Dec 2026 — [Loup-F3R MIRAP-S V46 on matched T E24, force-worse, no win](docs/loup_f3r/MT.md):
+  fresh MIRAP-S (6/5 Å, widths 16/8/6/4) vs archived RT/BT/CT, same T
+  recipe/draws; MT−BT +11.80/+18.66/+19.58/+5.40 meV/Å all-seed
+  positive (`d8f82d1df2`, `2126eefec9`); physics 3/6 STO-only
+  (`3e584901c4`); MT/BT Ada inference 0.8835 (`a0165b358d`).
+  Explanatory only; no paper-replication or frontier claim.
 - 18 Dec 2026 — [Loup-F3R parent-balanced rotation + richer V44 at E24, no winner](docs/loup_f3r/ROTATE.md):
   native per-parent sampling with configuration rotation (F fixed-row vs
   T rotating; R V42 vs B richer V44), 12 fits at equal updates; BT−RT
@@ -1768,6 +1774,56 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
   paired H72 diagnostic as the predeclared default; V42 is not
   scaled (scale/GAP verdicts above stand). 21 fits total in this
   programme line (12 E24 + 6 H72 + 3 CT).
+
+- **NEGATIVE — MIRAP-S (V46) matched T E24 architecture experiment.**
+  Fresh native implementation of MIRAP-S ([MT.md](docs/loup_f3r/MT.md);
+  arXiv:2612.16718 Table S2: 6 Å radial / 5 Å angular, widths
+  16/8/6/4, probe ranks 2/2/1, 119 features, 32-dim embedding,
+  2×128 hidden, 8 composition-conditioned experts, elemental linear
+  + typewise ZBL) trained from scratch — G epoch-zero supplies only
+  vocabulary/order/head names/E0, no G parameters. Identical local
+  T recipe (sealed M5, signed T schedule/splits/seeds/draw hashes,
+  archived RT/BT/CT controls only, no refits); the paper's optimizer
+  is **not** inherited, so this tests the local implementation on
+  the local recipe, not a replication of the paper's training run —
+  paper cost/accuracy numbers are not comparable and no accuracy or
+  frontier claim is made. Native pin `da894189d2` (archive label
+  `/mnt/homes/zwingel/loup-f3r-kernel/mirap46`, source.tar
+  `7b7f5650…`, sha256sums `2c53dc1f…`, qa/init `c6399819…`;
+  independent capacity census [MIRAP_CAPACITY.md](docs/loup_f3r/MIRAP_CAPACITY.md)
+  `298b3327…`). Terminal EMA DEV (`d8f82d1df2`, DATA.md MT section,
+  `mt_development_e24.json` `2126eefec9…`; 2,000 paired
+  reduced-formula bootstrap limits conditional on three fits, not
+  seed uncertainty): MT RMSE general 214.30, rare 353.91, low
+  158.39, validation-low 107.09 meV/Å. **MT−BT +11.80
+  [+9.88, +13.63] / +18.66 [+12.02, +25.90] / +19.58 [+4.69, +37.68]
+  / +5.40 [−0.61, +11.03]** — force RMSE and MAE higher in every
+  seed on all masks (validation-low interval unresolved despite
+  all-positive seeds); OMat24 energy alone improves (−19.401
+  meV/atom vs BT, all seeds) while MatPES energy worsens (+6.352).
+  At the common native clock (seeds 42/43) MT−BT narrows to
+  +5.61/+10.01/+14.01/−1.52 but general/rare stay positive. Matched
+  gap diagnostic ([MT_GAP.md](docs/loup_f3r/MT_GAP.md)): MT−BT
+  DEV +11.80 / TRAIN +12.10 / gap −0.29 [−2.90, +2.25] unresolved —
+  the loss is already present on seen TRAIN configurations, not a
+  transfer-specific effect, and does not separate architecture from
+  recipe/budget. Physics ([PHYSICS_MT_E24.md](docs/loup_f3r/PHYSICS_MT_E24.md)
+  `3e584901c4`): 6/6 nominal + 6/6 contact controls pass; absolute
+  0.02 meV/atom, 1 fs gate 3/6 at 200 fs and 3/6 at 10 ps (all STO
+  pass, all Si12O4 fail at 2 fs; Si peaks worse than RT/BT/CT);
+  composition gate is nonlocal across changing compositions
+  ([MIRAP_CHECKS.md](docs/loup_f3r/MIRAP_CHECKS.md): disconnected
+  SiO₂+TiO₂ ΔE −0.47791326 eV vs sum — nonadditive; permutation/
+  size-consistency caveat stands). Timing (`a0165b358d`,
+  `mirap_inference_da89418.json` `1e7bc4bc…`): paired ABBABAAB
+  whole-MD STO-5000 on exclusive leto RTX 4000 Ada (130 W), BT42
+  197.363 vs MT42 174.370 ns/atom-step, **MT/BT 0.883500134**,
+  exact printed replay within model — not the authors' LAMMPS, no
+  scale clearance, no 10 ps claim. **Decision: explanatory study
+  only — no winner selected, no promotion/scaling, no change to
+  RT/BT/CT or any prior study.** DEV panels are previously used
+  development sets; VALID remained a monitor; no locked labels
+  scored in any comparison here.
 
 ### Loup-F 2, native development screens
 
