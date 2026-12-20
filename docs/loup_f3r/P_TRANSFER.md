@@ -21,6 +21,20 @@ The interrupted directory `pending/MT-44` and original guard files are unchanged
 
 Set `PYTHONPATH` to the original study's `tools/loup_f3r_screen` and work in the new sibling with its own `pending/`, `runs/` and private caches. `p_new44.py prepare` pinned the old guard evidence and completed BT44, yielding `31183e03afcdeaffca2402f93b8c7dfb5d2a624db8d1c59e7e996d83ced2ec59`. Four spaced observations from 17:32:01 to 17:32:32 CET found the original device at 0% utilization, zero compute applications and 20,010 MiB free. Only then did a new `gpu_guard.py` invoke `p_new44.py run AMENDMENT_SHA`. After a successful independent guard exit, CPU `p_new44.py publish AMENDMENT_SHA` verifies the original evidence again and publishes only the new terminal by linking `runs/MT-44` to the new sibling's `runs/MT-44`. The original `p_transfer.py report` checks all six final identities without any exemption.
 
+## Training receipt
+
+All six scheduled cells have one admitted terminal. The [signed report](p_e24.json) (`87d446aae4c044809bce87302e9dc0edd77be6268557f2e5572e221bdf475fdd`) and [144 epoch records](p_e24.csv) (`bab6d719c5cb2c5f18006d20ea6b4928d0f0a3480dcffd28ebc3dfd7cbd7446f`) cover **98,304 updates and 25,165,824 presentations per fit**. All six epoch-zero files matched their respective historical controls byte for byte. The draw hashes and per-architecture exposure counters matched at every epoch. BT and MT see the same atoms, not the same interaction graph.
+
+| Seed | Host | Atoms presented per arm | BT train / wall (s) | MT train / wall (s) |
+|---|---|---:|---:|---:|
+| 42 | trillian | 304,010,124 | 599.634984 / 658.304866 | 422.891014 / 472.194960 |
+| 43 | leto | 304,003,071 | 490.029455 / 549.317710 | 344.394313 / 393.541250 |
+| 44 | leeloo | 304,014,026 | 482.328019 / 539.995887 | 338.412332 / 388.006624 |
+
+Train is the cumulative native work counter. Wall spans the complete admitted trainer invocation including initialization, internal validation and checkpoint writes, not queueing, guard checks or external evaluation. These are costs, not kernel benchmarks. MT44 here is exclusively the new independent run (guard exit 0 at 17:39:02 CET). Its [disposition](p_e24_disposition.json) pins the guard, idle observations, fit and terminal `d5880d6b3a88e887055a5bb0d77657dc9c52c81de533d598741f3b6185f86e57`. The interrupted work above is additional cost.
+
+Internal VALID and loss traces document the fit only. The comparison with archived controls requires independent DEV scoring, the paired residual analysis and physical checks; a complete training receipt is not a qualification.
+
 ## Reproduction
 
 Use a new private sibling of `loup-f3r-mt-e72`; this study uses `/mnt/homes/zwingel/loup-f3r-p-e24`. Reuse the archived MT72 Python dependencies with [p_transfer.py](../../tools/loup_f3r_screen/p_transfer.py) and [s29_bridge.py](../../tools/loup_f3r_screen/s29_bridge.py). Link `source.tar`, `src86` and `src89` to the immutable `loup-f3r-kernel/recipe` package and `census.json` to the signed MT24 census. Create private `pending`, `runs`, temporary and cache directories, export HOME, TMPDIR and caches beneath the study root, and use one BLAS/OpenMP thread. Full input hashing precedes and follows the runs; compare resolved NFS identities before and after each fit.

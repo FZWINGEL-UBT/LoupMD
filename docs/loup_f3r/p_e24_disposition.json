@@ -1,0 +1,8 @@
+{
+  "amendment": "31183e03afcdeaffca2402f93b8c7dfb5d2a624db8d1c59e7e996d83ced2ec59",
+  "status": "admitted; partial attempt excluded",
+  "fit_sha256": "2be13e1854ac2333cfc7ec9b4f4be1ccf45456de28a6c9f1178c0f20edb58a88",
+  "final": "d5880d6b3a88e887055a5bb0d77657dc9c52c81de533d598741f3b6185f86e57",
+  "idle": "4868390571f82e687a7cdbaba82d324a83d01d342468dc43cf2d34a45ff60180",
+  "guard": "a47ce847a1eb1f74059bd75850e59e17fb7899549b7cd09cb4b1224c7538a48c"
+}
