@@ -1,0 +1,31 @@
+{
+  "anchor": "6ff2327d5a68db4dc6fcc8f562415a55b1a40dcb87721a3fdfe55778352a00ea",
+  "completed": {
+    "B-C-16384-42": "41778e9790b1dc589ecda1999afac1a02437837fd9496ffa785e2ec5ffc6b658",
+    "B-P-16384-42": "8d666b6f99ada99f3a0391c2d7d5e7a907ac25d2d9b5a7366d3843e357a87806",
+    "B-W-16384-42": "08bc72481d082ed4830d3d61781e303c248d3d0859a8e3d3b95a14f5471f6744",
+    "S-C-16384-42": "2113a16fb1112e3164fcb8a66d46565034fb2134a972fd3a2fb1716d362aa8e7",
+    "S-P-16384-42": "b1d8d8155a1dbeb5c274a7ed450697e2f47459d662047a01cf6163af49f8247a",
+    "S-R-16384-42": "c662e005d5de137533539efae501adea7e1bbd69f31bfb63a66d1e26b703a32c",
+    "S-W-16384-42": "d586ec2a5fa150c0ca49066c0bfd73452be44840a5e557e3a45ccc361944e869"
+  },
+  "gpu": "NVIDIA RTX A4000, GPU-8f056f89-02be-37bf-5878-3fcf27e6828e, 595.99.02, 8.6",
+  "pending": [
+    "B-R-16384-42",
+    "B-N-16384-42",
+    "S-N-16384-42",
+    "S-O-16384-42",
+    "B-O-16384-42",
+    "B-A-16384-42",
+    "S-A-16384-42",
+    "S-X-16384-42",
+    "B-X-16384-42"
+  ],
+  "prepared": "5ee8bbcb26c2f85653f01bb622a2ef0a5ee94a5abfc9c88f847e8b6a4e385ef8",
+  "runner": "31bdf15d10a27a68341fa228e4689ee104a5f5bfb4f3d4d3806800af3f094552",
+  "starts": {
+    "B": "8cb02b4444f0fa0b2d1a20f9835a3760915f21a570d5ab9142918a192f9393bf",
+    "S": "4f4a2c7a372f0ad2cf5f618110fe37e4d9ffe64638c5a90041459660e6413fd7"
+  },
+  "stop": "Strict inter-cell PID check exited 75 before B-R"
+}

@@ -32,3 +32,9 @@ The [runner](../../tools/loup_f3r_screen/ceiling.py) expects a new private `/mnt
 1. CPU `prepare DATA PIN SUMS QA` binds the TRAIN manifest, Git revision, native package checksum list, native QA receipt and independently replayed training permutations.
 2. Only after explicit authorization, launch `run PREPARED SIZE SEED HOST GPU` through the owner GPU guard. `GPU` is the complete approved model, UUID, driver and compute capability. A group uses one device and one reservation; fresh idle, PID and memory checks must pass. No automatic retries. Each fit records native commands, logs, checkpoints and predictions in `runs/ARCH-RECIPE-SIZE-SEED`. Only 16,384-frame B/C and B/P also record the per-frame energy residual alongside existing force inference.
 3. CPU `report PREPARED` verifies all 72 full fit receipts against the frozen design before issuing `results/ceiling.json`. Raw data, models and predictions stay on the private workstation filesystem.
+
+### Between-cell reservation boundary
+
+[Original admission](ceiling.prepared.json) · [Frozen completed prefix and pending cells](ceiling.continuation.json) · [Restricted continuation](../../tools/loup_f3r_screen/ceiling_continue.py)
+
+The 16,384-frame seed 42 group yielded after seven complete fits when another compute process appeared. No eighth cell had started. Keep those seven untouched: the continuation verifies every recorded file, the original shared anchor and the initial B and S checkpoints. It admits only the nine unused names, on the same physical device after a new exclusive release. It does not resume a model, rerun a completed cell or alter the training order. Verify with CPU `prepare`, then only with authorization use guarded `run --release SHA` with the continuation receipt digest. Wall time across this reservation boundary is not a paired measure.
