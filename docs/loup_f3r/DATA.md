@@ -1285,3 +1285,65 @@ done
 CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" score "$@"
 CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" verify "$@"
 ```
+
+### MT result: lower OMat24 energy error, higher force errors
+
+At equal updates, MT had higher force RMSE **and** MAE than BT on all
+four masks in each seed. The OMat24 energy comparison went the other way
+in every seed. This tests the MIRAP-S implementation on the local T recipe,
+not the paper's training results or the effect of changing optimizers.
+
+[DEV receipt](mt_development_e24.json), SHA-256
+`2126eefec976b248b4ee9cea524f48167dbdc6a5acd09789ae317fddc0bd2673`
+(score and fresh CPU replay identical). [Training report](MT.md)
+`98ad127eaf54…`, native `da894189d2…`, evaluator `d07e6529f8`.
+The four-way audit verified the signed draws, graph exception, one host
+change and terminal checkpoint identities. On guarded trillian (RTX A4000)
+we reused all nine control E24 predictions and evaluated three MT EMAs plus
+nine earlier control EMAs. Native full-head forces agreed with the CSV
+reduction within the evaluator's 0.0055 meV/Å tolerance.
+
+E24 component force errors (meV/Å), pooled across seeds 42/43/44.
+Brackets are conditional 95% paired formula limits. The receipt gives
+per-seed values and both intervals for all contrasts.
+
+| Mask | MT RMSE / MAE | MT − BT RMSE | MT − BT MAE | ΔRMSE vs CT / RT |
+|---|---:|---:|---:|---:|
+| General | 214.30 / 136.78 | +11.80 [9.88, 13.63] | +7.28 [6.42, 8.12] | +14.11 / +8.26 |
+| Rare | 353.91 / 243.42 | +18.66 [12.02, 25.90] | +13.94 [10.18, 17.81] | +20.70 / +12.71 |
+| Low | 158.39 / 82.60 | +19.58 [4.69, 37.68] | +8.99 [5.83, 12.27] | +18.52 / +10.08 |
+| Validation low | 107.09 / 58.09 | +5.40 [−0.61, 11.03] | +5.20 [2.40, 7.87] | +3.50 / −2.08 |
+| MatPES all | 160.76 / 86.38 | +19.33 [5.92, 35.64] | +9.44 [6.40, 12.44] | +18.93 / +11.08 |
+| OMat24 all | 242.59 / 153.86 | +12.58 [10.86, 14.41] | +7.97 [7.20, 8.79] | +14.99 / +8.97 |
+
+Low RMSE is sensitive to individual formulas: MT−BT is +31.21/+10.02/+16.90
+by seed; omitting one formula ranges from +11.51 to +22.26 pooled. The
+validation-low RMSE interval includes zero despite three positive changes.
+
+| Full-head E24 RMSE | MT | Δ vs BT | Δ vs CT | Δ vs RT |
+|---|---:|---:|---:|---:|
+| MatPES energy (meV/atom) | 104.812 | +6.352 | +7.236 | +0.632 |
+| MatPES stress (meV/Å³) | 8.287 | −1.340 | −0.207 | −7.179 |
+| OMat24 energy (meV/atom) | 76.030 | −19.401 | −20.351 | −20.305 |
+| OMat24 stress (meV/Å³) | 80.619 | −0.713 | −0.724 | −0.804 |
+
+**Native time sensitivity.** Cells give epoch / attained seconds (% of
+that seed's budget). MT reached E24 first. Each earlier control's next
+saved epoch exceeded the budget. The receipt includes those boundaries,
+terminal train and wall times. MT descriptor preparation added
+15.72/15.89/16.23 s to wall time outside these clocks.
+
+| Seed | BT | CT | RT | MT |
+|---|---:|---:|---:|---:|
+| 42 | 16 / 402.65 (95.2%) | 15 / 398.08 (94.2%) | 18 / 403.40 (95.4%) | 24 / 422.81 (100%) |
+| 43 | 16 / 327.43 (94.7%) | 16 / 344.20 (99.6%) | 18 / 330.94 (95.8%) | 24 / 345.61 (100%) |
+| 44, crossed devices only | 17 / 343.55 (99.1%) | 16 / 338.11 (97.5%) | 19 / 342.34 (98.8%) | 24 / 346.62 (100%) |
+
+On the **two same-device pairs** (42/43), the general/rare/low/validation-low
+MT−BT RMSE changes at E24 are +11.51/+22.58/+20.90/+4.57. At the common
+budgets they are **+5.61 [3.59, 7.58] / +10.01 [0.56, 20.15] /
++14.01 [−3.64, 35.20] / −1.52 [−9.10, 5.20]**. Thus the general and
+rare gaps narrow but remain positive even against the earlier BT endpoints.
+The low RMSE contrasts at these budgets do not resolve. This comparison
+uses historical controls with fewer updates and less annealing; it does
+not measure accuracy at exactly equal wall time or establish an MD speed.
