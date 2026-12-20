@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Full mixed T24, C only. Reuse signed older residuals; no control inference."""
 import argparse
+import json
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -141,6 +142,12 @@ def main():
         require(proof_m==med['proof'] and checks_m==med['checks'],'different archived M predictions')
         extra.update(medium=M_GAP,build=args.build)
     if args.stage=='score':
+        if args.facto:
+            log = Path('guard.log')
+            before,inside = (json.loads(line) for line in log.read_text().splitlines() if line.startswith('{'))
+            require(before==inside and inside['host']=='leto' and inside['sm']=='89' and
+                    inside['binaries']['loup_f_forces']==digest(inputs[0]),'different FT dispatch')
+            extra.update(runtime=inside,guard=digest(log))
         proof,checks = predictions(trial,Path.cwd(),vars(args),inputs,ref,original,errors[-1])
     effects = {k:w+(0,)*(n-len(w)) for k,w in CONTRASTS.items() if len(w)<=n}
     result = paired(ARMS[:n],errors[:,:,order],sites[order],contrasts=effects)

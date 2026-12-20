@@ -101,8 +101,17 @@ def predict(args,driver,models,*,panels=PANELS):
     dest = Path(f'predictions{args.epochs}')
     dest.mkdir(exist_ok=True)
     pinned(old.GUARD,'4a0dd66cf3efb9ea40f134ca72a54ba8c2739a70735104759d01bd8c50df91e2')
-    cmd = ['python3','-B',old.GUARD,'bash','-eC','-c',
-           'while (( $# )); do "$1" "$2" omat24 "$3" >"$4" 2>"$5"; shift 5; done','terminal']
+    cmd = ['python3','-B',old.GUARD]
+    if getattr(args,'facto',False):
+        src = HOME/'loup-f3r-facto-e24/src89'
+        require(driver==src/'tools/loup_f_gate1/bin/loup_f_forces','different FT prediction driver')
+        loader = pinned(src.parent/'tools/loup_f3r_screen/facto_loader.py',
+                        '22a842eb910a30fc2b06a0144e1054164e1e26932c8d16b07c57d2e42cc86241')
+        verify = [sys.executable,'-B',loader,'89',src]
+        subprocess.run(verify,check=True)
+        cmd.extend([*verify,'--'])
+    cmd.extend(['bash','-eC','-c',
+                'while (( $# )); do "$1" "$2" omat24 "$3" >"$4" 2>"$5"; shift 5; done','terminal'])
     outputs = {}
     for name,model in models.items():
         for label,xyz in panels.items():

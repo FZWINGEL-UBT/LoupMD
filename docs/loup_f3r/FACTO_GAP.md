@@ -1,5 +1,12 @@
 # FACTO-S reconstruction: matched fit and transfer on mixed T24
 
+**Runtime.** Use the [same QA library environment](FACTO_RUN.md#runtime-admission-amendment-before-scoring)
+for all three terminal calls. The FT prediction runner verifies the pinned
+`facto_loader.py` before and inside the single owner guard. Keep the
+combined console output in a fresh `guard.log` with pipeline failures
+propagated; the score binds its digest and requires matching loader evidence.
+For earlier comparisons that pin the previous reader, use revision `03475886da`.
+
 ## Fixed diagnostic
 
 Compare the [FACTO-S reconstruction](https://arxiv.org/abs/2611.03276v2) with MIRAP-M first (F−M), then V44 and MIRAP-S (F−B, F−S). Use the same signed [2,046 development–TRAIN pairs](MEDIUM_GAP.md), 27,721 sites per side, and all three seeds. No new labels, rematching, new strata, control inference, P objective, intermediate predictions or extended training. This is separate from the [nested diagnostic](FACTO_RUN.md), not a claim about official weights, ACKS2, locked tests or equal cost.
