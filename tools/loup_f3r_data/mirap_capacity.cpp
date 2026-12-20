@@ -152,10 +152,15 @@ void support(vector<Row>& data) {
              <<packed<<' '<<inner<<' '<<peak.n<<' '<<peak.e<<' '<<peak.a<<std::endl;
 }
 
-void replay(const vector<Row>& data,const string& proof) {
+void replay(const vector<Row>& data,const string& proof,U horizon) {
     std::ofstream out("epochs.csv");
     out<<"seed,epoch,draw,uid_fnv,parent_fnv,low_fnv,slot_fnv,atoms,s1_edges,s2_edges,angular_edges,edges,angular_fp32,radial_fp32,"
           "max_batch_atoms,max_batch_s1_edges,max_batch_s2_edges,max_batch_angular_edges,max_batch_edges,unique_frames,sum_w,sum_nw\n";
+    // Keep E24's running totals in presentation order. Check the original
+    // per-block reductions separately, before a long sum loses low bits.
+    const char* names[]={"matpes","ordinary","add3","add5","protected_static","protected_dynamics"};
+    std::ofstream dose("dose.csv");
+    dose<<"seed,epoch,block,frames,atoms,sum_w,sum_nw\n"<<std::setprecision(17);
     vector<U> order(Draws);
     for(U seed:{42,43,44}) {
         std::ifstream in(proof+"/T-"+std::to_string(seed)+".bin",std::ios::binary);
@@ -163,10 +168,11 @@ void replay(const vector<Row>& data,const string& proof) {
         Count atoms=0,outer=0,inner=0,old=0,a32=0,r32=0;
         double mass=0,weighted=0;
         U distinct=0;
-        for(U ep=1;ep<=24;++ep) {
+        for(U ep=1;ep<=horizon;++ep) {
             require(bool(in.read(reinterpret_cast<char*>(order.data()),Draws*sizeof(U))),"short T schedule");
             Count draw=Basis,uid=Basis,parent=Basis,slot=Basis,low=Basis;
             Peak peak;
+            struct Mass { U frames=0,n=0; double w=0,nw=0; } by_block[6];
             for(U b=0;b<Draws;b+=Batch) {
                 Peak batch;
                 for(U j=b;j<b+Batch;++j) {
@@ -179,10 +185,17 @@ void replay(const vector<Row>& data,const string& proof) {
                     if(!seen[i]) ++distinct;
                     seen[i]=ep;
                     batch.add(r); a32+=r.angular32; r32+=r.radial32;
-                    mass+=r.weight; weighted+=double(r.weight)*r.n;
+                    double nw=double(r.weight)*r.n;
+                    mass+=r.weight; weighted+=nw;
+                    auto& m=by_block[i<Mat?0:i<Base?1:i<Base+980839?2:i<Tail?3:i<N-65536?4:5];
+                    ++m.frames; m.n+=r.n; m.w+=r.weight; m.nw+=nw;
                 }
                 atoms+=batch.n; outer+=batch.e; inner+=batch.a; old+=batch.old;
                 peak.take(batch);
+            }
+            for(U k=0;k<6;++k) {
+                auto& m=by_block[k];
+                dose<<seed<<','<<ep<<','<<names[k]<<','<<m.frames<<','<<m.n<<','<<m.w<<','<<m.nw<<'\n';
             }
             out<<seed<<','<<ep<<std::hex<<std::setfill('0');
             for(auto h:{draw,uid,parent,low,slot}) out<<','<<std::setw(16)<<h;
@@ -191,7 +204,8 @@ void replay(const vector<Row>& data,const string& proof) {
         }
         require(distinct==4681912,"missing eligible T rows");
     }
-    out.close(); require(out.good(),"incomplete replay");
+    dose.close(); out.close();
+    require(dose.good() && out.good(),"incomplete replay");
 }
 
 void boundary_test() {
@@ -207,12 +221,13 @@ void boundary_test() {
 
 int main(int argc,char** argv) {
     static_assert(__BYTE_ORDER__==__ORDER_LITTLE_ENDIAN__);
-    require(argc==4,"usage: mirap_capacity G M5 PROOF");
+    require(argc==5 && (string(argv[4])=="24" || string(argv[4])=="72"),
+            "usage: mirap_capacity G M5 PROOF {24|72}");
     boundary_test();
     vector<Row> data(N);
     identities(data,argv[1],0,Mat);
     identities(data,argv[2],Mat,N);
     geometry(argv[2],data);
     support(data);
-    replay(data,argv[3]);
+    replay(data,argv[3],std::stoul(argv[4]));
 }
