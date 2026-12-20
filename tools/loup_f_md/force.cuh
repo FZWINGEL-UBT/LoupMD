@@ -61,9 +61,9 @@ inline int read_checkpoint(const std::string& path, const std::string& head, Che
     const auto& c = ck.cfg;
     const bool local = c.p_dim == 0 && c.sw_mode == SW_NONE;
     const bool pair = c.p_dim == 14 && (c.sw_mode == SW_ARITH || c.sw_mode == SW_PROD);
-     require((c.mirap_s || c.s1_kind == 1 || c.valid_wide()) && (c.s1_regime == 0 || c.s1_regime == 1) && (local || pair) &&
+     require((c.mirap() || c.s1_kind == 1 || c.valid_wide()) && (c.s1_regime == 0 || c.s1_regime == 1) && (local || pair) &&
             !c.coll_on && !c.tail_k, "requires S1-B Reg0/1 or S1-D/E/F Reg1, local or switched P14 without collective or tail");
-     require(c.H1 > 0 && c.H1 <= (c.mirap_s ? 128 : 64) && c.H_exp >= 0 && (c.H_exp <= 64 || warp_site_shape(c)) &&
+     require(c.H1 > 0 && (c.mirap() || c.H1 <= 64) && c.H_exp >= 0 && (c.H_exp <= 64 || warp_site_shape(c)) &&
             c.k2 >= 1 && c.k2 <= c.max_k2() &&
             (c.basis_r2 == 0 || c.basis_r2 == 1) &&
             c.rc1 > 0 && c.rc2 > 0 && c.scale > 0 && c.warp1 >= 0 && c.warp2 >= 0 &&
@@ -73,8 +73,8 @@ inline int read_checkpoint(const std::string& path, const std::string& head, Che
     require(std::memcmp(&c.off, &layout.off, sizeof(c.off)) == 0 &&
             std::memcmp(&c.CG, &layout.CG, offsetof(LoupFConfig,mu1)-offsetof(LoupFConfig,CG)) == 0,
             "checkpoint parameter layout mismatch");
-    // V46 statistics belong to the vocabulary and are validated on load.
-    for (int k = 0; !c.mirap_s && k < c.D_in1; ++k)
+    // MIRAP statistics belong to the vocabulary and are validated on load.
+    for (int k = 0; !c.mirap() && k < c.D_in1; ++k)
         require(std::isfinite(c.mu1[k]) && std::isfinite(c.istd1[k]) && c.istd1[k] > 0, "bad standardization");
     const Vocab& v = ck.vocab;
     require(v.S == c.S && v.n_heads == c.n_heads && int(v.e0.size()) == v.S*v.n_heads,
@@ -336,7 +336,7 @@ struct Potential {
         std::vector<int> order(N);
         std::iota(order.begin(),order.end(),0);
         index.upload(order);
-        if (c.mirap_s) {
+        if (c.mirap()) {
             // S3-S5 and S15 (Wu et al., arXiv:2612.16718): specialize to
             // this immutable composition once, before graph capture.
             S=c.S;
@@ -345,14 +345,17 @@ struct Potential {
             for (int a:fr.sp) e0+=ck.vocab.e0[fr.head_id*S+a];
             core.upload(ZblTable(3,ck.vocab).pairs);
             mirap_stats.upload(std::vector<float>(ck.vocab.mirap_stats.begin(),ck.vocab.mirap_stats.end()));
-            mirap_merged.reserve(mirap::merged_size);
-            coeff1.reserve(S*9*24);
-            env.reserve(size_t(N)*100); grad.reserve(size_t(N)*100); x.reserve(size_t(N)*119);
+            env.reserve(size_t(N)*c.M1); grad.reserve(size_t(N)*c.M1); x.reserve(size_t(N)*c.D_in1);
             e1.reserve(N); f1.reserve(N);
             energy.reserve(1); forces.reserve(3*N); W.reserve(6); min_r2.reserve(N);
-            const mirap::Layout layout(S,c.n_heads);
-            mirap::compile_moments<false,float>(S,params.p,nullptr,coeff1.p,nullptr);
-            mirap::prepare_fixed<float>(N,S,c.n_heads,active.p,params.p+layout.fit,mirap_merged.p);
+            mirap::dispatch(c.mirap_m,[&](auto tier) {
+                constexpr bool M=decltype(tier)::value;
+                const mirap::Layout layout(S,c.n_heads,M);
+                mirap_merged.reserve(mirap::fitting::merged_size<M>);
+                coeff1.reserve(S*mirap::Tier<M>::coeffs);
+                mirap::compile_moments<false,float,M>(S,params.p,nullptr,coeff1.p,nullptr);
+                mirap::prepare_fixed<float,M>(N,S,c.n_heads,active.p,params.p+layout.fit,mirap_merged.p);
+            });
             CUDA_CHECK_THROW(cudaGetLastError());
             return;
         }
@@ -535,16 +538,19 @@ struct Potential {
         };
         Geometry g1=geometry(c.rc1,c.warp1,coeff1.p),g2=geometry(c.rc2,c.warp2,coeff2.p);
         g1.shell_phase=c.shell_phase;
-        if (c.mirap_s) {
-            const mirap::Layout layout(S,c.n_heads);
+        if (c.mirap()) {
             energy.zero(1,st); W.zero(6,st);
             geometry_core<<<groups,128,0,st>>>(N,cell,row,col,shifts,pos,g1,core.p,c.zbl_on,energy.p,forces.p,W.p,min_r2.p);
-            mirap::moments_md<false>(N,active.p,row,col,vec.p,coeff1.p,env.p,nullptr,nullptr,nullptr,st);
-            mirap::descriptor<false,float,float>(N,params.p+layout.desc,env.p,nullptr,x.p,nullptr,st);
-            mirap::fit<true,float,float>(N,1,S,c.n_heads,active.p,nullptr,heads.p,nullptr,
-                params.p+layout.fit,mirap_stats.p,x.p,e1.p,nullptr,nullptr,mirap_merged.p,nullptr,st);
-            mirap::descriptor<true,float,float>(N,params.p+layout.desc,env.p,grad.p,x.p,nullptr,st);
-            mirap::moments_md<true>(N,active.p,row,col,vec.p,coeff1.p,env.p,grad.p,f1.p,W.p,st);
+            mirap::dispatch(c.mirap_m,[&](auto tier) {
+                constexpr bool M=decltype(tier)::value;
+                const mirap::Layout layout(S,c.n_heads,M);
+                mirap::moments_md<false,M>(N,active.p,row,col,vec.p,coeff1.p,env.p,nullptr,nullptr,nullptr,st);
+                mirap::descriptor<false,float,float,M>(N,params.p+layout.desc,env.p,nullptr,x.p,nullptr,st);
+                mirap::fit<true,float,float,M>(N,1,S,c.n_heads,active.p,nullptr,heads.p,nullptr,
+                    params.p+layout.fit,mirap_stats.p,x.p,e1.p,nullptr,nullptr,mirap_merged.p,nullptr,st);
+                mirap::descriptor<true,float,float,M>(N,params.p+layout.desc,env.p,grad.p,x.p,nullptr,st);
+                mirap::moments_md<true,M>(N,active.p,row,col,vec.p,coeff1.p,env.p,grad.p,f1.p,W.p,st);
+            });
             finish_force<<<blocks,128,0,st>>>(N,e1.p,nullptr,f1.p,nullptr,e0,energy.p,forces.p);
             CUDA_CHECK_THROW(cudaGetLastError());
             return;

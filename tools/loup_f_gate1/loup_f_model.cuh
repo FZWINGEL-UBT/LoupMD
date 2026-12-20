@@ -206,7 +206,9 @@ struct LoupFConfig {
     alignas(double) int ace_backbone = 0; // V44: dense products before V42 joint exchange
     alignas(double) int ace_high = 0; // V45: mixed octupole and hexadecapole orientations
     alignas(double) int mirap_s = 0; // V46: standalone MIRAP-S; no packet or Loup features
-    static LoupFConfig mirap_config(const Vocab&);
+    alignas(double) int mirap_m = 0; // V47: separate degree-four tier, same conventions
+    bool mirap() const { return mirap_s || mirap_m; }
+    static LoupFConfig mirap_config(const Vocab&,bool medium=false);
     void finalize_mirap();
     bool valid_mirap() const;
     static constexpr int ace_ranks=16, ace_width=34, ace_features=ace_ranks*8;
@@ -496,6 +498,7 @@ struct LoupFConfig {
     }
     bool joint_bank() const { return message_pass==8 || (ordered && message_pass); }
     const char* checkpoint_magic() const {
+        if (mirap_m) return "LOUPFV47";
         if (mirap_s) return "LOUPFV46";
         if (ace_high) return "LOUPFV45";
         if (ace_backbone) return "LOUPFV44";
@@ -534,7 +537,8 @@ struct LoupFConfig {
                zbl_on == 2 ? "LOUPFV4" : "LOUPFV3";
     }
     static size_t checkpoint_size(uint32_t version) {
-        return version >= 46 ? sizeof(LoupFConfig) : version >= 45 ? offsetof(LoupFConfig,mirap_s) :
+        return version >= 47 ? sizeof(LoupFConfig) : version >= 46 ? offsetof(LoupFConfig,mirap_m) :
+               version >= 45 ? offsetof(LoupFConfig,mirap_s) :
                version >= 44 ? offsetof(LoupFConfig,ace_high) :
                version >= 43 ? offsetof(LoupFConfig,ace_backbone) :
                version >= 42 ? offsetof(LoupFConfig,angular_transport) :
@@ -563,7 +567,7 @@ struct LoupFConfig {
     }
 
     void finalize_layout() {
-        if (mirap_s) return finalize_mirap();
+        if (mirap()) return finalize_mirap();
         if (s1_kind == 0) {
             CG=1; R0=8; R1=6; R2=4; R3=4; R4=2; RTOT=24; OFF1=8; OFF2=26; OFF3=46; OFF4=74; M1=92;
         } else if (s1_kind == 1 || wide()) {
@@ -4132,18 +4136,21 @@ public:
             LFG1_CUDA_CHECK(cudaMalloc(&p, std::max<size_t>(1, cnt) * sizeof(E)));
         };
         al(d_E, cap_B); al(d_F, 3 * cap_N); al(d_W6, 6 * cap_B); al(d_hatE_r, cap_B);
-        if (!cfg.mirap_s) {
+        if (!cfg.mirap()) {
             al(d_G1, (size_t)cap_N * cfg.M1 * cfg.CG); al(d_hG1, (size_t)cap_N * cfg.M1 * cfg.CG);
         } else {
             // Real and Dual pass are disjoint in time. Keep only the larger
             // representation. No radial or angular per-edge training tape.
-            al(d_mirap_q,size_t(cap_N)*119);
-            al(d_mirap_merged,size_t(cap_B)*mirap::merged_size);
-            if (d_gP) al(d_mirap_tape,size_t(cap_N)*512);
-            if (!d_table) al(d_table,cfg.S*9*24);
-            if (d_gP && !d_gtable) al(d_gtable,cfg.S*9*24);
+            al(d_mirap_q,size_t(cap_N)*cfg.D_in1);
+            mirap::dispatch(cfg.mirap_m,[&](auto tier) {
+                constexpr bool M=decltype(tier)::value;
+                al(d_mirap_merged,size_t(cap_B)*mirap::fitting::merged_size<M>);
+                if (d_gP) al(d_mirap_tape,size_t(cap_N)*mirap::fitting::tape_size<M>);
+                if (!d_table) al(d_table,cfg.S*mirap::Tier<M>::coeffs);
+                if (d_gP && !d_gtable) al(d_gtable,cfg.S*mirap::Tier<M>::coeffs);
+            });
             if (!d_mirap_stats) {
-                al(d_mirap_stats,238);
+                al(d_mirap_stats,2*cfg.D_in1);
                 upload_mirap_stats();
             }
         }
@@ -4182,7 +4189,7 @@ public:
         cfg.n_heads = v.n_heads;
         for (int s = 0; s < v.S; ++s) { cfg.sp_z[s] = v.sp_z[s]; cfg.sp_lmax[s] = v.sp_lmax[s]; }
         cfg.finalize_layout();
-        if (!cfg.mirap_s) upload_gaunt_tables(use_site_warp() ? cfg.K1 : 0,cfg.extra_gaunt,cfg.s1_kind);
+        if (!cfg.mirap()) upload_gaunt_tables(use_site_warp() ? cfg.K1 : 0,cfg.extra_gaunt,cfg.s1_kind);
         if (cfg.shell_phase>=2) upload_shell_radii();
 
         LFG1_CUDA_CHECK(cudaMalloc(&d_P,   (size_t)cfg.off.total * sizeof(Real)));
@@ -4191,7 +4198,7 @@ public:
     }
 
     static std::vector<Real> initial_weights(const LoupFConfig& cfg, uint64_t seed, double pair_noise) {
-        if (cfg.mirap_s) return mirap::initial<Real>(cfg.S,cfg.n_heads,seed);
+        if (cfg.mirap()) return mirap::initial<Real>(cfg.S,cfg.n_heads,seed,cfg.mirap_m);
         std::vector<Real> hP(cfg.off.total, Real(0));
         Rng64 rng(seed);
         auto fill = [&](int off, int cnt, double sc) {
@@ -4514,8 +4521,8 @@ public:
                 opt.add_soap_block(pid, (long)b * rows * cols, rows, cols);
         };
 
-        if (cfg.mirap_s) {
-            mirap::register_groups(cfg.S,cfg.n_heads,reg_soap,reg_adam);
+        if (cfg.mirap()) {
+            mirap::register_groups(cfg.S,cfg.n_heads,reg_soap,reg_adam,cfg.mirap_m);
             opt.finalize();
             return;
         }
@@ -4789,52 +4796,66 @@ public:
     }
 
     void upload_mirap_stats() {
-        if (vocab.mirap_stats.size()!=238) throw std::runtime_error("MIRAP-S: missing S12 statistics");
-        Real stats[238];
-        std::copy_n(vocab.mirap_stats.begin(),238,stats);
-        LFG1_CUDA_CHECK(cudaMemcpy(d_mirap_stats,stats,sizeof(stats),cudaMemcpyHostToDevice));
+        const size_t count=2*cfg.D_in1;
+        if (vocab.mirap_stats.size()!=count) throw std::runtime_error("MIRAP: missing S12 statistics");
+        Real stats[2*mirap::Tier<true>::dim];
+        std::copy_n(vocab.mirap_stats.begin(),count,stats);
+        LFG1_CUDA_CHECK(cudaMemcpy(d_mirap_stats,stats,count*sizeof(Real),cudaMemcpyHostToDevice));
+    }
+
+    void compile_mirap(const Real* p) {
+        mirap::dispatch(cfg.mirap_m,[&](auto tier) {
+            mirap::compile_moments<false,Real,decltype(tier)::value>(cfg.S,p,nullptr,d_table,nullptr);
+        });
     }
 
     // S5 -> S7..S11 -> S12..S15 and the complete pullback. The compiled
     // table is constant for all three calls of a step (including mixed).
     template<class T>
     void eval_mirap(const DevBatch<Real>& b,const Real* p,bool reverse,bool features_only) {
+        mirap::dispatch(cfg.mirap_m,[&](auto tier) {
+            eval_mirap_tier<T,decltype(tier)::value>(b,p,reverse,features_only);
+        });
+    }
+
+    template<class T,bool M>
+    void eval_mirap_tier(const DevBatch<Real>& b,const Real* p,bool reverse,bool features_only) {
         constexpr bool mixed=std::is_same_v<T,Dual<Real>>;
-        const mirap::Layout l(cfg.S,cfg.n_heads);
+        const mirap::Layout l(cfg.S,cfg.n_heads,M);
         T* a=reinterpret_cast<T*>(d_G1d);
         T* da=reinterpret_cast<T*>(d_hG1d);
         T* q=reinterpret_cast<T*>(d_mirap_q);
         const Real* u=mixed ? d_u_at : nullptr;
         const Real* U=mixed ? d_U_fr : nullptr;
-        mirap::moments<false,T,Real>(b,d_table,nullptr,u,U,a,nullptr,nullptr,nullptr);
-        mirap::descriptor<false,T,Real>(b.N,p+l.desc,a,nullptr,q,nullptr);
+        mirap::moments<false,T,Real,M>(b,d_table,nullptr,u,U,a,nullptr,nullptr,nullptr);
+        mirap::descriptor<false,T,Real,M>(b.N,p+l.desc,a,nullptr,q,nullptr);
         if (features_only) return;
         if constexpr (!mixed) LFG1_CUDA_CHECK(cudaMemsetAsync(d_E,0,b.B*sizeof(Real)));
         const T* de=mixed ? reinterpret_cast<T*>(d_hatEd) : reinterpret_cast<T*>(d_hatE_r);
-        mirap::fit<false,T,Real>(b.N,b.B,cfg.S,cfg.n_heads,b.atom_sp,b.atom_fr,b.fr_hd,b.fr_ptr,
+        mirap::fit<false,T,Real,M>(b.N,b.B,cfg.S,cfg.n_heads,b.atom_sp,b.atom_fr,b.fr_hd,b.fr_ptr,
             p+l.fit,d_mirap_stats,q,mixed ? nullptr : d_E,de,mixed ? d_gP+l.fit : nullptr,
             d_mirap_merged,reinterpret_cast<T*>(d_mirap_tape));
         if (!reverse) return;
-        mirap::descriptor<true,T,Real>(b.N,p+l.desc,a,da,q,mixed ? d_gP+l.desc : nullptr);
+        mirap::descriptor<true,T,Real,M>(b.N,p+l.desc,a,da,q,mixed ? d_gP+l.desc : nullptr);
         if constexpr (mixed) {
-            LFG1_CUDA_CHECK(cudaMemsetAsync(d_gtable,0,cfg.S*9*24*sizeof(Real)));
-            mirap::moments<true,T,Real>(b,d_table,d_gtable,u,U,a,da,nullptr,nullptr);
-            mirap::compile_moments<true,Real>(cfg.S,p,d_gP,d_table,d_gtable);
+            LFG1_CUDA_CHECK(cudaMemsetAsync(d_gtable,0,cfg.S*mirap::Tier<M>::coeffs*sizeof(Real)));
+            mirap::moments<true,T,Real,M>(b,d_table,d_gtable,u,U,a,da,nullptr,nullptr);
+            mirap::compile_moments<true,Real,M>(cfg.S,p,d_gP,d_table,d_gtable);
         } else {
             LFG1_CUDA_CHECK(cudaMemsetAsync(d_F,0,3*b.N*sizeof(Real)));
             LFG1_CUDA_CHECK(cudaMemsetAsync(d_W6,0,6*b.B*sizeof(Real)));
-            mirap::moments<true,T,Real>(b,d_table,nullptr,nullptr,nullptr,a,da,d_F,d_W6);
+            mirap::moments<true,T,Real,M>(b,d_table,nullptr,nullptr,nullptr,a,da,d_F,d_W6);
         }
     }
 
     void mirap_primal(const DevBatch<Real>& b,const Real* p,bool reverse,bool features_only) {
         ensure_scratch(b.B,b.N);
-        mirap::compile_moments<false,Real>(cfg.S,p,nullptr,d_table,nullptr);
+        compile_mirap(p);
         eval_mirap<Real>(b,p,reverse,features_only);
     }
 
     void eval_stage1(const DevBatch<Real>& batch, const Real* P_ptr, bool save_in1, bool features_only) {
-        if (cfg.mirap_s) return mirap_primal(batch,P_ptr,false,features_only);
+        if (cfg.mirap()) return mirap_primal(batch,P_ptr,false,features_only);
         if (batch.E1) prepare_s1_table(P_ptr);
         eval_prepared_stage1(batch,P_ptr,save_in1,features_only);
     }
@@ -4862,7 +4883,7 @@ public:
 
     // Primal evaluation: computes E[B], F[3*N], W6[6*B] using weights P_ptr (d_P or d_ema)
     void eval_primal(const DevBatch<Real>& batch, const Real* P_ptr, bool need_forces = true, bool save_in1 = false) {
-        if (cfg.mirap_s) return mirap_primal(batch,P_ptr,need_forces,false);
+        if (cfg.mirap()) return mirap_primal(batch,P_ptr,need_forces,false);
         eval_stage1(batch, P_ptr, save_in1, false);
 
         Real* packet=transport_packet<false,Real,Real>(cfg,batch,P_ptr,nullptr,nullptr,d_X,d_hG1,
@@ -4951,7 +4972,7 @@ public:
 
     // Fit Stage-1 invariant standardization stats (mu1, istd1) over a batch of training frames
     void fit_standardization(const DevBatch<Real>& batch) {
-        if (cfg.mirap_s) throw std::logic_error("MIRAP-S uses frozen train-only S12, not standard deviation");
+        if (cfg.mirap()) throw std::logic_error("MIRAP uses frozen train-only S12, not standard deviation");
         for (int k = 0; k < G1_MAX_IN1; ++k) { cfg.mu1[k] = 0.0; cfg.istd1[k] = 1.0; }
         eval_stage1(batch, d_P, true, true);
         std::vector<Real> h_in((size_t)batch.N * cfg.D_in1);
@@ -4973,7 +4994,7 @@ public:
 
     // Chunked standardization fit (handles 1,000+ frames without large VRAM scratch!)
     void fit_standardization_frames(const std::vector<Frame>& frames, int chunk_sz = 32) {
-        if (cfg.mirap_s) throw std::logic_error("MIRAP-S uses frozen train-only S12, not standard deviation");
+        if (cfg.mirap()) throw std::logic_error("MIRAP uses frozen train-only S12, not standard deviation");
         for (int k = 0; k < G1_MAX_IN1; ++k) { cfg.mu1[k] = 0.0; cfg.istd1[k] = 1.0; }
         if (frames.empty()) return;
         DevBatch<Real> chunk;
@@ -5037,7 +5058,7 @@ public:
             batch.fr_hd, delta_head, center_weight, objective, batch.labels());
 
         if (zero_grad) LFG1_CUDA_CHECK(cudaMemsetAsync(d_gP, 0, (size_t)cfg.off.total * sizeof(Real)));
-        if (cfg.mirap_s) return eval_mirap<Dual<Real>>(batch,d_P,true,false);
+        if (cfg.mirap()) return eval_mirap<Dual<Real>>(batch,d_P,true,false);
 
         LFG1_CUDA_CHECK(cudaMemsetAsync(d_G1d,  0, (size_t)batch.N * cfg.M1 * cfg.CG * sizeof(Dual<Real>)));
         if (batch.E1 > 0)
@@ -5190,7 +5211,8 @@ public:
               (ver == 43 && std::memcmp(magic, "LOUPFV43", 8) == 0) ||
               (ver == 44 && std::memcmp(magic, "LOUPFV44", 8) == 0) ||
               (ver == 45 && std::memcmp(magic, "LOUPFV45", 8) == 0) ||
-              (ver == 46 && std::memcmp(magic, "LOUPFV46", 8) == 0)))
+              (ver == 46 && std::memcmp(magic, "LOUPFV46", 8) == 0) ||
+              (ver == 47 && std::memcmp(magic, "LOUPFV47", 8) == 0)))
             return close_fail("ckpt: unsupported version in " + path);
         const size_t expected = LoupFConfig::checkpoint_size(ver);
         if (std::fread(&csz, sizeof(uint32_t), 1, fp) != 1 || csz != expected)
@@ -5201,8 +5223,8 @@ public:
             return close_fail("ckpt: truncated config in " + path);
         if (ver == 15 && lc.cutoff_order != 4)
             return close_fail("ckpt: invalid C4 cutoff order in " + path);
-        if (ver==46 && !lc.valid_mirap())
-            return close_fail("ckpt: invalid MIRAP-S architecture in " + path);
+        if (ver>=46 && !lc.valid_mirap())
+            return close_fail("ckpt: invalid MIRAP architecture in " + path);
         if ((ver==44 || ver==45) && (lc.ace_backbone!=1 || lc.ace_high!=(ver==45) || !lc.valid_site_joint()))
             return close_fail("ckpt: invalid ACE backbone layout in " + path);
         if (ver == 43 && !lc.valid_angular())
@@ -5273,8 +5295,8 @@ public:
             return close_fail("ckpt: invalid overlap bank layout in " + path);
         if (ver == 5 && (lc.private_width != 16 || lc.H1 != 64))
             return close_fail("ckpt: invalid element-private layout in " + path);
-        if (lc.zbl_on < 0 || lc.zbl_on > (ver==46 ? 3 : 2) ||
-            (ver!=46 && lc.s1_kind==6) || std::memcmp(magic,lc.checkpoint_magic(),8))
+        if (lc.zbl_on < 0 || lc.zbl_on > (ver>=46 ? 3 : 2) ||
+            (ver<46 && lc.s1_kind==6) || std::memcmp(magic,lc.checkpoint_magic(),8))
             return close_fail("ckpt: ZBL mode/version mismatch in " + path);
         if (lc.S < 1 || lc.S > G1_MAX_SP || lc.n_heads < 1 || lc.n_heads > G1_MAX_HEADS || lc.off.total <= 0)
             return close_fail("ckpt: invalid dimensions in " + path);
@@ -5314,17 +5336,18 @@ public:
         if (ne0 > 0 && std::fread(lv.e0.data(), sizeof(double), ne0, fp) != (size_t)ne0)
             return close_fail("ckpt: truncated e0 in " + path);
 
-        if (lc.mirap_s) {
+        if (lc.mirap()) {
             if (lv.S!=lc.S || lv.n_heads!=nh || ne0!=nh*lc.S ||
-                !std::all_of(lv.sp_lmax.begin(),lv.sp_lmax.end(),[](int l){return l==3;}) ||
+                !std::all_of(lv.sp_lmax.begin(),lv.sp_lmax.end(),[&](int l){return l==(lc.mirap_m?4:3);}) ||
                 !std::all_of(lv.e0.begin(),lv.e0.end(),[](double x){return std::isfinite(x);}))
-                return close_fail("ckpt: invalid MIRAP-S vocabulary in " + path);
-            lv.mirap_stats.resize(238);
-            if (std::fread(lv.mirap_stats.data(),sizeof(double),238,fp)!=238)
+                return close_fail("ckpt: invalid MIRAP vocabulary in " + path);
+            const size_t count=2*lc.D_in1;
+            lv.mirap_stats.resize(count);
+            if (std::fread(lv.mirap_stats.data(),sizeof(double),count,fp)!=count)
                 return close_fail("ckpt: truncated S12 statistics in " + path);
-            for (int i=0;i<238;++i) {
+            for (size_t i=0;i<count;++i) {
                 double x=lv.mirap_stats[i];
-                if (!std::isfinite(float(x)) || (i>=119 && !(float(x)>0)))
+                if (!std::isfinite(float(x)) || (i>=size_t(lc.D_in1) && !(float(x)>0)))
                     return close_fail("ckpt: invalid S12 statistics in " + path);
             }
         }
@@ -5341,7 +5364,7 @@ public:
             if (!std::isfinite(out.dP[k]) || !std::isfinite(out.dE[k]))
                 return close_fail("ckpt: non-finite weights in " + path);
         }
-        if (lc.mirap_s && std::fgetc(fp)!=EOF) return close_fail("ckpt: trailing MIRAP-S data in " + path);
+        if (lc.mirap() && std::fgetc(fp)!=EOF) return close_fail("ckpt: trailing MIRAP data in " + path);
         std::fclose(fp);
         out.cfg = lc;
         out.vocab = std::move(lv);
@@ -5349,8 +5372,8 @@ public:
     }
 
     bool save_ckpt(const std::string& path) const {
-        if (cfg.zbl_on < 0 || cfg.zbl_on > (cfg.mirap_s ? 3 : 2)) return false;
-        if (cfg.mirap_s && (!cfg.valid_mirap() || vocab.mirap_stats.size()!=238)) return false;
+        if (cfg.zbl_on < 0 || cfg.zbl_on > (cfg.mirap() ? 3 : 2)) return false;
+        if (cfg.mirap() && (!cfg.valid_mirap() || vocab.mirap_stats.size()!=size_t(2*cfg.D_in1))) return false;
         FILE* fp = std::fopen(path.c_str(), "wb");
         if (!fp) return false;
         auto wr = [&](const void* ptr, size_t sz, size_t cnt) -> bool {
@@ -5375,7 +5398,7 @@ public:
         int ne0 = (int)vocab.e0.size();
         ok = ok && wr(&ne0, sizeof(int), 1);
         if (ne0 > 0) ok = ok && wr(vocab.e0.data(), sizeof(double), ne0);
-        if (cfg.mirap_s) ok = ok && wr(vocab.mirap_stats.data(),sizeof(double),238);
+        if (cfg.mirap()) ok = ok && wr(vocab.mirap_stats.data(),sizeof(double),vocab.mirap_stats.size());
 
         std::vector<Real> hP(cfg.off.total), hE(cfg.off.total);
         LFG1_CUDA_CHECK(cudaMemcpy(hP.data(), d_P, (size_t)cfg.off.total * sizeof(Real), cudaMemcpyDeviceToHost));
@@ -5389,7 +5412,7 @@ public:
     }
 
     bool load_ckpt(const std::string& path, std::string* err_out = nullptr, const uint64_t* initial_seed = nullptr,
-                   bool grow_high = false, bool fresh_mirap = false) {
+                   bool grow_high = false, bool fresh_mirap = false, bool medium = false) {
         CkptData ck;
         if (!read_ckpt_file(path, ck, err_out)) return false;
         if (initial_seed) {
@@ -5401,7 +5424,7 @@ public:
             };
             if (!ck.cfg.valid_site_joint() || ck.cfg.ace_backbone || ck.cfg.freeze_s1 ||
                 ck.dP!=ck.dE || !initial()) {
-                if(err_out)*err_out=fresh_mirap ? "MIRAP-S requires unfrozen V42 epoch-zero metadata and matching seed" :
+                if(err_out)*err_out=fresh_mirap ? "MIRAP requires unfrozen V42 epoch-zero metadata and matching seed" :
                     "ACE growth needs the original unfrozen V42 epoch-zero weights and matching seed";
                 return false;
             }
@@ -5410,13 +5433,14 @@ public:
                 if (grow_high || v.S!=ck.cfg.S || v.n_heads!=ck.cfg.n_heads ||
                     int(v.e0.size())!=v.S*v.n_heads ||
                     !std::all_of(v.e0.begin(),v.e0.end(),[](double x){return std::isfinite(x);})) {
-                    if (err_out) *err_out="MIRAP-S: incomplete G vocabulary or incompatible growth";
+                    if (err_out) *err_out="MIRAP: incomplete G vocabulary or incompatible growth";
                     return false;
                 }
-                std::fill(v.sp_lmax.begin(),v.sp_lmax.end(),3);
-                v.mirap_stats.resize(238);
-                std::fill(v.mirap_stats.begin()+119,v.mirap_stats.end(),1.);
-                init(LoupFConfig::mirap_config(v),v,*initial_seed);
+                const auto c=LoupFConfig::mirap_config(v,medium);
+                std::fill(v.sp_lmax.begin(),v.sp_lmax.end(),medium?4:3);
+                v.mirap_stats.resize(2*c.D_in1);
+                std::fill(v.mirap_stats.begin()+c.D_in1,v.mirap_stats.end(),1.);
+                init(c,v,*initial_seed);
                 return true;
             }
             ck.cfg.ace_backbone=1;
@@ -5456,7 +5480,7 @@ public:
         auto fail = [&](const std::string& m) -> bool { if (err_out) *err_out = m; return false; };
         CkptData ck;
         if (!read_ckpt_file(path, ck, err_out)) return false;
-        if (ck.cfg.mirap_s || cfg.mirap_s) return fail("init_trunk: MIRAP-S has no Loup trunk");
+        if (ck.cfg.mirap() || cfg.mirap()) return fail("init_trunk: MIRAP has no Loup trunk");
         const LoupFConfig& sc = ck.cfg;
         if (inherited_bank) *inherited_bank = sc.overlap_bank != 0;
 

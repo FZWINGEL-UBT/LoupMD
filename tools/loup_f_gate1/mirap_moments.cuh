@@ -1,16 +1,29 @@
 #pragma once
 // Included inside loup_f_g1. Wu et al., arXiv:2612.16718, S1A (S2–S6),
-// Table S2 and Algorithm S1. MIRAP-S: one directed CSR including images,
+// Table S2 and Algorithm S1. MIRAP-S/M: one directed CSR including images,
 // two envelopes, no displacement rescaling or neighbour cap. Unlike S1,
 // MD gathers the two directed gradients together, without force atomics.
 namespace mirap {
 namespace moment {
-constexpr int stride=100, coeffs=9*24;
+template<bool M>
+struct Channels : Tier<M> {
+    static constexpr int pitch=Tier<M>::radial+Tier<M>::angular;
+    static constexpr int norm=Tier<M>::env-2, harmonics=M ? 24 : 15;
+    static constexpr int w=Tier<M>::angular;
+    __device__ static constexpr int width(int h) {
+        return w-(h<3 ? 0 : h<8 ? 2 : h<15 ? 4 : 6);
+    }
+    __device__ static constexpr int offset(int h) {
+        constexpr int l1=Tier<M>::radial,l2=l1+3*w,l3=l2+5*(w-2),l4=l3+7*(w-4);
+        return h<3 ? l1+h*w : h<8 ? l2+(h-3)*(w-2) :
+               h<15 ? l3+(h-8)*(w-4) : l4+(h-15)*(w-6);
+    }
+};
 
-// A species row consists of [k][16 radial | 8 angular]. One thread per
+// A species row consists of [k][radial | angular]. One thread per
 // (species, channel) compiles the complete FiLM polynomial. The sender
 // alone chooses the row; neither the centre nor the head enters S4.
-template<int W,class R>
+template<class L,int W,class R>
 __global__ void compile(int S,const R* p,R* C) {
     int id=blockDim.x*blockIdx.x+threadIdx.x;
     if(id>=S*W)return;
@@ -24,13 +37,13 @@ __global__ void compile(int S,const R* p,R* C) {
         R z=(R(1)+gamma[id])*p[k*W+c]+(k==0 ? beta[id] : R(0));
         #pragma unroll
         for(int m=0;m<4;++m)z+=u[m]*v[k*4+m];
-        C[t*coeffs+k*24+c]=z;
+        C[t*L::coeffs+k*L::pitch+c]=z;
     }
 }
 
 // Evaluate chi as a squared half-angle sine to avoid 1+cos cancellation
 // at the cutoff. The same derivative drives force and directional tangents.
-template<int Cut,bool Slope,class T>
+template<class L,int Cut,bool Slope,class T>
 struct Basis {
     using R=typename ScalarOf<T>::type;
     T chi,value[9];
@@ -66,13 +79,13 @@ struct Basis {
     __device__ __forceinline__ T dot(const R* w) const {
         T z(0);
         #pragma unroll
-        for(int k=0;k<9;++k)z+=w[k*24]*value[k];
+        for(int k=0;k<9;++k)z+=w[k*L::pitch]*value[k];
         return z;
     }
     __device__ __forceinline__ R slope(const R* w) const {
         R z=0;
         #pragma unroll
-        for(int k=0;k<9;++k)z+=w[k*24]*der[k];
+        for(int k=0;k<9;++k)z+=w[k*L::pitch]*der[k];
         return z;
     }
 };
@@ -83,8 +96,11 @@ struct Basis {
 template<class R> struct Schmidt {
     static constexpr R a=R(1.73205080756887729353), b=R(.79056941504209483299),
                        c=R(3.87298334620741688518), d=R(.61237243569579452455);
+    // Degree four, |m|=1..4: sqrt(10)/4, sqrt(5)/4, sqrt(70)/4, sqrt(35)/8.
+    static constexpr R e=R(.79056941504209483299), f=R(.55901699437494742410),
+                       g=R(2.09165006633518886995), j=R(.73950997288745200532);
 };
-template<class T>
+template<bool M,class T>
 __device__ __forceinline__ void harmonics(T x,T y,T z,T* h) {
     using R=typename ScalarOf<T>::type;
     using S=Schmidt<R>;
@@ -96,8 +112,17 @@ __device__ __forceinline__ void harmonics(T x,T y,T z,T* h) {
     h[10]=S::d*y*(R(5)*zz-R(1)); h[11]=R(.5)*z*(R(5)*zz-R(3));
     h[12]=S::d*x*(R(5)*zz-R(1)); h[13]=(R(.5)*S::c)*z*(xx-yy);
     h[14]=S::b*x*(xx-R(3)*yy);
+    if constexpr(M) {
+        T t1=S::e*z*(R(7)*zz-R(3)),t2=S::f*(R(7)*zz-R(1));
+        T c2=xx-yy,s2=R(2)*xy;
+        h[15]=R(2)*S::j*s2*c2; h[16]=S::g*z*y*(R(3)*xx-yy);
+        h[17]=t2*s2; h[18]=t1*y;
+        h[19]=R(.125)*((R(35)*zz-R(30))*zz+R(3));
+        h[20]=t1*x; h[21]=t2*c2; h[22]=S::g*z*x*(xx-R(3)*yy);
+        h[23]=S::j*(c2*c2-s2*s2);
+    }
 }
-template<class R>
+template<bool M,class R>
 __device__ __forceinline__ void direction_grad(R x,R y,R z,const R* h,R* g) {
     using S=Schmidt<R>;
     R p=R(3)*S::b*(x*x-y*y),q=R(6)*S::b*x*y,t=S::d*(R(5)*z*z-R(1));
@@ -107,13 +132,20 @@ __device__ __forceinline__ void direction_grad(R x,R y,R z,const R* h,R* g) {
          +S::c*z*(x*h[9]-y*h[13]);
     g[2]=h[1]+S::a*(y*h[4]+x*h[6])+R(3)*z*h[5]+(R(7.5)*z*z-R(1.5))*h[11]
          +R(10)*S::d*z*(y*h[10]+x*h[12])+S::c*(x*y*h[9]+R(.5)*(x*x-y*y)*h[13]);
+    if constexpr(M) {
+        R zz=z*z,c2=x*x-y*y,s2=R(2)*x*y,c3=x*(x*x-R(3)*y*y),s3=y*(R(3)*x*x-y*y);
+        R t1=S::e*z*(R(7)*zz-R(3)),t2=R(2)*S::f*(R(7)*zz-R(1));
+        R t3=R(3)*S::g*z,t4=R(4)*S::j;
+        g[0]+=t1*h[20]+t2*(y*h[17]+x*h[21])+t3*(s2*h[16]+c2*h[22])+t4*(s3*h[15]+c3*h[23]);
+        g[1]+=t1*h[18]+t2*(x*h[17]-y*h[21])+t3*(c2*h[16]-s2*h[22])+t4*(c3*h[15]-s3*h[23]);
+        g[2]+=R(2.5)*z*(R(7)*zz-R(3))*h[19]+S::e*(R(21)*zz-R(3))*(y*h[18]+x*h[20])
+              +R(14)*S::f*z*(s2*h[17]+c2*h[21])+S::g*(s3*h[16]+c3*h[22]);
+    }
 }
 
 // One warp per atom. Four independent neighbour streams each carry eight
-// channels. The angular polynomial is evaluated once per channel for all
-// three degrees, whose widths are prefixes of 8. No edge feature tape.
-__device__ __forceinline__ int width(int h) {return h<3 ? 8 : h<8 ? 6 : 4;}
-__device__ __forceinline__ int offset(int h) {return h<3 ? 16+h*8 : h<8 ? 40+(h-3)*6 : 70+(h-8)*4;}
+// channels. In M only degrees 1,2 use channels beyond eight: handle
+// their short tails in the same lanes, reusing the geometry and bases.
 template<class T>
 __device__ __forceinline__ T streams(T v) {
     #pragma unroll
@@ -135,109 +167,144 @@ struct MD {
         return col[e];
     }
 };
-template<class T,class R,class Edges>
+template<bool M,class T,class R,class Edges>
 __global__ void accumulate(int n,const int* sp,const int* row,Edges edges,const R* C,T* a) {
+    using L=Channels<M>;
+    constexpr int H=L::harmonics,K=L::radial/8;
     int i=(blockIdx.x*blockDim.x+threadIdx.x)/32,lane=threadIdx.x%32,c=lane%8;
     if(i>=n)return;
-    T rad[2]={},ang[15]={},s0(0),sa(0);
+    T rad[K]={},ang[H+(M ? 8 : 0)]={},s0(0),sa(0);
     for(int e=row[i]+lane/8;e<row[i+1];e+=4) {
         T x,y,z;
         int j=edges.load(e,i,x,y,z);
         T r2=x*x+y*y+z*z;
         if(num_val(r2)<=0 || num_val(r2)>=36)continue;
         T r=num_sqrt(r2);
-        const R* w=C+sp[j]*coeffs+c;
-        Basis<6,false,T> phi(r);
+        const R* w=C+sp[j]*L::coeffs+c;
+        Basis<L,6,false,T> phi(r);
         s0+=phi.chi*phi.chi;
-        rad[0]+=phi.dot(w);rad[1]+=phi.dot(w+8);
+        #pragma unroll
+        for(int k=0;k<K;++k)rad[k]+=phi.dot(w+8*k);
         if(num_val(r2)<25) {
-            Basis<5,false,T> psi(r);
+            Basis<L,5,false,T> psi(r);
             sa+=psi.chi*psi.chi;
-            T amp=psi.dot(w+16),ir=T(1)/r,h[15];
-            harmonics(x*ir,y*ir,z*ir,h);
+            T amp=psi.dot(w+L::radial),ir=T(1)/r,h[H];
+            harmonics<M>(x*ir,y*ir,z*ir,h);
             #pragma unroll
-            for(int m=0;m<15;++m)ang[m]+=amp*h[m];
+            for(int m=0;m<H;++m)ang[m]+=amp*h[m];
+            if constexpr(M) {
+                if(c<L::angular-8) {
+                    T tail=psi.dot(w+L::radial+8);
+                    #pragma unroll
+                    for(int m=0;m<8;++m)ang[H+m]+=tail*h[m];
+                }
+            }
         }
     }
     s0=num_sqrt(streams(s0)+R(.25));sa=num_sqrt(streams(sa)+R(.25));
-    T* dst=a+size_t(i)*stride;
-    if(!lane){dst[98]=s0;dst[99]=sa;}
+    T* dst=a+size_t(i)*L::env;
+    if(!lane){dst[L::norm]=s0;dst[L::norm+1]=sa;}
     T inv0=T(1)/s0;
     #pragma unroll
-    for(int k=0;k<2;++k) {
+    for(int k=0;k<K;++k) {
         T v=streams(rad[k]);
         if(lane<8)dst[8*k+c]=v*inv0;
     }
     T inv=T(1)/sa;
     #pragma unroll
-    for(int m=0;m<15;++m) {
+    for(int m=0;m<H;++m) {
         T v=streams(ang[m]);
-        if(lane<width(m))dst[offset(m)+c]=v*inv;
+        if(lane<8 && c<L::width(m))dst[L::offset(m)+c]=v*inv;
+    }
+    if constexpr(M) {
+        #pragma unroll
+        for(int m=0;m<8;++m) {
+            T v=streams(ang[H+m]);
+            if(lane+8<L::width(m))dst[L::offset(m)+8+c]=v*inv;
+        }
     }
 }
 
 // Reverse A=B/s, s=sqrt(1/4+sum chi^2). Leave dE/dB and
 // (dE/ds_explicit - A·dE/dB)/s in the consumed MD moment buffer.
-template<class R>
+template<bool M,class R>
 __global__ void normalize_grad(int n,R* a,const R* da) {
+    using L=Channels<M>;
+    constexpr int d=L::norm;
     int i=(blockIdx.x*blockDim.x+threadIdx.x)/32,lane=threadIdx.x%32;
     if(i>=n)return;
-    R* v=a+size_t(i)*stride;
-    const R* g=da+size_t(i)*stride;
-    R inv0=R(1)/v[98],inva=R(1)/v[99],s0=0,sa=0;
-    for(int k=lane;k<98;k+=32) {
-        R h=g[k]*(k<16 ? inv0 : inva);
-        if(k<16)s0+=h*v[k];else sa+=h*v[k];
+    R* v=a+size_t(i)*L::env;
+    const R* g=da+size_t(i)*L::env;
+    R inv0=R(1)/v[d],inva=R(1)/v[d+1],s0=0,sa=0;
+    for(int k=lane;k<d;k+=32) {
+        R h=g[k]*(k<L::radial ? inv0 : inva);
+        if(k<L::radial)s0+=h*v[k];else sa+=h*v[k];
         v[k]=h;
     }
     s0=subwarp_sum(s0,0xffffffff,32);sa=subwarp_sum(sa,0xffffffff,32);
     __syncwarp(); // All lanes read both denominators before lane zero reuses them.
-    if(!lane){v[98]=(g[98]-s0)*inv0;v[99]=(g[99]-sa)*inva;}
+    if(!lane){v[d]=(g[d]-s0)*inv0;v[d+1]=(g[d+1]-sa)*inva;}
 }
 
 // Outgoing kernel for a directed row, or deterministic MD gather. The
 // reversed edge has Y_l(-u)=(-1)^l Y_l(u). Form its contribution in the
 // same u coordinates, including that parity in both radial and angular
 // derivatives. This shares the two bases, Y, and the direction pullback.
-template<bool Gather,class R,class Edges,class F,class W>
+template<bool Gather,bool M,class R,class Edges,class F,class W>
 __global__ void force(int n,const int* sp,const int* row,Edges edges,const R* C,
                       const R* grad,F* f,W* w6) {
     int i=(blockIdx.x*blockDim.x+threadIdx.x)/32,lane=threadIdx.x%32,c=lane%8;
     if(i>=n)return;
-    const R* gi=grad+size_t(i)*stride;
-    const R* ci=C+sp[i]*coeffs+c;
+    using L=Channels<M>;
+    constexpr int H=L::harmonics,d=L::norm;
+    const R* gi=grad+size_t(i)*L::env;
+    const R* ci=C+sp[i]*L::coeffs+c;
     R sum[3]={},w[6]={};
     for(int e=row[i]+lane/8;e<row[i+1];e+=4) {
         R x,y,z;
         int j=edges.load(e,i,x,y,z);
         R r2=x*x+y*y+z*z;
         if(r2<=0 || r2>=36)continue;
-        const R* gj=grad+size_t(j)*stride;
-        const R* cj=C+sp[j]*coeffs+c;
+        const R* gj=grad+size_t(j)*L::env;
+        const R* cj=C+sp[j]*L::coeffs+c;
         R r=num_sqrt(r2),ir=R(1)/r,ux=x*ir,uy=y*ir,uz=z*ir;
-        Basis<6,true,R> phi(r);
-        R dr=gi[c]*phi.slope(cj)+gi[c+8]*phi.slope(cj+8);
-        if constexpr(Gather)dr+=gj[c]*phi.slope(ci)+gj[c+8]*phi.slope(ci+8);
-        if(!c)dr+=(gi[98]+(Gather ? gj[98] : R(0)))*phi.chi*phi.dchi;
+        Basis<L,6,true,R> phi(r);
+        R di=0,dj=0;
+        #pragma unroll
+        for(int k=0;k<L::radial;k+=8) {
+            di+=gi[c+k]*phi.slope(cj+k);
+            if constexpr(Gather)dj+=gj[c+k]*phi.slope(ci+k);
+        }
+        R dr=di+dj;
+        if(!c)dr+=(gi[d]+(Gather ? gj[d] : R(0)))*phi.chi*phi.dchi;
         R du[3]={};
         if(r2<25) {
-            Basis<5,true,R> psi(r);
-            R h[15],dh[15],ai=psi.dot(cj+16),aj=Gather ? psi.dot(ci+16) : R(0);
-            harmonics(ux,uy,uz,h);
-            R di=0,dj=0;
+            Basis<L,5,true,R> psi(r);
+            R h[H],dh[H];
+            harmonics<M>(ux,uy,uz,h);
             #pragma unroll
-            for(int m=0;m<15;++m) {
-                int p=offset(m)+c;
-                R a=c<width(m) ? gi[p] : R(0);
-                R b=Gather && c<width(m) ? gj[p] : R(0);
-                if(m<3 || m>=8)b=-b;
-                di+=a*h[m];dj+=b*h[m];
-                dh[m]=ai*a+aj*b;
+            for(int k=0;k<L::angular;k+=8) {
+                if(c+k>=L::angular)continue;
+                const R* wi=cj+L::radial+k;
+                const R* wj=ci+L::radial+k;
+                R ai=psi.dot(wi),aj=Gather ? psi.dot(wj) : R(0);
+                R si=0,sj=0;
+                #pragma unroll
+                for(int m=0;m<H;++m) {
+                    if(k>=L::width(m))continue;
+                    int p=L::offset(m)+c+k;
+                    R a=c+k<L::width(m) ? gi[p] : R(0);
+                    R b=Gather && c+k<L::width(m) ? gj[p] : R(0);
+                    if(m<3 || (m>=8 && m<15))b=-b;
+                    si+=a*h[m];sj+=b*h[m];
+                    R adj=ai*a+aj*b;
+                    if(!k)dh[m]=adj;else dh[m]+=adj;
+                }
+                dr+=si*psi.slope(wi);
+                if constexpr(Gather)dr+=sj*psi.slope(wj);
             }
-            dr+=di*psi.slope(cj+16);
-            if constexpr(Gather)dr+=dj*psi.slope(ci+16);
-            if(!c)dr+=(gi[99]+(Gather ? gj[99] : R(0)))*psi.chi*psi.dchi;
-            direction_grad(ux,uy,uz,dh,du);
+            if(!c)dr+=(gi[d+1]+(Gather ? gj[d+1] : R(0)))*psi.chi*psi.dchi;
+            direction_grad<M>(ux,uy,uz,dh,du);
             dr-=ir*(ux*du[0]+uy*du[1]+uz*du[2]);
         }
         R g[3]={ux*dr+ir*du[0],uy*dr+ir*du[1],uz*dr+ir*du[2]};
@@ -270,16 +337,16 @@ __global__ void force(int n,const int* sp,const int* row,Edges edges,const R* C,
 }
 } // namespace moment
 
-template<bool Back>
+template<bool Back,bool M=false>
 inline void moments_md(int n,const int* sp,const int* row,const uint32_t* col,const float4* vec,
                        const float* C,float* a,const float* da,float4* f,double* w6,cudaStream_t st=nullptr) {
     if(!n)return;
     const int blocks=(n+3)/4;
     moment::MD edges{col,vec};
     if constexpr(Back) {
-        moment::normalize_grad<<<blocks,128,0,st>>>(n,a,da);
-        moment::force<true><<<blocks,128,0,st>>>(n,sp,row,edges,C,a,f,w6);
-    } else moment::accumulate<<<blocks,128,0,st>>>(n,sp,row,edges,C,a);
+        moment::normalize_grad<M><<<blocks,128,0,st>>>(n,a,da);
+        moment::force<true,M><<<blocks,128,0,st>>>(n,sp,row,edges,C,a,f,w6);
+    } else moment::accumulate<M><<<blocks,128,0,st>>>(n,sp,row,edges,C,a);
 }
 namespace moment {
 // Packed training and FP64 QA use identical basis, harmonics and geometry.
@@ -299,59 +366,64 @@ template<class R> struct Packed {
 // of theta, differentiate the numerator using da/s *as a Dual*; this also
 // includes -da.v*s.d/s.v^2. The direct descriptor copies of s have zero
 // parameter derivative. Each group folds repeated neighbour species over
-// eight edges before touching dC, including repeated periodic images.
-template<class R>
+// eight (S) or sixteen (M) edges before touching dC, including repeated
+// periodic images. A lane owns one angular channel and two radial ones;
+// in M all 16 lanes vote but only the first 12 write gradients.
+template<bool M,class R>
 __global__ void mixed(int n,const int* sp,const int* row,Packed<R> edges,
                       const Dual<R>* a,const Dual<R>* da,R* dC) {
     using T=Dual<R>;
-    int i=(blockIdx.x*blockDim.x+threadIdx.x)/32,lane=threadIdx.x%32,c=lane%8;
+    using L=Channels<M>;
+    constexpr int G=M ? 16 : 8,H=L::harmonics,A=L::angular;
+    int i=(blockIdx.x*blockDim.x+threadIdx.x)/32,lane=threadIdx.x%32,c=lane%G;
     if(i>=n)return;
-    const T* v=a+size_t(i)*stride;
-    const T* g=da+size_t(i)*stride;
-    T inv0=T(1)/v[98],inva=T(1)/v[99];
-    T dr0=g[c]*inv0,dr1=g[8+c]*inv0,dang[15];
+    const T* v=a+size_t(i)*L::env;
+    const T* g=da+size_t(i)*L::env;
+    T inv0=T(1)/v[L::norm],inva=T(1)/v[L::norm+1];
+    T dr0=g[c]*inv0,dr1=c<A ? g[A+c]*inv0 : T(0),dang[H];
     #pragma unroll
-    for(int m=0;m<15;++m)dang[m]=c<width(m) ? g[offset(m)+c]*inva : T(0);
-    unsigned mask=0xffu<<(lane&24);
+    for(int m=0;m<H;++m)dang[m]=c<L::width(m) ? g[L::offset(m)+c]*inva : T(0);
+    unsigned mask=((1u<<G)-1)<<(lane-c);
     int end=row[i+1];
-    for(int base=row[i]+(lane&24);base<end;base+=32) {
+    for(int base=row[i]+lane-c;base<end;base+=32) {
         int s=base+c<end ? sp[edges.col[base+c]] : -1;
         unsigned todo=__ballot_sync(mask,s>=0);
         while(todo) {
             int t=__shfl_sync(mask,s,__ffs(todo)-1);
             unsigned same=__ballot_sync(mask,t==s);
             todo&=~same;
+            if(c>=A)continue;
             T radial[9]={};
             R angular[9]={};
             bool inner=false;
             while(same) {
-                int e=base+((__ffs(same)-1)&7);
+                int e=base+((__ffs(same)-1)&(G-1));
                 same&=same-1;
                 T x,y,z;
                 edges.load(e,i,x,y,z);
                 T r2=x*x+y*y+z*z;
                 if(r2.v<=0 || r2.v>=36)continue;
                 T r=num_sqrt(r2);
-                Basis<6,false,T> phi(r);
+                Basis<L,6,false,T> phi(r);
                 #pragma unroll
                 for(int k=0;k<9;++k)radial[k]+=phi.value[k];
                 if(r2.v<25) {
                     inner=true;
-                    T ir=T(1)/r,h[15],dh(0);
-                    harmonics(x*ir,y*ir,z*ir,h);
+                    T ir=T(1)/r,h[H],dh(0);
+                    harmonics<M>(x*ir,y*ir,z*ir,h);
                     #pragma unroll
-                    for(int m=0;m<15;++m)dh+=dang[m]*h[m];
-                    Basis<5,false,T> psi(r);
+                    for(int m=0;m<H;++m)dh+=dang[m]*h[m];
+                    Basis<L,5,false,T> psi(r);
                     #pragma unroll
                     for(int k=0;k<9;++k)angular[k]+=(dh*psi.value[k]).d;
                 }
             }
-            R* dst=dC+t*coeffs+c;
+            R* dst=dC+t*L::coeffs+c;
             #pragma unroll
             for(int k=0;k<9;++k) {
-                atomic_add_pgrad(dst+k*24,dr0*radial[k]);
-                atomic_add_pgrad(dst+k*24+8,dr1*radial[k]);
-                if(inner)atomic_add_real(dst+k*24+16,angular[k]);
+                atomic_add_pgrad(dst+k*L::pitch,dr0*radial[k]);
+                atomic_add_pgrad(dst+k*L::pitch+A,dr1*radial[k]);
+                if(inner)atomic_add_real(dst+k*L::pitch+L::radial,angular[k]);
             }
         }
     }
@@ -360,20 +432,20 @@ __global__ void mixed(int n,const int* sp,const int* row,Packed<R> edges,
 // Factor the compiled-table adjoint back through (S4) once per batch.
 // Per-species derivatives are private; w and v are common to all species.
 // Assign a single writer per parameter, with no atomics on shared modes.
-template<int W,class R>
+template<class L,int W,class R>
 __global__ void uncompile(int S,const R* p,R* gp,const R* dC) {
     int id=blockDim.x*blockIdx.x+threadIdx.x;
     const R* v=p+9*W;
     const R* gamma=v+36;
     const R* u=gamma+2*S*W;
     if(id<S*W) {
-        const R* z=dC+(id/W)*coeffs+id%W;
+        const R* z=dC+(id/W)*L::coeffs+id%W;
         R dg=0,du[4]={};
         #pragma unroll
         for(int k=0;k<9;++k) {
-            dg+=z[k*24]*p[k*W+id%W];
+            dg+=z[k*L::pitch]*p[k*W+id%W];
             #pragma unroll
-            for(int m=0;m<4;++m)du[m]+=z[k*24]*v[4*k+m];
+            for(int m=0;m<4;++m)du[m]+=z[k*L::pitch]*v[4*k+m];
         }
         R* g=gp+9*W+36;
         g[id]+=dg;
@@ -384,7 +456,7 @@ __global__ void uncompile(int S,const R* p,R* gp,const R* dC) {
     if(id<9*W) {
         int k=id/W,c=id%W;
         R dw=0;
-        for(int t=0;t<S;++t)dw+=(R(1)+gamma[t*W+c])*dC[t*coeffs+24*k+c];
+        for(int t=0;t<S;++t)dw+=(R(1)+gamma[t*W+c])*dC[t*L::coeffs+L::pitch*k+c];
         gp[id]+=dw;
     }
     if(id<36) {
@@ -392,37 +464,40 @@ __global__ void uncompile(int S,const R* p,R* gp,const R* dC) {
         R dv=0;
         for(int t=0;t<S;++t) {
             #pragma unroll
-            for(int c=0;c<W;++c)dv+=u[4*(t*W+c)+m]*dC[t*coeffs+24*k+c];
+            for(int c=0;c<W;++c)dv+=u[4*(t*W+c)+m]*dC[t*L::coeffs+L::pitch*k+c];
         }
         gp[9*W+id]+=dv;
     }
 }
 } // namespace moment
 
-template<bool Back,class R>
+template<bool Back,class R,bool M=false>
 inline void compile_moments(int S,const R* p,R* gp,R* C,R* dC,cudaStream_t st=nullptr) {
-    int offset=9*(16+4)+S*16*(2+4);
+    using L=moment::Channels<M>;
+    constexpr int W=L::radial,A=L::angular;
+    int offset=9*(W+4)+S*W*(2+4);
+    int rows=Back && S<9 ? 9 : S;
+    int nr=(rows*W+127)/128,na=(rows*A+127)/128;
     if constexpr(Back) {
-        int rows=S<9 ? 9 : S;
-        moment::uncompile<16><<<(rows+7)/8,128,0,st>>>(S,p,gp,dC);
-        moment::uncompile<8><<<(rows+15)/16,128,0,st>>>(S,p+offset,gp+offset,dC+16);
+        moment::uncompile<L,W><<<nr,128,0,st>>>(S,p,gp,dC);
+        moment::uncompile<L,A><<<na,128,0,st>>>(S,p+offset,gp+offset,dC+W);
     } else {
-        moment::compile<16><<<(S+7)/8,128,0,st>>>(S,p,C);
-        moment::compile<8><<<(S+15)/16,128,0,st>>>(S,p+offset,C+16);
+        moment::compile<L,W><<<nr,128,0,st>>>(S,p,C);
+        moment::compile<L,A><<<na,128,0,st>>>(S,p+offset,C+W);
     }
 }
 
-template<bool Back,class T,class R>
+template<bool Back,class T,class R,bool M=false>
 inline void moments(const DevBatch<R>& b,const R* C,R* dC,const R* u,const R* U,
                     T* a,const T* da,R* f,R* w6,cudaStream_t st=nullptr) {
     if(!b.N)return;
     int blocks=(b.N+3)/4;
     moment::Packed<R> edges{b.e1_j,b.atom_fr,b.e1_d,u,U};
     if constexpr(!Back)
-        moment::accumulate<<<blocks,128,0,st>>>(b.N,b.atom_sp,b.e1_row,edges,C,a);
+        moment::accumulate<M><<<blocks,128,0,st>>>(b.N,b.atom_sp,b.e1_row,edges,C,a);
     else if constexpr(std::is_same_v<T,R>) {
-        moment::normalize_grad<<<blocks,128,0,st>>>(b.N,a,da);
-        moment::force<false><<<blocks,128,0,st>>>(b.N,b.atom_sp,b.e1_row,edges,C,a,f,w6);
-    } else moment::mixed<<<blocks,128,0,st>>>(b.N,b.atom_sp,b.e1_row,edges,a,da,dC);
+        moment::normalize_grad<M><<<blocks,128,0,st>>>(b.N,a,da);
+        moment::force<false,M><<<blocks,128,0,st>>>(b.N,b.atom_sp,b.e1_row,edges,C,a,f,w6);
+    } else moment::mixed<M><<<blocks,128,0,st>>>(b.N,b.atom_sp,b.e1_row,edges,a,da,dC);
 }
 } // namespace mirap

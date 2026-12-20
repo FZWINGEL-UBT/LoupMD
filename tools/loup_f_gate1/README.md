@@ -199,9 +199,10 @@ external scale, load, transfer, schedule or loss options. This fits E0,
 force scale and feature statistics on TRAIN, writes identical initial
 live and EMA values and exits before optimizer registration. Then train
 from that anchor with `--load-ckpt anchor.loupf --epochs N`, the same
-seed and TRAIN set, and either `--ace-backbone 1` or `--mirap-s 1`.
-MIRAP-S takes the vocabulary and E0 only and computes its own S12 once.
-For **already paired** runs, load the appropriate V44 or V46 epoch-zero
+seed and TRAIN set, and one of `--ace-backbone 1`, `--mirap-s 1` or
+`--mirap-m 1`. Both MIRAP tiers take the vocabulary and E0 only and
+compute their own S12 once.
+For **already paired** runs, load the appropriate V44, V46 or V47 epoch-zero
 file directly, without growth flags. This retains the original frozen
 statistics and restarts the optimizer, not a continuation of its moments.
 
@@ -215,6 +216,41 @@ also writes signed predicted-minus-labelled eV/atom (`frame,atoms,residual_eV_at
 from the same EMA pass. Supply energy labels in addition to forces. The
 ordinary force CSV stays on stdout. Never use development or validation
 residuals to fit reference adjustments.
+
+### Standalone MIRAP-M (experimental LOUPFV47)
+
+Use `--mirap-m 1` **instead of** `--mirap-s 1` on the same initial V42
+archive and matching seed. The two switches are mutually exclusive.
+Load the resulting V47 **without either switch** for reuse or evaluation.
+Expect `[S1] MIRAP-M=1` and `zbl=3`. The calibration population, S12
+rule, 6/5 Å lists, S26 repulsion, frame gate, E0 and source-specific output
+conventions are identical to the S tier below. This tests the published
+M architecture, not the published optimizer or pretrained potential.
+See [Wu et al., S1, Table S2](https://arxiv.org/abs/2612.16718),
+[released presets](https://github.com/mushroomfire/mirap/blob/v1.0.0/mirap/presets.py)
+and [OMat24 M input](https://github.com/mushroomfire/mirap/blob/v1.0.0/examples/omat24/input-m.toml).
+
+* Widths `[24,12,10,8,6]` give 220 moment components through degree four
+  plus two smooth coordinations. Probe counts are `[4,4,2,2]`. The 393
+  fitting inputs are 24 scalars, 133 independent degree-one/two Gram
+  entries, 162 probe bispectra, 16 coupled 211 norms, 14 degree-three/four
+  diagonals, 42 same-channel triples (222, 112, 123, 233, 134) and both
+  coordinations. The center embedding adds 32 inputs. The eight experts
+  each have two full width-256 layers. No Loup features or messages.
+* With `S` species and `H` sources, there are `1400448 + S*(264 + 649*H)`
+  parameters. The 2,632-byte configuration is followed by head and E0
+  metadata, 393 means and 393 inverse spans (FP64), the parameter count,
+  live and EMA arrays. The parameter order follows V46, extending M1–M3
+  and V1–V3 to M1–M4 and V1–V4. Each expert matrix uses consecutive
+  128-column slabs `[expert, slab, input, 128]`. Biases stay contiguous.
+  Neither this storage order nor the optimizer blocking removes connections.
+* For blocked SOAP each slab of W1 is partitioned into 99/98/98/98
+  descriptor rows and 32 embedding rows, W2 into 128/128 rows. Both
+  dimensions stay at most 128. All four probe matrices are optimized
+  with SOAP. The fallback stays cautious Adam, including the two linear
+  readouts. Before the first update the readouts are zero, so upstream
+  gradients start at zero. The first update is not a test of expert
+  divergence.
 
 ### Standalone MIRAP-S on the two-source corpus (experimental LOUPFV46)
 
