@@ -1,0 +1,913 @@
+{
+  "scope": "Native moving STO-5000 deployment cost on distinct trajectories of E24 BT-42 and MT-42. NOT_10PS. Not the authors’ LAMMPS code, a validation of long-term stability, a comparison with previous absolute timings, or a cross-device estimate.",
+  "measurement_date_CET": "2026-12-20",
+  "source": "da894189d2d45de6cbf7261fff67054e0c37bb0c",
+  "build": "NativeEngine production loup_f_md, sm_89. One pinned binary for both architectures and orders.",
+  "device": "leto; NVIDIA RTX 4000 Ada Generation, GPU-6c3f704c-020b-d319-0cca-c9648af56888, 595.99.02, 130.00 W",
+  "model_order": [
+    "LOUPFV44",
+    "LOUPFV46"
+  ],
+  "trained_pair": [
+    "BT-42",
+    "MT-42"
+  ],
+  "exposure": "E24 terminal EMA equals epoch-24 bytes, 98304 updates and 25165824 presentations each. All 24 draw, parent and atom counts match the signed T/42 M5 schedule. UID, slot and low hashes are signed ordinal replay metadata. Same training arguments except MT replaces --ace-backbone 1 with --mirap-s 1. Different cutoffs, neighbor counts and ZBL.",
+  "training_sha256": {
+    "BT-42": {
+      "command.json": "d7887e22836926c8075f8b8301bde6541d53e6cf8ba2dba0dc7a8bc930daa65b",
+      "fit.json": "d4425c52cc1f2f95cb032be53c2441bfa9a443b21c192515d97b3cf511479a8a",
+      "plan.json": "12854a76d2032fd44cac4ffc3e37804c335bc308ccda575cbc212447343abba3",
+      "final.loupf": "e64ee85990bb2a7e5a40ec8186f86df87d27d49dc78e677142799514dad1d15d",
+      "epoch-24.loupf": "e64ee85990bb2a7e5a40ec8186f86df87d27d49dc78e677142799514dad1d15d"
+    },
+    "MT-42": {
+      "command.json": "3ea90d10929e9ca88d60ec4b15f109413899243a4b13b207dc29d16a4da5a6f8",
+      "fit.json": "8c341c9fa14b6a8b8b24380e8582729c7369bf33facae615352c41d5caa6549f",
+      "plan.json": "0fdb1f7ff92e622445c9e8a5a5168ac7120edfb8575a24276243ccc1d3f2521c",
+      "final.loupf": "99911b3367cee61f8212eee9c5243535913e51912a2e3f1a4767238acde959f9",
+      "epoch-24.loupf": "99911b3367cee61f8212eee9c5243535913e51912a2e3f1a4767238acde959f9"
+    }
+  },
+  "inputs_sha256": {
+    "/mnt/homes/zwingel/loup-f3r-kernel/mirap46/src89/build/loup_f_md/sm_89/loup_f_md": "65e895785980126be2d8834ac97f67ec2894c536f419361d5f039d208b9b51fb",
+    "/mnt/homes/zwingel/loup-f-experts/exp1/sto-5000.xyz": "a51ac871438a31e44f0c6d51e9a2e7e4bcf06800809c37e49791b8e55f7b8f6d",
+    "/mnt/homes/zwingel/loup-f-experts/exp1/sto-40.xyz": "c0dfe67a42de4157464fd7f14c83511bfa84bf3de3db088a3330bc1738a5f451",
+    "/mnt/homes/zwingel/loup-f-tensor/sy1/panel/Si12O4.xyz": "aa61b2446b117c86dcea7107756dd76b8ea43df8d2798d66810219976b81dfbf",
+    "/mnt/homes/zwingel/loup-f3r-kernel/mirap46/sha256sums": "2c53dc1fb47811c49603fc30934eef90cd8e100226c6567aadc821e1f527f925",
+    "/mnt/homes/zwingel/loup-f3r-kernel/mirap46/qa/init.json": "c6399819488b5cbcc77cd21a4115d57438512584687b9f93563d6576ae610671",
+    "/mnt/homes/zwingel/loup-f3r-rotate-e24/rotate_draw.csv": "20e56b4ae2c54f064585b53c5ca3565934fc2f81f51826193a34331c0ab04425",
+    "/mnt/homes/zwingel/loup-f3r-rotate-e24/prepared.json": "1fb339551643c7ed2e8515a134d209023dc6f62a4329414023378f82a4bfed94",
+    "/mnt/homes/zwingel/loup-f3r-rotate-e24/results/rotate_e24.json": "02a1b04972cdffcd209fea6d06418ed5a5f9a63f4d1bd5acccc3150d404900b5",
+    "/mnt/homes/zwingel/loup-f3r-rotate-e24/results/rotate_e24.csv": "a6934d591255f0c393d7c51bdb53e30f1bbf123052720c6c29f8db953b24b391",
+    "/mnt/homes/zwingel/loup-f3r-mt-e24/prepared.json": "988e15c98bc96bbd5653091e621321e19669f609a5607cde22973a1777ee6d00",
+    "/mnt/homes/zwingel/loup-f3r-mt-e24/census.json": "298b3327eac04a2a8db6bfc16aff918afddbe220be3916ee01cde13564f22f03",
+    "/mnt/homes/zwingel/loup-f3r-mt-e24/results/mt_e24.json": "98ad127eaf5490a487b411ec54611456c0de78321f14c9eba59ef510be0c8b23",
+    "/mnt/homes/zwingel/loup-f3r-mt-e24/results/mt_e24.csv": "5edbe02defcbba8edd4e243dcf5e2c097a9c92273ff7f48c7997704bf7bba63a",
+    "/mnt/homes/zwingel/loup-f3r-md/mt-e24/receipt.sha256": "b6d5a701c5c7306d8e268f59a64be424f2879a123b4fc58b940d3dbc8798426a",
+    "/mnt/homes/zwingel/loup-f3r-md/mt-e24/manifest.json": "41afed32baa9828db101f11213765867a58a37384be430469721fad451fb9ae1",
+    "/mnt/homes/zwingel/loup-f3r-md/mt-e24/physics.json": "6dd7e5e668a192452f0f8a36a72ef04943a22e48ee960687d3201a045cbd9ba6"
+  },
+  "SASS": {
+    "kernel": "Selected native FP32 production kernels. Static instruction slots incl. padding; not dynamic cost.",
+    "resources_sha256": "155cb396c30419ed3c6711e986fb45ff5c426280f65cc5e2631933d641b2a904",
+    "uncompressed_sha256": "cd2b36210f6ab5f878affa5694a28108cc929d4e2a7c22eaaa6770e5732ad812",
+    "columns": [
+      "kernel",
+      "REG",
+      "SASS_slots",
+      "LDL_STL",
+      "STACK_bytes",
+      "LOCAL_bytes",
+      "SHARED_bytes"
+    ],
+    "resources": [
+      [
+        "ace::k_products<false>",
+        40,
+        600,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "ace::k_products<true>",
+        64,
+        1224,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "mirap::moment::accumulate MD",
+        56,
+        608,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "mirap::moment::normalize_grad",
+        29,
+        248,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "mirap::moment::force MD",
+        96,
+        928,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "mirap::readout::descriptor_kernel<false>",
+        36,
+        480,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "mirap::readout::descriptor_kernel<true>",
+        39,
+        928,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        "mirap::fitting::evaluate<true>",
+        56,
+        1192,
+        0,
+        0,
+        0,
+        4928
+      ]
+    ]
+  },
+  "prequalification": "Signed Dynamics MT-42 and fresh V46-binary BT-42 nominal and separate 0.8 Å derivative and covariance controls passed on STO-40 and Si12O4. Before timing: moving STO-5000 --steps 200 --every 1, all 201 samples finite, closest >0.8 Å, peak absolute drift <=0.020 meV/atom.",
+  "BT_technical": {
+    "guard": "[guard] util=0/0 apps=0 mem=2MiB 16:10:31 CET",
+    "gpu": "NVIDIA RTX 4000 Ada Generation, GPU-6c3f704c-020b-d319-0cca-c9648af56888, 595.99.02, 130.00 W, P8, 210 MHz, 20010 MiB",
+    "raw_sha256": {
+      "evidence/checks.log": "5f340738a090f41d8fa73cfc8f6ecf6fbf70cc8bf82b54c370d6c64d621048a5",
+      "evidence/checks-gpu.csv": "7d633ff00aa500428e960312bd3a7702dcc15d73e72a978dfd0283119dd757af"
+    },
+    "checks": [
+      "technical /mnt/homes/zwingel/loup-f-experts/exp1/sto-40.xyz nominal",
+      "vs_fp64 E_eV_at=4.0783e-08 F_RMSE_eV_A=7.7883e-07 S_max_eV_A3=6.7533e-08 F_signed=-5.3306e-08 net_F_at=2.2579e-08 limits=1e-05,1e-05,2.5232e-07 PASS",
+      "fp64_energy_FD component=95 abs_dF=1.67783e-06 max_dS6=6.75848e-08 frame=0 PASS",
+      "O3 det=-1 E_eV_at=7.16624e-08 F_RMSE_eV_A=8.64485e-07 S_max_eV_A3=3.42536e-08 PASS",
+      "O3 det=1 E_eV_at=7.16624e-08 F_RMSE_eV_A=8.64485e-07 S_max_eV_A3=3.42536e-08 PASS",
+      "technical_exit=0",
+      "technical /mnt/homes/zwingel/loup-f-experts/exp1/sto-40.xyz perturbed",
+      "vs_fp64 E_eV_at=4.5345e-08 F_RMSE_eV_A=8.0185e-06 S_max_eV_A3=1.318e-07 F_signed=-9.3257e-07 net_F_at=3.1907e-07 limits=1e-05,1.3316e-05,1.979e-07 PASS",
+      "fp64_energy_FD component=53 abs_dF=5.30762e-05 max_dS6=1.31785e-07 frame=0 PASS",
+      "O3 det=-1 E_eV_at=2.49545e-07 F_RMSE_eV_A=9.41342e-06 S_max_eV_A3=8.38212e-08 PASS",
+      "O3 det=1 E_eV_at=2.49545e-07 F_RMSE_eV_A=9.41342e-06 S_max_eV_A3=8.38212e-08 PASS",
+      "technical_exit=0",
+      "technical /mnt/homes/zwingel/loup-f-tensor/sy1/panel/Si12O4.xyz nominal",
+      "vs_fp64 E_eV_at=2.0443e-07 F_RMSE_eV_A=9.8246e-07 S_max_eV_A3=3.4627e-08 F_signed=1.0367e-07 net_F_at=7.3003e-08 limits=1e-05,1e-05,1e-07 PASS",
+      "fp64_energy_FD component=6 abs_dF=1.85784e-06 max_dS6=3.45997e-08 frame=0 PASS",
+      "O3 det=-1 E_eV_at=1.15921e-07 F_RMSE_eV_A=1.12394e-06 S_max_eV_A3=9.41548e-09 PASS",
+      "O3 det=1 E_eV_at=1.15921e-07 F_RMSE_eV_A=1.12394e-06 S_max_eV_A3=9.41548e-09 PASS",
+      "technical_exit=0",
+      "technical /mnt/homes/zwingel/loup-f-tensor/sy1/panel/Si12O4.xyz perturbed",
+      "vs_fp64 E_eV_at=6.1285e-07 F_RMSE_eV_A=8.3708e-06 S_max_eV_A3=8.9489e-08 F_signed=2.4987e-06 net_F_at=5.0095e-07 limits=1e-05,1.8102e-05,2.1723e-07 PASS",
+      "fp64_energy_FD component=31 abs_dF=3.20788e-05 max_dS6=8.94559e-08 frame=0 PASS",
+      "O3 det=-1 E_eV_at=2.2359e-07 F_RMSE_eV_A=1.35878e-05 S_max_eV_A3=1.32237e-07 PASS",
+      "O3 det=1 E_eV_at=2.2359e-07 F_RMSE_eV_A=1.35878e-05 S_max_eV_A3=1.32237e-07 PASS",
+      "technical_exit=0"
+    ]
+  },
+  "MT_technical": {
+    "MT-42/sto": {
+      "check": [
+        "vs_fp64 E_eV_at=5.4575e-06 F_RMSE_eV_A=3.5766e-06 S_max_eV_A3=1.4302e-06 F_signed=-8.8414e-07 net_F_at=1.9185e-08 limits=1.5854e-05,1.0642e-05,4.3265e-06 PASS",
+        "fp64_energy_FD component=57 abs_dF=5.13935e-06 max_dS6=1.43019e-06 frame=0 PASS",
+        "O3 det=-1 E_eV_at=1.83284e-07 F_RMSE_eV_A=1.21104e-06 S_max_eV_A3=1.49415e-08 PASS",
+        "O3 det=1 E_eV_at=1.83284e-07 F_RMSE_eV_A=1.21104e-06 S_max_eV_A3=1.49415e-08 PASS"
+      ],
+      "contact": [
+        "vs_fp64 E_eV_at=5.4913e-06 F_RMSE_eV_A=2.9328e-05 S_max_eV_A3=1.4452e-06 F_signed=3.6041e-06 net_F_at=6.4243e-07 limits=1.6206e-05,7.4779e-05,4.3768e-06 PASS",
+        "fp64_energy_FD component=53 abs_dF=0.000235475 max_dS6=1.4452e-06 frame=0 PASS",
+        "O3 det=-1 E_eV_at=2.42144e-07 F_RMSE_eV_A=4.32507e-06 S_max_eV_A3=6.57597e-08 PASS",
+        "O3 det=1 E_eV_at=2.42144e-07 F_RMSE_eV_A=4.32507e-06 S_max_eV_A3=6.57597e-08 PASS"
+      ]
+    },
+    "MT-42/si": {
+      "check": [
+        "vs_fp64 E_eV_at=3.4432e-06 F_RMSE_eV_A=5.125e-06 S_max_eV_A3=5.8593e-07 F_signed=-1.8579e-07 net_F_at=5.4017e-08 limits=1.0391e-05,1.6348e-05,1.7821e-06 PASS",
+        "fp64_energy_FD component=6 abs_dF=6.84577e-09 max_dS6=5.85944e-07 frame=0 PASS",
+        "O3 det=-1 E_eV_at=2.98023e-08 F_RMSE_eV_A=1.32442e-06 S_max_eV_A3=2.95844e-08 PASS",
+        "O3 det=1 E_eV_at=2.98023e-08 F_RMSE_eV_A=1.32442e-06 S_max_eV_A3=2.95844e-08 PASS"
+      ],
+      "contact": [
+        "vs_fp64 E_eV_at=3.0144e-06 F_RMSE_eV_A=3.0658e-05 S_max_eV_A3=5.652e-07 F_signed=1.0087e-05 net_F_at=3.1199e-07 limits=1e-05,0.00011109,1.7542e-06 PASS",
+        "fp64_energy_FD component=40 abs_dF=0.000114989 max_dS6=5.65172e-07 frame=0 PASS",
+        "O3 det=-1 E_eV_at=4.41447e-07 F_RMSE_eV_A=2.06306e-06 S_max_eV_A3=6.02365e-08 PASS",
+        "O3 det=1 E_eV_at=4.41447e-07 F_RMSE_eV_A=2.06306e-06 S_max_eV_A3=6.02365e-08 PASS"
+      ]
+    }
+  },
+  "moving_200fs_before_timing": [
+    {
+      "closest_A": 1.68026,
+      "max_abs_meV_at": 0.0068677558,
+      "final_meV_at": 0.0034358474,
+      "final_K": 278.9698,
+      "T_K_range": [
+        231.3614,
+        300.0
+      ],
+      "final_MSD_A2": 0.04739483,
+      "final_fraction_gt_1A": 0.0,
+      "rebuilds": 12,
+      "step_at_peak": 132,
+      "signed_peak": 0.0068677558,
+      "first_over_0_020": null
+    },
+    {
+      "closest_A": 1.71165,
+      "max_abs_meV_at": 0.0062706523,
+      "final_meV_at": 0.0046445441,
+      "final_K": 267.671,
+      "T_K_range": [
+        241.6164,
+        300.0
+      ],
+      "final_MSD_A2": 0.03826597,
+      "final_fraction_gt_1A": 0.0,
+      "rebuilds": 12,
+      "step_at_peak": 91,
+      "signed_peak": 0.0062706523,
+      "first_over_0_020": null
+    }
+  ],
+  "signed_small_cell_controls": {
+    "BT42_physics_sha256": "48a404fc501a22336bec31a2a1c0b99760b9c7de687cac26d3374916a27d105f",
+    "sto_peak200_meV_per_atom": [
+      0.01314578,
+      0.012247115
+    ],
+    "MT_summary": {
+      "MT/sto": {
+        "starts": 3,
+        "completed": 3,
+        "quarantined": 0,
+        "passed": 3,
+        "median_peak": 0.018376553,
+        "max_peak": 0.018493336
+      },
+      "MT/si": {
+        "starts": 3,
+        "completed": 3,
+        "quarantined": 0,
+        "passed": 0,
+        "median_peak": 0.77860477,
+        "max_peak": 1.3505213
+      }
+    }
+  },
+  "protocol": "One process per order with fresh LOUP_CACHE_DIR and CUDA cache. Restart every arm from identical frame and seeded velocities. Whole-step synchronized host wall includes Verlet, force graph, list maintenance, reporting and memory samples. Memory is sampled device-wide, not peak allocation.",
+  "command": "loup_f_md --mode nve --ckpt A --compare-ckpt B --xyz sto-5000.xyz --head matpes --frame 0 --integrator verlet --dt-fs 1 --temp 300 --seed 42 --skin 0.5 --steps 12250 --every 250",
+  "duration": "Predeclared 12250 steps for both arms to allow at least 3 s timed per leg at 50 ns/atom-step. This 12.25 ps trace does not run the exact-10-ps gate.",
+  "per_arm": {
+    "warm_steps": 250,
+    "timed_steps": 12000,
+    "total_forces": 12251,
+    "timed_forces": 12000,
+    "timed_graph_launches": 12000,
+    "memory_samples": 49
+  },
+  "observations": "All arms FP32 graph=1. BT: V44 site joint + ACE backbone, P14-SIMT8 ordered=1, ZBL=2 and 5.2 Å lists. MT: V46 MIRAP-S=1 analytic local, 6/5 Å, ZBL=3, no P14 (ordered=0 required). Both use deterministic neighbor ordering. Initial energy/stress and first sample checked against respective preflight, distinct paths between fits.",
+  "ratio_definition": "Mean V46 wall / mean V44 wall. Each process runs ABBA then BAAB, first A=V44 then A=V46. Ratios normalized to V46/V44 regardless of order. All 16 arms included.",
+  "timing": {
+    "wall_ratio": 0.883500134,
+    "process_ratios": [
+      0.880147648,
+      0.886846566
+    ],
+    "quartet_ratios": [
+      0.876904004,
+      0.883372364,
+      0.884924194,
+      0.888764789
+    ],
+    "mean_ns_atom_step": [
+      197.363072875,
+      174.370301375
+    ],
+    "mean_ms_step": [
+      0.986815367,
+      0.871851508
+    ],
+    "mean_SM_MHz": [
+      2342.237375,
+      2304.43815
+    ],
+    "mean_sampled_util_pct": [
+      97.83245,
+      97.666375
+    ],
+    "mean_rebuild_duty_pct": [
+      6.066667,
+      6.025
+    ],
+    "timed_s_range": [
+      10.3290723,
+      11.8696954
+    ]
+  },
+  "strict_replay": "PASS",
+  "exceptions": [],
+  "per_model_replay": [
+    {
+      "model": "LOUPFV44",
+      "count": 8,
+      "reported_states": 1,
+      "timed_rebuilds": [
+        728
+      ],
+      "trajectory_sha256": [
+        "82dabc98d0420e24c29d9ad70375f4d0699f13ea4ba73a3edd5aa213e4dd4bac",
+        "82dabc98d0420e24c29d9ad70375f4d0699f13ea4ba73a3edd5aa213e4dd4bac",
+        "82dabc98d0420e24c29d9ad70375f4d0699f13ea4ba73a3edd5aa213e4dd4bac",
+        "82dabc98d0420e24c29d9ad70375f4d0699f13ea4ba73a3edd5aa213e4dd4bac",
+        "82dabc98d0420e24c29d9ad70375f4d0699f13ea4ba73a3edd5aa213e4dd4bac",
+        "82dabc98d0420e24c29d9ad70375f4d0699f13ea4ba73a3edd5aa213e4dd4bac",
+        "82dabc98d0420e24c29d9ad70375f4d0699f13ea4ba73a3edd5aa213e4dd4bac",
+        "82dabc98d0420e24c29d9ad70375f4d0699f13ea4ba73a3edd5aa213e4dd4bac"
+      ],
+      "final_MSD_A2": [
+        0.05047591,
+        0.05047591,
+        0.05047591,
+        0.05047591,
+        0.05047591,
+        0.05047591,
+        0.05047591,
+        0.05047591
+      ],
+      "final_meV_at": [
+        0.0044233772,
+        0.0044233772,
+        0.0044233772,
+        0.0044233772,
+        0.0044233772,
+        0.0044233772,
+        0.0044233772,
+        0.0044233772
+      ]
+    },
+    {
+      "model": "LOUPFV46",
+      "count": 8,
+      "reported_states": 1,
+      "timed_rebuilds": [
+        723
+      ],
+      "trajectory_sha256": [
+        "acdf6694ab2bd32b42a473f33f72a7e3905b7c42846a3bc3ddea64e112d91300",
+        "acdf6694ab2bd32b42a473f33f72a7e3905b7c42846a3bc3ddea64e112d91300",
+        "acdf6694ab2bd32b42a473f33f72a7e3905b7c42846a3bc3ddea64e112d91300",
+        "acdf6694ab2bd32b42a473f33f72a7e3905b7c42846a3bc3ddea64e112d91300",
+        "acdf6694ab2bd32b42a473f33f72a7e3905b7c42846a3bc3ddea64e112d91300",
+        "acdf6694ab2bd32b42a473f33f72a7e3905b7c42846a3bc3ddea64e112d91300",
+        "acdf6694ab2bd32b42a473f33f72a7e3905b7c42846a3bc3ddea64e112d91300",
+        "acdf6694ab2bd32b42a473f33f72a7e3905b7c42846a3bc3ddea64e112d91300"
+      ],
+      "final_MSD_A2": [
+        0.03729377,
+        0.03729377,
+        0.03729377,
+        0.03729377,
+        0.03729377,
+        0.03729377,
+        0.03729377,
+        0.03729377
+      ],
+      "final_meV_at": [
+        0.0036147285,
+        0.0036147285,
+        0.0036147285,
+        0.0036147285,
+        0.0036147285,
+        0.0036147285,
+        0.0036147285,
+        0.0036147285
+      ]
+    }
+  ],
+  "replay_metric": "Distinct printed trajectories within a model: initial energy/stress, all 50 nve reports, rebuild and energy summaries; no claim below print resolution.",
+  "movement_first_of_each_model": [
+    {
+      "closest_A": 1.68026,
+      "max_abs_meV_at": 0.0076568522,
+      "final_meV_at": 0.0044233772,
+      "final_K": 260.5718,
+      "T_K_range": [
+        245.7412,
+        300.0
+      ],
+      "final_MSD_A2": 0.05047591,
+      "final_fraction_gt_1A": 0.0,
+      "rebuilds": 743
+    },
+    {
+      "closest_A": 1.6661,
+      "max_abs_meV_at": 0.0062706523,
+      "final_meV_at": 0.0036147285,
+      "final_K": 264.7033,
+      "T_K_range": [
+        241.8206,
+        300.0
+      ],
+      "final_MSD_A2": 0.03729377,
+      "final_fraction_gt_1A": 0.0,
+      "rebuilds": 738
+    }
+  ],
+  "binary_ids": [
+    {
+      "order": "ABBABAAB",
+      "build_id": "5468d7c61aed22bf",
+      "A_id": "f3fa9533ccd3a502",
+      "B_id": "a61facac549ede78",
+      "xyz_id": "a4143e7b57ebc353",
+      "device": "0",
+      "sm": "89",
+      "driver": "13020",
+      "runtime": "13020",
+      "gpu": "NVIDIA RTX 4000 Ada Generation"
+    },
+    {
+      "order": "ABBABAAB",
+      "build_id": "5468d7c61aed22bf",
+      "A_id": "a61facac549ede78",
+      "B_id": "f3fa9533ccd3a502",
+      "xyz_id": "a4143e7b57ebc353",
+      "device": "0",
+      "sm": "89",
+      "driver": "13020",
+      "runtime": "13020",
+      "gpu": "NVIDIA RTX 4000 Ada Generation"
+    }
+  ],
+  "diagnostics": "Exclusive gpu_guard.py and two idle samples before each launch. nvidia-smi sampled every 250 ms, approximate windows ending at nve_clock timestamps. Duty is rebuilds/timed steps; sampled GPU utilization reported separately. No clock or power adjustment.",
+  "evidence_directory": "/mnt/homes/zwingel/loup-f3r-check/mirap-inference-da894189d2",
+  "preflight": {
+    "guard": "[guard] util=0/0 apps=0 mem=2MiB 16:10:49 CET",
+    "gpu": "NVIDIA RTX 4000 Ada Generation, GPU-6c3f704c-020b-d319-0cca-c9648af56888, 595.99.02, 130.00 W, P8, 210 MHz, 20010 MiB",
+    "raw_sha256": {
+      "evidence/pre.log": "5f0314bc8dfc0026b14fd6e56941a1dffd26a02b0dcc84cd5f195f91e76175d5",
+      "evidence/pre-gpu.csv": "1bfdb286654857969048f2627006ef72d603d45019054e325a96fb083e4c1e07"
+    }
+  },
+  "processes": [
+    {
+      "guard": "[guard] util=0/0 apps=0 mem=2MiB 16:11:22 CET",
+      "gpu": "NVIDIA RTX 4000 Ada Generation, GPU-6c3f704c-020b-d319-0cca-c9648af56888, 595.99.02, 130.00 W, P8, 210 MHz, 20010 MiB",
+      "raw_sha256": {
+        "evidence/fwd.log": "90f10a9bec71e3f01d09a31d784179a7effb944eaf6b62ebfe129d6602b10d55",
+        "evidence/fwd-gpu.csv": "8d8a3dde8bf0bf5f654cc8729430e4b838b1a49b9b0416d8cfba4c1265a4238d"
+      }
+    },
+    {
+      "guard": "[guard] util=0/0 apps=0 mem=2MiB 16:13:04 CET",
+      "gpu": "NVIDIA RTX 4000 Ada Generation, GPU-6c3f704c-020b-d319-0cca-c9648af56888, 595.99.02, 130.00 W, P8, 210 MHz, 20010 MiB",
+      "raw_sha256": {
+        "evidence/rev.log": "df924cd8d8855ae0d6c62095ffa1ac6cd4941e824282b9e52c2cdc06b64772c9",
+        "evidence/rev-gpu.csv": "33dc8bd3a679d977a8b3d13a8c09e2dbe8c1454c8b85917674ab356661e1b6e1"
+      }
+    }
+  ],
+  "columns": [
+    "model",
+    "wall_s",
+    "ns_atom_step",
+    "timed_rebuilds",
+    "max_sampled_used_bytes",
+    "n_gpu",
+    "SM_mean_MHz",
+    "SM_min_MHz",
+    "SM_max_MHz",
+    "memory_min_MHz",
+    "memory_max_MHz",
+    "util_min_pct",
+    "util_max_pct",
+    "power_min_W",
+    "power_max_W",
+    "min_C",
+    "max_C",
+    "util_mean_pct",
+    "rebuild_duty_pct",
+    "ms_step"
+  ],
+  "rows": [
+    [
+      "LOUPFV44",
+      11.7709225,
+      196.182041,
+      728,
+      225509376,
+      47,
+      2315.7447,
+      210.0,
+      2370.0,
+      405.0,
+      8551.0,
+      43.0,
+      98.0,
+      11.33,
+      100.05,
+      45.0,
+      57.0,
+      96.8298,
+      6.066667,
+      0.980910208
+    ],
+    [
+      "LOUPFV46",
+      10.3290723,
+      172.151205,
+      723,
+      219217920,
+      41,
+      2355.0,
+      2355.0,
+      2355.0,
+      8551.0,
+      8551.0,
+      94.0,
+      98.0,
+      100.13,
+      114.99,
+      59.0,
+      66.0,
+      97.9024,
+      6.025,
+      0.860756025
+    ],
+    [
+      "LOUPFV46",
+      10.3596602,
+      172.661003,
+      723,
+      219217920,
+      42,
+      2341.0714,
+      2325.0,
+      2355.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      114.61,
+      116.21,
+      66.0,
+      70.0,
+      98.0,
+      6.025,
+      0.863305017
+    ],
+    [
+      "LOUPFV44",
+      11.8220049,
+      197.033415,
+      728,
+      225509376,
+      47,
+      2355.0,
+      2355.0,
+      2355.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      103.64,
+      110.75,
+      68.0,
+      70.0,
+      98.0,
+      6.066667,
+      0.985167075
+    ],
+    [
+      "LOUPFV46",
+      10.4443083,
+      174.071805,
+      723,
+      219217920,
+      41,
+      2316.2195,
+      2295.0,
+      2325.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      106.92,
+      116.28,
+      72.0,
+      74.0,
+      98.0,
+      6.025,
+      0.870359025
+    ],
+    [
+      "LOUPFV44",
+      11.8617082,
+      197.695137,
+      728,
+      225509376,
+      47,
+      2340.0,
+      2340.0,
+      2340.0,
+      8551.0,
+      8551.0,
+      90.0,
+      98.0,
+      104.67,
+      114.4,
+      72.0,
+      73.0,
+      97.8298,
+      6.066667,
+      0.988475683
+    ],
+    [
+      "LOUPFV44",
+      11.8696954,
+      197.828256,
+      728,
+      225509376,
+      47,
+      2340.0,
+      2340.0,
+      2340.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      104.64,
+      106.03,
+      71.0,
+      73.0,
+      98.0,
+      6.066667,
+      0.989141283
+    ],
+    [
+      "LOUPFV46",
+      10.5193578,
+      175.32263,
+      723,
+      219217920,
+      42,
+      2296.0714,
+      2295.0,
+      2340.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      106.06,
+      116.47,
+      73.0,
+      77.0,
+      98.0,
+      6.025,
+      0.87661315
+    ],
+    [
+      "LOUPFV46",
+      10.4297285,
+      173.828808,
+      723,
+      219217920,
+      42,
+      2272.8571,
+      210.0,
+      2340.0,
+      405.0,
+      8551.0,
+      2.0,
+      98.0,
+      12.81,
+      116.14,
+      58.0,
+      73.0,
+      95.6667,
+      6.025,
+      0.869144042
+    ],
+    [
+      "LOUPFV44",
+      11.8318665,
+      197.197774,
+      728,
+      225509376,
+      47,
+      2355.0,
+      2355.0,
+      2355.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      104.96,
+      112.1,
+      71.0,
+      73.0,
+      98.0,
+      6.066667,
+      0.985988875
+    ],
+    [
+      "LOUPFV44",
+      11.847501,
+      197.458349,
+      728,
+      225509376,
+      47,
+      2353.4043,
+      2340.0,
+      2355.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      104.78,
+      106.33,
+      73.0,
+      74.0,
+      98.0,
+      6.066667,
+      0.98729175
+    ],
+    [
+      "LOUPFV46",
+      10.5247167,
+      175.411944,
+      723,
+      219217920,
+      42,
+      2292.1429,
+      2280.0,
+      2295.0,
+      8551.0,
+      8551.0,
+      93.0,
+      98.0,
+      106.7,
+      116.75,
+      76.0,
+      77.0,
+      97.7619,
+      6.025,
+      0.877059725
+    ],
+    [
+      "LOUPFV44",
+      11.8663876,
+      197.773127,
+      728,
+      225509376,
+      48,
+      2338.75,
+      2280.0,
+      2340.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      107.14,
+      116.73,
+      75.0,
+      77.0,
+      98.0,
+      6.066667,
+      0.988865633
+    ],
+    [
+      "LOUPFV46",
+      10.543782,
+      175.729699,
+      723,
+      219217920,
+      42,
+      2280.7143,
+      2280.0,
+      2295.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      108.59,
+      116.83,
+      77.0,
+      78.0,
+      98.0,
+      6.025,
+      0.8786485
+    ],
+    [
+      "LOUPFV46",
+      10.547119,
+      175.785317,
+      723,
+      219217920,
+      42,
+      2281.4286,
+      2280.0,
+      2340.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      116.34,
+      116.88,
+      78.0,
+      79.0,
+      98.0,
+      6.025,
+      0.878926583
+    ],
+    [
+      "LOUPFV44",
+      11.8641891,
+      197.736484,
+      728,
+      225509376,
+      47,
+      2340.0,
+      2340.0,
+      2340.0,
+      8551.0,
+      8551.0,
+      98.0,
+      98.0,
+      107.76,
+      113.78,
+      76.0,
+      77.0,
+      98.0,
+      6.066667,
+      0.988682425
+    ]
+  ],
+  "paired_terminal_counts": {
+    "BT-42": {
+      "atoms": "304010124",
+      "s1_edges": "7859288362",
+      "s2_edges": "7859288362",
+      "draw": "ee4e3225091d757f",
+      "uid_fnv": "59009f2b4842a211",
+      "parent_fnv": "6a924d0ec472bd93",
+      "low_fnv": "2c3b1176bb32424f",
+      "slot_fnv": "7fad2c618fecab15"
+    },
+    "MT-42": {
+      "atoms": "304010124",
+      "s1_edges": "12192760642",
+      "s2_edges": "0",
+      "draw": "ee4e3225091d757f",
+      "uid_fnv": "59009f2b4842a211",
+      "parent_fnv": "6a924d0ec472bd93",
+      "low_fnv": "2c3b1176bb32424f",
+      "slot_fnv": "7fad2c618fecab15",
+      "angular_edges": "6951134580"
+    }
+  },
+  "timing_s_CET": {
+    "checks": [
+      "2026-12-20T16:10:29+01:00",
+      "2026-12-20T16:10:34+01:00"
+    ],
+    "pre": [
+      "2026-12-20T16:10:47+01:00",
+      "2026-12-20T16:10:51+01:00"
+    ],
+    "fwd": [
+      "2026-12-20T16:11:20+01:00",
+      "2026-12-20T16:12:54+01:00"
+    ],
+    "rev": [
+      "2026-12-20T16:13:02+01:00",
+      "2026-12-20T16:14:37+01:00"
+    ]
+  },
+  "timing_trace_criteria": {
+    "min_seconds": 3,
+    "legs": 16,
+    "attempts_per_order": 1,
+    "retries": 0
+  },
+  "technical_sources": {
+    "release": "/mnt/homes/zwingel/loup-f3r-kernel/mirap46/sha256sums",
+    "training": "/mnt/homes/zwingel/loup-f3r-mt-e24/results/mt_e24.json",
+    "MT_motion": "/mnt/homes/zwingel/loup-f3r-md/mt-e24/physics.json",
+    "BT_motion": "/mnt/homes/zwingel/loup-f3r-md/rotate-e24/physics.json"
+  },
+  "activation_energies_eV": [
+    -39313.7582395717,
+    -39362.0206995083
+  ],
+  "device_sample_range_MHz": [
+    210.0,
+    2370.0
+  ]
+}
