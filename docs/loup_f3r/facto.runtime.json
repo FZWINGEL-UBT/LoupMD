@@ -1,0 +1,53 @@
+{
+  "amendment": "a166bb657d3a054dc7b09ad47a63ad8cbcffffd8f0f6d889fe62a2d899838a15",
+  "excluded": "e50b4eae7c76d29bdefb479bd7102487d124b439cea5990d69891cd7f60f6540",
+  "fits": {
+    "F-C-16384-42": "29bd903352a4726f624c0a379bd0fea5c09068d400dad925ad23d91bc33dbea2",
+    "F-C-16384-43": "fd5d260e4fff3fe55ab73f11fafb3544bfb7c54f5e24b6fb3e25d3b95d167de3",
+    "F-C-16384-44": "45ff16a402286f85036360aa7540a21e3dcb243224acdffaecb39655370cbeb8",
+    "F-C-2048-42": "cae688c3ddb1f676678ab718a7b8c5ec748f00d0e461053091bb7f557983290c",
+    "F-C-2048-43": "c442b4881a81aca99a8eb9efd73481a6889fbd8b3c083e4579fe92699996d0ba",
+    "F-C-2048-44": "91d21bd6320519487e8ea481338676adb6cc5c0af6580ba40f1e702fad9ae215",
+    "F-P-16384-42": "e784b839800d9ca691911f34aa7b79f0e3a057f23cf8d45003c703bd4b1c7a2b",
+    "F-P-16384-43": "943edc466ab8b0189d67d22326aaccd4afbdb021b1921ce09add23ade1b31987",
+    "F-P-16384-44": "e284c45a92bdb040476dafe433d29d77af8041aa39cb82aa08ac935352ab22be",
+    "F-P-2048-42": "ae48c7f8617e516c816e60fb6bf19387832c45667f52020b3b185fd466b005f6",
+    "F-P-2048-43": "daed5bf6399875704a2794ba60d2888b951d1eb41f2fb3cf1371058ed091c1fa",
+    "F-P-2048-44": "c6808496f0d64cea3ff4dc166a1c74773d13998f0e21f18e973b3fad623a3051"
+  },
+  "groups": {
+    "16384-42": {
+      "guard": "00ec6bcda5695497b8b9d3d4dde15c7dc05c514974f1a3eec1acf5ff6e31094c",
+      "host": "trillian",
+      "sums": "917914bb4bdbced012038ad3d653bee97a3390bced808b67cb1259c6b8c5749a"
+    },
+    "16384-43": {
+      "guard": "21beb995c0a484ad2c44bbe1283dc5bf22c77a1b02b68a2649b9ed63099a7b1c",
+      "host": "leto",
+      "sums": "32b2500a1db88ed90a2be2ba2650adc0854f7778a86d8231d9f8b30d5d7bada1"
+    },
+    "16384-44": {
+      "guard": "38fccf790cd260d1da6a48d532416188740384c5a05605471545c857304bcb0a",
+      "host": "leeloo",
+      "sums": "435fb10110d0ffec8d82b8b713af12f1571aaf194b2d984ea916f0ccdcaf77a6"
+    },
+    "2048-42": {
+      "guard": "5fa82c1986b01fc712b085a490d2596f210c6cbc2ed1d63025d2a1779d442900",
+      "host": "trillian",
+      "sums": "4d9da59d0d7fdc0dab2ad31616cbbeaf0eaa2d2e2d789ba88308eae00dede241"
+    },
+    "2048-43": {
+      "guard": "b714b337cbe193724cb8a51488507b57710d84bb1c5a29b80980d9313198d197",
+      "host": "leto",
+      "sums": "788b1b43248c9fc86594e863b917a2c36e02b73ad18da19e93efd9cf8254e35c"
+    },
+    "2048-44": {
+      "guard": "da92ea7ad51edbc9309af91c9049ebda0dc272f841fc5e97e7a3078507baf4ea",
+      "host": "leeloo",
+      "sums": "f17bb25118305f62573aec32778eb35e3e8fb2be13cf53d23c7f87ffb40eefad"
+    }
+  },
+  "loader": "22a842eb910a30fc2b06a0144e1054164e1e26932c8d16b07c57d2e42cc86241",
+  "prepared": "7a8de85dba77c56e3c73d2a69803f676a685158b508eade54ce646360b74ceb3",
+  "report": "45e8188bdba454a027edb2ebd055f2f90133c321a5779c547cb9dac57565a22d"
+}

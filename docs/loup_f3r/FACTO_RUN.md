@@ -1,24 +1,39 @@
 # FACTO-S reconstruction on the original nested prefixes
-+
-+### Runtime admission amendment (before scoring)
-+
-+The [admission](facto.prepared.json) pins the native programs. The
-+[amendment](facto.amendment.json) also pins their dynamic libraries. Two
-+launches stopped in the loader (status 127, no training). On the third host
-+the first 16,384-frame seed-43 P process mapped the system CUDA 13.0
-+libraries, not the QA versions. Exclude that entire attempted pair without
-+scoring; its C launch was blocked. Keep all original evidence outside the
-+admissible run directories. Use fresh directories, the *same* original
-+anchors, commands and order, and a fresh clearance for the corrected pair.
-+
-+For **every** admitted pair, use the QA toolchain's `bin` first on `PATH`
-+and its `lib` alone on `LD_LIBRARY_PATH`. Run
-+[`facto_loader.py`](../../tools/loup_f3r_screen/facto_loader.py) with the
-+device class (`86` or `89`) and signed `src86` or `src89` path before the
-+idle check and again under the owner guard with `--` and the unmodified
-+runner command. Preserve that environment through execution. Bind both
-+loader checks and the guard log to both fit receipts. A binary hash alone
-+cannot establish identical cuBLAS arithmetic.
+
+## Verified release
+
+The [fit report](facto.json) admits **12 of 12** planned cells. The
+[runtime receipt](facto.runtime.json) binds them to six paired dispatches
+and to the exclusion below. The same physical GPU was used as in the
+M comparison for all 12 cells and as in S for 8 of 12. The two S pair
+differences (16,384 seed 42 and 2,048 seed 43) preserve device class
+and driver.
+
+Each fit made 4,096 updates of 128 structures from its original anchor.
+The release covers 1,728 epoch-order checks and 36 prediction CSVs.
+Across the admitted fits, native training totaled 3,106.60 s and
+summed trainer wall time was 3,359.65 s; peak host RSS was 982,508 KiB.
+These are resource counts, not concurrent elapsed time or a speed comparison.
+
+## Runtime admission amendment (before scoring)
+
+The [admission](facto.prepared.json) pins the native programs. The
+[amendment](facto.amendment.json) also pins their dynamic libraries. Two
+launches stopped in the loader (status 127, no training). On the third host
+the first 16,384-frame seed-43 P process mapped the system CUDA 13.0
+libraries, not the QA versions. Exclude that entire attempted pair without
+scoring; its C launch was blocked. Keep all original evidence outside the
+admissible run directories. Use fresh directories, the *same* original
+anchors, commands and order, and a fresh clearance for the corrected pair.
+
+For **every** admitted pair, use the QA toolchain's `bin` first on `PATH`
+and its `lib` alone on `LD_LIBRARY_PATH`. Run
+[`facto_loader.py`](../../tools/loup_f3r_screen/facto_loader.py) with the
+device class (`86` or `89`) and signed `src86` or `src89` path before the
+idle check and again under the owner guard with `--` and the unmodified
+runner command. Preserve that environment through execution. Bind both
+loader checks and the guard log to both fit receipts. A binary hash alone
+cannot establish identical cuBLAS arithmetic.
 
 ## Fixed comparison
 
