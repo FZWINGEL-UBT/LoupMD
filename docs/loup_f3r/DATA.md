@@ -1582,3 +1582,20 @@ data for this experiment.
   controls: release, initialization and hardware differences preclude
   attributing the entire effect to width. Previously measured DEV data
   are not a fresh test. This diagnostic is not a promotion decision.
+
+The [terminal evaluator](../../tools/loup_f3r_data/medium_development.py)
+uses signed admission `dfdda3e5f081…`, the V47 build and the original
+B and S inference receipts. `controls` is CPU-only. The remaining stages
+require the released `results/medium_e24.json` digest and complete fits;
+only `predict` uses a GPU after explicit approval and an idle handoff.
+
+```sh
+D=tools/loup_f3r_data/medium_development.py
+set -- "$C/loup-f3r-medium-e24" "$C/loup-f3r-mature/development/medium-e24"
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" controls "$@"
+set -- "$@" --training "$TRAINING"
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" audit "$@"
+python3 "$GUARD" "$PY" -B "$D" predict "$@"
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" score "$@"
+CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" verify "$@"
+```
