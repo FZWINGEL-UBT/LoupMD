@@ -1406,3 +1406,51 @@ done
 CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" score "$@"
 CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" verify "$@"
 ```
+
+### Horizon result: both improve, no resolved narrowing
+
+[Full paired receipt](mt_development_e72.json) · [Native training](mt_e72.json) ·
+[Separate TRAIN-only recipe diagnostic](CEILING_SCORE.md)
+
+Both fits improved on general and rare forces. On general, BT improved
+by **4.18** [3.14, 5.15] and MT by **4.76** [3.93, 5.59] meV/Å RMSE.
+MT still had higher force error at E72. All three seeds agreed on this
+direction for general, rare and low RMSE, but not validation-low.
+The gap changes for **all four masks, both RMSE and MAE**, include zero:
+this experiment does not resolve preferential catch-up or establish parity.
+
+| Long120, meV/Å | BT RMSE 24→72 | MT RMSE 24→72 | MT−BT RMSE at 72 [95%] | Change in gap [95%] | MT−BT MAE at 72 [95%] |
+|---|---:|---:|---:|---:|---:|
+| General | 202.50→198.33 | 214.30→209.54 | +11.21 [8.87, 13.26] | −0.58 [−1.86, 0.62] | +6.88 [5.99, 7.72] |
+| Rare | 335.25→329.01 | 353.91→345.65 | +16.65 [9.42, 24.00] | −2.01 [−9.62, 4.39] | +12.57 [8.97, 16.48] |
+| Low | 138.81→139.36 | 158.39→153.76 | +14.40 [2.79, 24.93] | −5.18 [−19.54, 6.96] | +7.72 [4.44, 10.94] |
+| Validation-low | 101.69→99.17 | 107.09→101.38 | +2.22 [−5.45, 8.76] | −3.18 [−7.82, 0.59] | +3.52 [1.11, 5.80] |
+
+The energy contrast depends on the head. Final long120 OMat24 energy
+RMSE was lower for MT (77.78 vs 91.01 meV/atom), although its own E24
+value was 76.03. MatPES energy was higher (101.97 vs 97.22).
+Stress RMSE was lower for MT on OMat24 (79.90 vs 81.08 meV/Å³)
+and MatPES (7.75 vs 8.21). These are pooled point estimates.
+
+**Clock sensitivity.** All three E72 pairs matched GPU UUID and driver.
+MT completed E72 in 1,286.82 / 1,043.51 / 1,023.94 native training seconds;
+the last eligible BT epochs were 51 / 50 / 50 at 99.82 / 98.24 / 98.77%
+of those times. MT−BT RMSE was +7.71 [5.45, 9.78] general, +11.80
+[4.32, 19.37] rare, +13.29 [1.79, 23.76] low and −0.47 [−7.70, 5.99]
+validation-low. This compares fully annealed MT to partly trained BT.
+The E24 clock comparison used seeds 42/43 only (MT24 vs BT16); do not
+subtract the two time sensitivities as a paired trend.
+
+**Late VALID dynamics.** OMat24 force RMSE at E60/66/72 was
+202.33/201.57/201.05 (BT) and 215.47/214.03/214.34 (MT) meV/Å.
+Descriptive 13-point slopes were −0.083 and −0.072 meV/Å per epoch.
+MatPES was much noisier: 368.75/337.96/348.08 and 317.73/320.53/321.16,
+slopes −1.636 and +0.178, with mixed signs across seeds for each model.
+These monitor readings cannot establish a plateau.
+
+Replayed with evaluator `e9cc48b56c`, training `1a4b051f1fca…`,
+admission `2a1461119597…`, receipt `30a99ddc49b1…`. Six missing EMA
+points were predicted on the same guarded trillian A4000; all historical
+points were read from their original archives. Seed 44 ran only after
+three fresh spaced idle checks following a between-job utilization refusal.
+CPU re-scoring reproduced the receipt exactly.
