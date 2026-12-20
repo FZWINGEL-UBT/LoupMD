@@ -1,0 +1,26 @@
+# Single-source fitting and recipe comparison
+
+This experiment asks whether MIRAP-S (S) or the V44 baseline (B) fits the same DFT examples more closely at a fixed update budget, and whether the answer changes with the objective. It is not a claim about a limiting error, an independent generalization test, or a reproduction of the [MIRAP optimizer](https://arxiv.org/abs/2612.16718). Only the frozen [OMat24](https://arxiv.org/abs/2410.12771) TRAIN source is eligible. No long120 labels or prior learned weights enter this study.
+
+## Locked before training
+
+Use the nested 16,384 → 2,048 → 256 single-head fits and the same disjoint 2,048-frame internal monitor. All tiers contain the core 256 in the same order. No validation frame supplies a statistic. One V42 initialization per tier and seed fixes that tier's vocabulary, head and E0 from its own fit only. B grows from that start with its fitted scale and standardizers. S uses only vocabulary, head and E0 and initializes fresh parameters; its S12 statistics see each fit frame once. Never use G, a larger fit, a previously fitted network or a monitor-selected checkpoint for initialization.
+
+Both architectures use seeds 42, 43 and 44, matching each epoch's exact training permutation. Each full pass visits every example once, at batch 128. No resampling, masked heads or protected replay. Use 4,096 optimizer updates per run, i.e. 524,288 presentations: 32, 256 or 2,048 passes respectively. Use the same centered blocked SOAP + cautious Adam schedule (5% warmup and cosine .003 → .0001), clipping and EMA 0.98. Compare **terminal EMA** at equal updates, and compare the saved EMA at **32 visits per example** (4,096 / 512 / 64 updates). These answer different questions: the smallest equal-visit comparison is still warming up, and the largest is fully annealed. Use pass-one native metrics for context, not selection. No best-checkpoint reporting or test-based adaptation.
+
+| Recipe | Change from C |
+|---|---|
+| C | E/F/S 1/20/100, squared objective, 12-site force denominator, stress, SOAP refresh 32 and default multiplier |
+| W | Weights only, 20/20/5 |
+| R | Absolute energy, vector-force and tensor shape only, retaining the reference normalization |
+| N | Atom force reduction and virial per atom only |
+| O | Refresh SOAP every 8 steps only |
+| A | SOAP learning-rate multiplier 1 instead of the default only |
+| P | W + R + N: MIRAP-inspired S29 objective with baseline optimizer |
+| X | P plus the refresh change O |
+
+Use all eight recipes on 16,384 (48 fits), and C and P on 2,048 and 256 (24 more). Reuse the largest C and P fits; the baseline is trained with the same executable as the treatments. Comparisons with C isolate one change for W/R/N/O/A; P is composite, X−P isolates the refresh change under P. This is not a full factorial. Evaluation remains in physical units, independent of the objective or denominator used for training.
+
+## Checks and reporting
+
+Require immutable tier and binary receipts, matching seed, initialization, input order and complete native epoch hashes, exact cumulative presentation and atom counts, finite metrics, actual optimizer and architecture markers, and trained terminal live and EMA states. Only retain epoch zero, visit 32 and terminal states. Evaluate signed native OMat24 force components for every fit frame and every monitor frame at both horizons, once when identical. Report pooled component RMSE and MAE over all sites and seeds, and separately on the core 256; the monitor is not part of the fit. Use native energy per atom and stress RMSE on each complete split; core-only E/S are not implied. Report paired uncertainty conditional on these seeds, not just point estimates. Training loss itself is not comparable across recipes. Neither a low fit error nor a small gap certifies a new production model.
