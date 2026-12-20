@@ -145,19 +145,19 @@ def dataset(data):
     return m
 
 
-def package(pin,sums,qa):
-    manifest = pinned(PKG/'sha256sums',sums)
+def package(pin,sums,qa,*,pkg=PKG):
+    manifest = pinned(pkg/'sha256sums',sums)
     files = {path:d for d,path in (line.split() for line in manifest.read_text().splitlines())}
-    archive = pinned(PKG/'source.tar',files['source.tar'])
+    archive = pinned(pkg/'source.tar',files['source.tar'])
     with tarfile.open(archive,'r:') as tar:
         require(tar.pax_headers.get('comment')==pin,'Wrong native source')
-    pinned(PKG/'qa/receipt.json',qa)
+    pinned(pkg/'qa/receipt.json',qa)
     binaries = {}
     for sm in ('86','89'):
         binaries[sm] = {}
         for tool in TOOLS:
             key = str(Path('src'+sm)/GATE/tool)
-            pinned(PKG/key,files[key])
+            pinned(pkg/key,files[key])
             binaries[sm][tool] = files[key]
     return dict(pin=pin,sums=sums,qa=qa,source=files['source.tar'],binaries=binaries)
 
@@ -174,7 +174,7 @@ def prepare(args):
 
 
 def checkpoint(path,version,species):
-    size = {42:2592,44:2608,46:2624}[version]
+    size = {42:2592,44:2608,46:2624,47:2632}[version]
     with path.open('rb') as f:
         require(f.read(16)==struct.pack('<8sII',f'LOUPFV{version}'.encode(),version,size),'Wrong architecture')
         cfg = f.read(size)
@@ -185,11 +185,16 @@ def checkpoint(path,version,species):
         baseline = f.read(count*8)
         require(np.isfinite(np.frombuffer(baseline,'<f8')).all(),'Nonfinite E0')
         stats = b''
-        if version==46:
-            stats = f.read(238*8)
+        if version in (46,47):
+            features = 119 if version==46 else 393
+            stats = f.read(2*features*8)
             a = np.frombuffer(stats,'<f8')
-            require(np.isfinite(a).all() and (a[119:]>0).all(),'Invalid S12')
+            require(np.isfinite(a).all() and (a[features:]>0).all(),'Invalid S12')
         width, = struct.unpack('<I',f.read(4))
+        if version==47:
+            require(struct.unpack_from(f'<{count}i',cfg,364)==(4,)*count and
+                    tuple(struct.unpack_from('<i',cfg,k)[0] for k in (720,748,804,2616,2624))==(6,3,256,0,1)
+                    and width==1400448+(264+649)*count,'Wrong MIRAP-M geometry or one-head layout')
         offset = f.tell()
     require(width>0 and path.stat().st_size==offset+16*width,'Checkpoint length')
     w = np.memmap(path,mode='r',dtype='<f8',offset=offset,shape=(2,width))
@@ -198,8 +203,8 @@ def checkpoint(path,version,species):
                 stats=hashlib.sha256(stats).hexdigest() if stats else None,width=width),w
 
 
-def commands(n,seed,sm,arch,code):
-    folder = PKG/('src'+sm)/GATE
+def commands(n,seed,sm,arch,code,*,pkg=PKG):
+    folder = pkg/('src'+sm)/GATE
     key = f'{n}-{seed}'
     common = [str(folder/TOOLS[0]),'--train-head',f'omat24={DATA}/fit-{n}.xyz','--seed',str(seed),
               '--batch',str(BATCH),'--data-threads','4','--timing']
@@ -208,7 +213,7 @@ def commands(n,seed,sm,arch,code):
     policy = recipe(code)
     visits = STEPS*BATCH//n
     train = common+['--load-ckpt',str(ROOT/'anchors'/key/'anchor.loupf'),'--valid-head',f'omat24={DATA}/eval.xyz',
-        '--ace-backbone' if arch=='B' else '--mirap-s','1','--draw-seed',str(seed),'--epochs',str(visits),
+        {'B':'--ace-backbone','S':'--mirap-s','M':'--mirap-m'}[arch],'1','--draw-seed',str(seed),'--epochs',str(visits),
         '--eval-every','4' if visits==32 else '32','--lr','.003','--lr-final','.0001','--ema','.98',
         '--soap-center','--soap-audit','--save-ckpt','final.loupf','--save-epoch','32','--save-epochs','epoch-']
     for k,v in policy.items():
@@ -239,11 +244,12 @@ def curves(text,n,seed,arch,code,sites,order):
                f'[Budget] pair_context=0 message_pass=0 epoch_samples={n} updates={STEPS}',
                f'[Schedule] seed={seed} draw_seed={seed} active_caution=0']
     require(all(v in text for v in markers) and '[Data] standardization_s=' not in text and
-            ('[S1] MIRAP-S=1' in text)==(arch=='S'),'Missing path/optimizer marker')
+            ('[S1] MIRAP-S=1' in text)==(arch=='S') and
+            ('[S1] MIRAP-M=1' in text)==(arch=='M'),'Missing path/optimizer marker')
     require(fields(text,'Recipe')==[{k:str(v) for k,v in recipe(code).items()}],'Changed objective or optimizer')
     require(fields(text,'Snapshot')==[dict(epoch=str(e),updates=str(e*n//BATCH),path=f'epoch-{e}.loupf')
                                     for e in (0,32)],'Wrong saved epochs')
-    if arch=='S':
+    if arch in ('S','M'):
         norm, = fields(text,'MIRAP')
         require((norm['frames'],norm['atoms'],norm['hash'])==(str(n),str(sites),fnv(range(n))),'Wrong S12 population')
     require([(int(r['epoch']),r['hash']) for r in fields(text,'Draw')]==list(enumerate(order,1)),
@@ -260,7 +266,7 @@ def curves(text,n,seed,arch,code,sites,order):
         row = {k:int(work[k]) for k in ('epoch','updates','structures','atoms','s1_edges','s2_edges','tail_edges')}
         require(epoch==int(e)==int(audit['epoch'])==row['epoch'] and row['updates']*BATCH==row['structures']==epoch*n
                 and row['atoms']==epoch*sites and row['s1_edges']>0 and row['tail_edges']==0 and
-                row['s2_edges']==(0 if arch=='S' else row['s1_edges']) and 0<=float(loss)<math.inf and
+                row['s2_edges']==(row['s1_edges'] if arch=='B' else 0) and 0<=float(loss)<math.inf and
                 int(audit['guarded'])==int(audit['excess_blocks'])==0 and int(audit['total_blocks'])>0 and
                 (rows[-1]['train_s'] if rows else 0)<float(work['train_s'])<math.inf,'Wrong work, loss or SOAP audit')
         rows.append(dict(**row,loss=float(loss),train_s=float(work['train_s']),fit=scores(2*i+1),eval=scores(2*i+2)))
@@ -268,20 +274,21 @@ def curves(text,n,seed,arch,code,sites,order):
 
 
 def audit(folder,anchor,model,n,seed,arch,code,p,m,order):
-    version = 44 if arch=='B' else 46
+    version = {'B':44,'S':46,'M':47}[arch]
     initial,w = checkpoint(folder/'epoch-0.loupf',version,p['species'])
     require(initial['e0']==anchor['e0'] and np.array_equal(w[0],w[1]),'Changed reference or initial EMA')
     if arch=='B':
         require(np.array_equal(w[:,:anchor['width']],model) and not w[:,-128*80:].any(),'Wrong V42 growth')
     else:
-        require(not w[:,-len(p['species'])*(128+119):].any(),'Changed initial S readouts')
+        hidden,features = (128,119) if arch=='S' else (256,393)
+        require(not w[:,-len(p['species'])*(hidden+features):].any(),'Changed initial MIRAP readouts')
     for file in ('epoch-32.loupf','final.loupf'):
         header,trained = checkpoint(folder/file,version,p['species'])
         require(header==initial and all(not np.array_equal(a,b) for a,b in zip(w,trained)),'Inactive training or changed stats')
         if arch=='B':
             require(all(r[-128*80:].any() for r in trained),'Inactive ACE mixer')
         else:
-            require(all(r[-len(p['species'])*119:].any() for r in trained),'Inactive S linear readout')
+            require(all(r[-len(p['species'])*features:].any() for r in trained),'Inactive MIRAP linear readout')
     text = (folder/'train.log').read_text()
     curve = curves(text,n,seed,arch,code,m['files'][f'fit-{n}.xyz']['sites'],order)
     return initial,curve
@@ -305,19 +312,24 @@ def execute(folder,cmd,out):
         subprocess.run(cmd,cwd=folder,stdout=stdout,stderr=stderr,check=True)
 
 
-def run(args,p,m,orders):
+def admit(args,p):
     # The guard is the direct parent; it kills this whole process group on contention.
     require(str(GUARD).encode() in Path(f'/proc/{os.getppid()}/cmdline').read_bytes().split(b'\0'),'Owner guard required')
     host = platform.node().split('.')[0]
     require(host==args.host and host in ('leto','leeloo','trillian','coraline','murphy'),'Unapproved workstation')
-    n,seed = args.n,args.seed
-    key = f'{n}-{seed}'
     gpu = idle()
     sm = gpu.rsplit(', ',1)[1].replace('.','')
     require(sm in p['build']['binaries'] and gpu==args.gpu,'Unapproved GPU identity')
     for _ in range(2):
         time.sleep(1)
         require(idle()==gpu,'Changed accelerator')
+    return host,gpu,sm
+
+
+def run(args,p,m,orders):
+    host,gpu,sm = admit(args,p)
+    n,seed = args.n,args.seed
+    key = f'{n}-{seed}'
     directory = ROOT/'anchors'/key
     directory.mkdir()
     start = commands(n,seed,sm,None,None)
@@ -325,16 +337,22 @@ def run(args,p,m,orders):
     execute(directory,start,'init.log')
     anchor,model = load_anchor(directory,n,seed,sm,p)
     anchor_digest = sha(directory/'anchor.loupf')
-    for name,arch,code in cells(n,seed):
+    run_group(ROOT,PKG,cells(n,seed),args,p,m,orders[key],(host,gpu,sm),anchor,model,anchor_digest)
+
+
+def run_group(root,pkg,group,args,p,m,order,identity,anchor,model,anchor_digest):
+    host,gpu,sm = identity
+    n,seed = args.n,args.seed
+    for name,arch,code in group:
         time.sleep(1)
         require(idle()==gpu,'Device changed')
-        folder = ROOT/'runs'/name
+        folder = root/'runs'/name
         folder.mkdir()
-        cmd = commands(n,seed,sm,arch,code)
+        cmd = commands(n,seed,sm,arch,code,pkg=pkg)
         save(folder/'commands.json',cmd)
         print('LAUNCH',name,flush=True)
         execute(folder,cmd['train'],'train.log')
-        header,curve = audit(folder,anchor,model,n,seed,arch,code,p,m,orders[key])
+        header,curve = audit(folder,anchor,model,n,seed,arch,code,p,m,order)
         for tag,argv in cmd.items():
             if tag!='train':
                 execute(folder,argv,tag+'.csv')
@@ -356,16 +374,16 @@ def load_anchor(directory,n,seed,sm,p):
     return h,model
 
 
-def report(prepared,p,m,orders):
+def review(prepared,p,m,orders,*,root=ROOT,pkg=PKG,tiers=TIERS,group=cells,architectures='BS'):
     fits,anchors = {},{}
-    for n in TIERS:
+    for n in tiers:
         e0 = set()
         for seed in SEEDS:
             key = f'{n}-{seed}'
             device = None
             starts,geometry = {},{}
-            for name,arch,code in cells(n,seed):
-                folder = ROOT/'runs'/name
+            for name,arch,code in group(n,seed):
+                folder = root/'runs'/name
                 path = folder/'fit.json'
                 fit = json.loads(path.read_text())
                 files,sm = fit['files'],fit['sm']
@@ -381,7 +399,7 @@ def report(prepared,p,m,orders):
                 require(device==identity and fit['anchor']==anchors[key]['anchor.loupf'],'Changed initial state or host')
                 for file,digest in files.items():
                     pinned(folder/file,digest)
-                cmd = commands(n,seed,sm,arch,code)
+                cmd = commands(n,seed,sm,arch,code,pkg=pkg)
                 require(json.loads((folder/'commands.json').read_text())==cmd,'Changed invocation')
                 for tag,argv in cmd.items():
                     if tag!='train':
@@ -393,10 +411,15 @@ def report(prepared,p,m,orders):
                 require(geometry.setdefault(arch,work)==work and
                         (n!=16384 or files['epoch-32.loupf']==files['final.loupf']),'Different graph or snapshot')
                 fits[name] = sha(path)
-            require(len(starts)==2,'Missing architecture')
+            require(set(starts)==set(architectures),'Missing architecture')
         require(len(e0)==1,'Different E0 within tier')
-    require(set(p['names'])==set(fits) and len(fits)==72,'Incomplete study')
-    release = dict(data=p['data'],prepared=prepared,build=p['build'],anchors=anchors,fits=fits)
+    require(set(p['names'])==set(fits),'Incomplete study')
+    return dict(data=p['data'],prepared=prepared,build=p['build'],anchors=anchors,fits=fits)
+
+
+def report(prepared,p,m,orders):
+    release = review(prepared,p,m,orders)
+    require(len(release['fits'])==72,'Incomplete B/S study')
     (ROOT/'results').mkdir()
     save(ROOT/'results/ceiling.json',release)
 
