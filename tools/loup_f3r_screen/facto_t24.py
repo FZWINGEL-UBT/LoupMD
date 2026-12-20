@@ -72,10 +72,10 @@ def engagement(folder,anchor,start):
     return dict(header=header,init=init,terminal=terminal)
 
 
-def banner(text,anchor,total,epochs):
+def banner(text,anchor,total,epochs,terminal):
     require(all(v in text for v in (f'Loaded checkpoint {anchor} ','[S1] FACTO-S=1 reconstruction',
-            '[S1] ACE backbone=0','[SOAP] centered projected variance','[Checkpoint] Saved final.loupf [OK]',
-            'S=83 heads=2 s1_kind=7',' zbl=4 ',med.BANNER,
+            '[S1] ACE backbone=0','[SOAP] centered projected variance',f'[Checkpoint] Saved {terminal} [OK]',
+            'S=83 heads=2 s1_kind=7',' zbl=4 ',' H1=384 H_exp=0 rc=(6.00,6.00,0.00)',med.BANNER,
             f'params={COUNT} | train={total} valid=1024 test=0',
             f'[Budget] pair_context=0 message_pass=0 epoch_samples={epochs[0]} updates={epochs[1]}')) and
             not any(v in text for v in ('[MIRAP]','[S1] MIRAP-M=1','[S1] MIRAP-S=1','standardization_s=')),
@@ -92,7 +92,7 @@ def metrics(folder,arm):
             and spec['md']==info['pin'] and sha256(anchor)==spec['initial_G'],'Wrong FT anchor, budget or release')
     result = engagement(folder,anchor,info['starts'][str(seed)])
     text = (folder/'train.log').read_text()
-    banner(text,anchor,5000000,(1048576,98304))
+    banner(text,anchor,5000000,(1048576,98304),'final.loupf')
     curve,valid = med.trajectory(folder,text,seed,277,GRAPH)
     return dict(result,initial_valid=valid,curve=curve)
 
@@ -184,21 +184,24 @@ def smoke(root,p,build):
     tokens = c['command'][1:-2]
     for key in ('--save-epochs','--save-ckpt'):
         i = tokens.index(key)+1
-        tokens[i] = cmd[i+1]
+        tokens[i] = 'C/'+tokens[i]
     require(cmd[1:]==[*tokens,'--facto-s','1'] and
             sha256(Path(cmd[0])) in [v['binaries']['loup_f_train'] for v in build['builds'].values()],
             'Wrong smoke inputs, objective, model or steps')
     folder = pkg/'qa/C'
     anchor = r.anchor(root,42)
     text = ceiling.pinned(pkg/'qa/C.log',sums['qa/C.log']).read_text()
-    banner(text,anchor,med.PREFIX,(med.PREFIX,40))
+    banner(text,anchor,med.PREFIX,(med.PREFIX,40),cmd[cmd.index('--save-ckpt')+1])
     engagement(folder,anchor,build['starts']['42'])
+    original = ceiling.pinned(prior/'smoke/MED-42/train.log',c['log_sha256']).read_text()
+    draw, = med.fields(text,'Draw')
+    require([draw]==med.fields(original,'Draw'),'Different calibration permutation')
     work, = med.fields(text,'Work')
     audit, = med.fields(text,'SOAP-Audit')
     require(all(work[k]==c['work'][k] for k in g.train.WORK) and 0<float(work['train_s'])<math.inf and
             audit['total_blocks']=='277' and audit['guarded']==audit['excess_blocks']=='0' and
             sha256(folder/'final.loupf')==sums['qa/C/final.loupf'],'Unverified V48 activation or timing')
-    return dict(sample=p['sample'],work=work,log=sums['qa/C.log'],command=sums['qa/C.args.json'],
+    return dict(sample=p['sample'],work=work,draw=draw['hash'],log=sums['qa/C.log'],command=sums['qa/C.args.json'],
                 final=sums['qa/C/final.loupf'])
 
 
