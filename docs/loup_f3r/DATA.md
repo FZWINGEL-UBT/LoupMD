@@ -1599,3 +1599,45 @@ python3 "$GUARD" "$PY" -B "$D" predict "$@"
 CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" score "$@"
 CUDA_VISIBLE_DEVICES='' "$PY" -B "$D" verify "$@"
 ```
+
+### Mixed T24 result: M improves on S; the low-force comparison with B is mixed
+
+[Signed terminal estimates and seed effects](medium_development_e24.json)
+
+**The force advantage over S transferred.** M had lower RMSE and MAE
+than S on all four masks and both full heads, with agreement across all
+three seeds. General force RMSE fell from 214.30 to 193.92 meV/Å and
+MAE from 136.78 to 122.35. General RMSE differences by seed 42/43/44
+were −20.86 / −20.29 / −19.99 versus S and −9.31 / −8.83 / −7.62
+versus B.
+
+| Mask | M RMSE / MAE | M−S RMSE [95%] | M−S MAE [95%] | M−B RMSE [95%] | M−B MAE [95%] |
+|---|---:|---:|---:|---:|---:|
+| General | 193.92 / 122.35 | −20.38 [−21.94, −18.90] | −14.44 [−15.18, −13.71] | −8.58 [−10.51, −6.80] | −7.16 [−7.99, −6.37] |
+| Rare | 314.87 / 213.72 | −39.03 [−46.19, −32.12] | −29.69 [−33.13, −26.26] | −20.37 [−27.19, −13.83] | −15.75 [−19.49, −12.10] |
+| Low | 144.60 / 73.48 | −13.79 [−22.78, −5.70] | −9.12 [−10.89, −7.32] | +5.79 [−5.22, 17.66] | −0.14 [−2.96, 2.72] |
+| Validation-low | 94.91 / 49.90 | −12.18 [−16.00, −7.83] | −8.19 [−10.11, −6.23] | −6.78 [−11.75, −1.99] | −2.99 [−5.16, −0.90] |
+
+All forces are in meV/Å. M also improved over B on general and rare
+forces, but **did not establish low-force noninferiority**. Low RMSE
+rose versus B for all three seeds (+9.38 / +4.09 / +3.86), with a wide
+formula interval. The smaller validation-low subset went the other way
+for every seed. It is not a replacement for the full low mask.
+
+| Full head | M force RMSE / MAE | Energy RMSE B / S / M (meV/atom) | Stress RMSE B / S / M (meV/Å³) |
+|---|---:|---:|---:|
+| OMat24 | 220.19 / 137.37 | 95.43 / 76.03 / 76.37 | 81.33 / 80.62 / 79.64 |
+| MatPES | 148.23 / 77.57 | 98.46 / 104.81 / 95.88 | 9.63 / 8.29 / 7.00 |
+
+Energy and stress are pooled point estimates. M had lower MatPES energy
+and lower stress on both heads than either control. OMat24 energy was
+close to S, with mixed seed differences. Full MatPES force RMSE was
+6.80 [−3.10, 17.92] higher than B. These fixed-update results do not
+measure time to accuracy or establish an overall production win.
+
+**Verification.** Evaluator `787c43623e`, signed training `58cfd7db8c53…`,
+admission `ddd74296a446…`, receipt `65b140583aa1…`. The V47 package,
+training reader and input hashes matched. All three terminal EMAs ran
+in one guarded trillian A4000 job after three idle observations. All
+historical force contrasts, seed deltas and interval limits reproduced
+within 10⁻¹⁰ meV/Å, and CPU replay reproduced the new receipt exactly.
