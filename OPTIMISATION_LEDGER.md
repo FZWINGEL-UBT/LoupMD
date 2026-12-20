@@ -41,6 +41,13 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 20 Dec 2026 — [Loup-F3R S29 recipe screen + M/P/MT72 close-out, M improves on T24](docs/loup_f3r/CEILING_SCORE.md):
+  72 nested B/S fits gate PASS (P−C holdout B −15.36/S −13.98) + 12 M
+  nested (16k joint holdout C −23.75/P −22.35); MT72 S−B DEV +11.22
+  persists; T24 P MAE-only, no gap closure; MED24 C M−S −20.38 and
+  M−B general/rare/val-low resolved better, low vs B +5.79 ns
+  (`6b208b717c`, `5b7dc39e06`, `9b2bb8488e`, `2e81099405`). Physics
+  no qualification anywhere (Si fail 2–3 fs all arms).
 - 20 Dec 2026 — [Loup-F3R MIRAP-S V46 on matched T E24, force-worse, no win](docs/loup_f3r/MT.md):
   fresh MIRAP-S (6/5 Å, widths 16/8/6/4) vs archived RT/BT/CT, same T
   recipe/draws; MT−BT +11.80/+18.66/+19.58/+5.40 meV/Å all-seed
@@ -1824,6 +1831,61 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
   RT/BT/CT or any prior study.** DEV panels are previously used
   development sets; VALID remained a monitor; no locked labels
   scored in any comparison here.
+
+- **Close-out — S29 recipe screen, M/P/MT72/MED24 diagnostics
+  (96 fits: 72 nested B/S + 12 M nested + 3 MT72 + 6 P + 3 MED24).**
+  Signed S29 recipe (`loup_f_model.cuh:1110` Objective; CLI in
+  `loup_f_gate1/README.md:164-170`): nested screen over
+  16,384/2,048/256-frame tiers, B/S backbones × C/P recipes, E0
+  anchors exact, all nine groups passed (`136f447287`,
+  `ceiling.json 28bf079b…`; [CEILING_SCORE.md](docs/loup_f3r/CEILING_SCORE.md)
+  `bb61d3bb8c`: 72/72 fits, 192 exports, gate PASS; P−C holdout
+  B −15.36 [−20.27, −10.10] / S −13.98 [−18.05, −10.02] meV/Å, gap
+  change unresolved). V47 M nested 16k (`6b208b717c`,
+  `CEILING_SCORE.md:225`): M−S holdout C −23.75 [−29.57, −18.40] /
+  P −22.35 [−26.59, −18.00], FIT C −47.92 / P −46.81, every seed
+  favouring M on both sets; M−S interaction unresolved at 16k (joint
+  advantage, not interaction-proven). MT72 (3/3, `cdfa88dd64`/
+  `7edd6d78d7`): S−B DEV +11.22 [8.99, 13.35], TRAIN +12.34
+  [10.36, 14.38]; vs-E24 changes unresolved — the MIRAP-S force
+  disadvantage persists at 72 epochs. T24 P (6/6, `43673f1105`,
+  `13aa9a2b11`): DEV MAE resolved better (B −2.05/S −2.24), RMSE
+  unresolved (+2.54/+0.76; S rare +9.56 [2.24, 17.81]), TRAIN P−C
+  ≈ 0 — no gap closure, no H72 escalation. **MED24 C (3/3,
+  `5b7dc39e06`, DATA.md mixed-T24 section): M actual improvement
+  transfers to the full mixed-T recipe** — general RMSE 193.92 vs
+  S 214.30 / B 202.50 meV/Å; **M−S −20.38 [−21.94, −18.90]**,
+  M−B −8.58 [−10.51, −6.80], rare M−B −20.37, val-low M−B −6.78
+  all resolved; **low vs B +5.79 [−5.22, +17.66] unresolved with
+  all three seeds higher (+9.38/+4.09/+3.86) — low-force
+  noninferiority vs B is NOT established.** Matched-2,046 gap
+  ([MEDIUM_GAP.md](docs/loup_f3r/MEDIUM_GAP.md) `9b2bb8488e`):
+  M−S DEV −20.39 / TRAIN −22.81, Δgap +2.42 [0.024, 4.79] barely
+  resolved; M−B Δgap +2.13 [−0.30, +4.61] unresolved. Numerical
+  controls: public packed-FP64 vs MDAPY CPU replay 12/12 M+S, max
+  descriptor/E/F/W ≈ 4×10⁻⁷ (`0687049c1495`); trained C/P oracle
+  PASS, max scaled FD 3.16×10⁻⁸/7.41×10⁻⁸, FP32 relL2 ≤2.79×10⁻⁵
+  (`312f210f580b`). Physics, absolute 0.02 meV/atom 1 fs gate, no
+  qualification anywhere: MT72 3/6 both horizons all-STO
+  (`2d97afed587b`); P 10 ps BT 1/6 / MT 2/6, Si worse than C
+  (`f96acc15f750`); MED24 12/12 technical, 3/6 at 200 fs, 2/6 at
+  10 ps (STO-42/43 only; STO-44 crosses +0.020067374 @4005),
+  all Si fail at 2–3 fs, STO worse vs S, all Si worse vs B
+  (`2e81099405`). Posthoc CPU decomposition of signed P24/C24
+  residuals (27,755 general sites × 3 seeds, parity <3×10⁻¹¹, no
+  locked tests): P−C ΔMSE by reference-force norm
+  (<1/1–<3/≥3 eV/Å) V44 −93/−90/+1217, MIRAP-S −92/−270/+688
+  (meV/Å)² with all MAE bin contributions negative; independently
+  sorted upper-1% residuals +1716/+876 vs totals +1034/+326 — the
+  squared tail outweighs core gains; robust-core + squared-tail is
+  a future hypothesis only, untested. Caveats: intervals condition
+  on three fits (not seed populations); long120 DEV panels are
+  previously used development sets (nested-screen holdout is
+  internal); VALID monitors only; no locked labels scored; the
+  paper optimizer was not inherited for the MIRAP-S line; training
+  clocks are not MD throughput. No production/scaling verdict is
+  recorded here beyond the measured within-study improvements and
+  the explicit low-force caveat.
 
 ### Loup-F 2, native development screens
 
