@@ -38,3 +38,11 @@ python3 -B ../loupmd-s140-20261119/gpu_guard.py "$py" -B "$runner" fit "$PWD" "$
 ```
 
 Keep temporary files and caches in the study root. `runs/MT-{42,43,44}` retain the command, logs, peak RSS and snapshots. Only an independently checked terminal set can be handed to downstream evaluators; they consume `results/mt_e24.json` and `results/mt_e24.csv`.
+
+## Admission and interrupted attempt
+
+Native `da894189d2d45de6cbf7261fff67054e0c37bb0c`; `source.tar` SHA-256 `7b7f565058765536a69ae468c71bc1394054420a246bc06fe9635cea31463f65`; `sha256sums` SHA-256 `2c53dc1fb47811c49603fc30934eef90cd8e100226c6567aadc821e1f527f925`. Runner `aa2f83dc048b099a71b9862e197cb1e2832897ca902f5497fd679acbdee2b9e5`; prepared release `988e15c98bc96bbd5653091e621321e19669f609a5607cde22973a1777ee6d00`.
+
+MT-44 attempt 1 (leeloo, 20 December 2026, 15:37:56–15:38:26 CET) passed the initial idle check, then the active guard yielded to other GPU use (exit 75). The four-line trainer log ends at loading G-44 metadata. No normalization result, validation metric, epoch-0 file, draw or work record exists. The signed `--save-epochs` command requires a successful epoch-0 snapshot before entering the first draw loop, so **zero optimizer updates** were possible. This is a resource interruption, neither a model failure nor a scored observation. Preserve the seed, device, recipe and budgets; do not resume partial state, count startup against an attained train clock or replace a result based on scores.
+
+Private evidence: `attempts/leeloo-153826-yield75/sha256sums` SHA-256 `03762ccf2441b946d78fd2503438429f086d7acbfccdc9222bd3ab4b089b31fd`; `MT-44/train.log` SHA-256 `b5ce1de71d6774b83506c34ebe3145f92b1ca0a20e7ca82f9d51ba3dd7079389`. The archived plan and exact argv were checked against the same prepared release.
