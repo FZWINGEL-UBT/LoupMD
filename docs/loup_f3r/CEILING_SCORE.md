@@ -201,3 +201,23 @@ Reuse signed B/S predictions from the original study; do not refit them.
   comparisons condition on historical controls with different binaries
   and possibly different devices. They cannot establish an asymptotic
   capacity limit or authorize mixed T training.
+
+The [M evaluator](../../tools/loup_f3r_data/medium_score.py) reads only
+the two selected tiers of each recipe and regenerates the archived B/S
+intervals on each pass. `controls` is CPU-only, requires no V47 fits, and
+reproduced all three historical endpoint sets before M scoring.
+Use the same CPU environment above and the signed `results/medium.json`
+SHA256 as `MEDIUM`. Use original scorer `cbc21e3fdf` for historical
+`ceiling_score.json`; do not overwrite either study.
+
+```sh
+D=tools/loup_f3r_data/medium_score.py
+"$PY" -B "$D" controls
+"$PY" -B "$D" score  "$MEDIUM" "$OUT/medium_score.json"
+"$PY" -B "$D" verify "$MEDIUM" "$OUT/medium_score.json"
+```
+
+`SIZE-PASS` indexes each endpoint. `eval.eval` contains holdout forces,
+`fit.SIZE` and `fit.core` full FIT and common-prefix forces; `eval.heads`
+and `fit.heads` give full-panel energy and stress. `M-S-change` means
+(M−S)P − (M−S)C; seed order is 42, 43, 44 throughout.
