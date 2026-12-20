@@ -1,0 +1,19 @@
+{
+  "seed": 44,
+  "host": "leto",
+  "gpu": "NVIDIA RTX 4000 Ada Generation, GPU-6c3f704c-020b-d319-0cca-c9648af56888, 595.99.02, 8.9",
+  "prior_host": "leeloo",
+  "prior_gpu": "NVIDIA RTX 4000 Ada Generation, GPU-6e9769e7-eabd-979d-6ebd-030c76235faf, 595.99.02, 8.9",
+  "runner": "2bb95be1ee6c0d00ea61ebdef1bbdeb6b7902faa4b0ee9be2e7e6413e416ad07",
+  "prepared": "988e15c98bc96bbd5653091e621321e19669f609a5607cde22973a1777ee6d00",
+  "attempt": "03762ccf2441b946d78fd2503438429f086d7acbfccdc9222bd3ab4b089b31fd",
+  "completed": {
+    "MT-42": "8c341c9fa14b6a8b8b24380e8582729c7369bf33facae615352c41d5caa6549f",
+    "MT-43": "a0a125580db191ed9900795f9ff9d1e5c2f7b5c14792e53f471fc838e845a5f5"
+  },
+  "timing": "descriptive only",
+  "paired_clock_seeds": [
+    42,
+    43
+  ]
+}

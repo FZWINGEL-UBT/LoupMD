@@ -12,7 +12,7 @@ The signed native QA manifest `c6399819488b5cbcc77cd21a4115d57438512584687b9f935
 |---|---|---|---|---|
 | 42 | trillian | RTX A4000 | MT | RT, BT, CT |
 | 43 | leto | RTX 4000 Ada | MT | RT, BT, CT |
-| 44 | leeloo | RTX 4000 Ada | MT | RT, BT, CT |
+| 44 | leeloo controls → leto MT (amendment below) | RTX 4000 Ada | MT | RT, BT, CT |
 
 Use the signed RT command with the new executable and `--mirap-s 1`, not any ACE, site-joint or post-pooling switch. M5 bytes, head order, initialization seed, native parent rotation with period 24, and training recipe stay fixed. Per epoch: 315,276 MatPES + 65,536 low replays, 229,325 protected OMat24 and 438,439 ordinary parent slots. Train for 24 epochs × 4,096 updates of 256 frames = 25,165,824 presentations per seed. Centered blocked SOAP, refresh 32, LR .003 → .0001, E/F/S 1/20/100, all-site loss with the fixed 12-site denominator and EMA 0.98 are inherited, not the paper's optimizer. No fresh control, restart, best-epoch choice or adaptive schedule.
 
@@ -31,10 +31,8 @@ py=../loup-f2-refs/.venv/bin/python
 runner=tools/loup_f3r_screen/mt.py
 "$py" -B "$runner" history "$PWD"
 "$py" -B "$runner" prepare "$PWD" "$pin" "$sums" "$graph"
-# Only after explicit authorization and idle/memory admission, once per host:
+# Original fits 42/43 only, after authorization and idle/memory admission:
 python3 -B ../loupmd-s140-20261119/gpu_guard.py "$py" -B "$runner" fit "$PWD" "$prepared"
-# CPU-only, after all guarded processes return success:
-"$py" -B "$runner" report "$PWD" "$prepared"
 ```
 
 Keep temporary files and caches in the study root. `runs/MT-{42,43,44}` retain the command, logs, peak RSS and snapshots. Only an independently checked terminal set can be handed to downstream evaluators; they consume `results/mt_e24.json` and `results/mt_e24.csv`.
@@ -46,3 +44,20 @@ Native `da894189d2d45de6cbf7261fff67054e0c37bb0c`; `source.tar` SHA-256 `7b7f565
 MT-44 attempt 1 (leeloo, 20 December 2026, 15:37:56–15:38:26 CET) passed the initial idle check, then the active guard yielded to other GPU use (exit 75). The four-line trainer log ends at loading G-44 metadata. No normalization result, validation metric, epoch-0 file, draw or work record exists. The signed `--save-epochs` command requires a successful epoch-0 snapshot before entering the first draw loop, so **zero optimizer updates** were possible. This is a resource interruption, neither a model failure nor a scored observation. Preserve the seed, device, recipe and budgets; do not resume partial state, count startup against an attained train clock or replace a result based on scores.
 
 Private evidence: `attempts/leeloo-153826-yield75/sha256sums` SHA-256 `03762ccf2441b946d78fd2503438429f086d7acbfccdc9222bd3ab4b089b31fd`; `MT-44/train.log` SHA-256 `b5ce1de71d6774b83506c34ebe3145f92b1ca0a20e7ca82f9d51ba3dd7079389`. The archived plan and exact argv were checked against the same prepared release.
+
+## Pre-score hardware amendment
+
+After the interrupted attempt and two subsequent occupied-device observations, the only approved change for seed 44 was from leeloo to the exact GPU used by MT-43 on leto. Same RTX 4000 Ada, driver 595.99.02, sm89 binaries, seed-44 scratch initialization, training inputs, argv, schedule and checks. This is a fresh start; both completed fits remain immutable. No model or score determined the change. The first leto admission at 15:49:12 CET stopped before invoking the trainer because the device was busy.
+
+[Signed amendment](mt_relocation.json) `c8b4a166d75287ed059b6dac4bd1ec259a6374c3327714b5a49d6b926612501f` binds both UUIDs, both completed receipts, the interrupted evidence and `mt_leto.py` SHA-256 `2bb95be1ee6c0d00ea61ebdef1bbdeb6b7902faa4b0ee9be2e7e6413e416ad07`. Require three idle observations 10 seconds apart, zero compute applications, 20,010 MiB free, the same RAM floor and a separate active guard.
+
+**All three seeds remain in the primary equal-update comparison. Only seeds 42 and 43 support same-device paired clock comparisons.** The seed-44 time budget and attained epochs are descriptive across devices. Do not combine them into a three-seed paired time result.
+
+```sh
+amend=tools/loup_f3r_screen/mt_leto.py
+"$py" -B "$amend" prepare "$PWD"
+# Only the separately authorized seed 44 on cleared leto:
+python3 -B ../loupmd-s140-20261119/gpu_guard.py "$py" -B "$amend" fit "$PWD" "$relocation"
+# CPU only after all three signed fits:
+"$py" -B "$amend" report "$PWD" "$relocation"
+```
