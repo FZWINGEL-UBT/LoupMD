@@ -1,5 +1,9 @@
 # Does MIRAP-M fit the same nested examples more closely?
 
+**[All 12 fits verified](medium.json)** against the [V47 admission](medium.prepared.json). All six C/P pairs shared initial model bytes and a physical device. All 1,728 epoch permutations matched the original orders, and the reported cumulative examples, atoms, edges and updates matched MIRAP-S at every recorded epoch. The 18 distinct checkpoints produced 36 force tables across the fit and monitor sets.
+
+Seeds 42, 43 and 44 ran on trillian, leto and leeloo respectively at both sizes. Four of six groups used the original S device. At 16,384 frames seed 42 moved from coraline to trillian, and at 2,048 frames seed 43 moved from murphy to leto. Each move retained GPU model, driver and compute capability.
+
 This extends the [signed B/S comparison](CEILING_RUN.md) with **12 MIRAP-M fits only**. Use the same frozen OMat24 TRAIN prefixes at 2,048 and 16,384 structures, seeds 42–44 and objectives C and P. Do not select among recipes or rerun B/S. Exclude the 256 tier, the other ablations and the full mixed stream. [MIRAP](https://arxiv.org/abs/2612.16718) motivates the architecture; this does not reproduce the authors' training trajectory.
 
 Use the exact original V42 anchor for each size and seed. Both objectives must yield the same M-specific initial checkpoint for that size and seed, with the original E0 and species order; architecture-specific weights and feature statistics are not shared across sizes of network. Fit statistics use only the corresponding training prefix. Match every signed epoch permutation, update count, atom count and first-stage graph count to S, not merely the nominal sample size. Keep the two objectives together on a single device. Prefer the original physical device, permitting only the identical GPU model, driver and compute capability if it is unavailable. Record UUIDs; do not make a throughput claim.

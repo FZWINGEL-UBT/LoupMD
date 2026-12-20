@@ -1,0 +1,87 @@
+{
+  "anchors": {
+    "16384-42": {
+      "anchor.loupf": "6ff2327d5a68db4dc6fcc8f562415a55b1a40dcb87721a3fdfe55778352a00ea",
+      "command.json": "585e33a3db0a00b675c97c8e223848a1d04234f951318f5e605f3677f8976797",
+      "init.log": "05e666b4d544afabca990025e6d8a4adaf574227fcd9983c9f656582cf447416",
+      "init.log.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "16384-43": {
+      "anchor.loupf": "d622996e1a4207a686271f64585943053dfce564a22d8ff49d458fff9e214d73",
+      "command.json": "5f69ae2c1f2c7af44c141e0ad5fea6b5411f9a7e1646a7fc01bbdb6fefea5b44",
+      "init.log": "40498741922a72795f9a0f96d981907d1932be8444a3ebc75ace7dab9f84d097",
+      "init.log.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "16384-44": {
+      "anchor.loupf": "c6fe3e21197e29aa56fe5dd56e7ad1a898ea635c7c44de7fbd7014214594b9b7",
+      "command.json": "2ade9327b1f78d11d8072317380528c8daad1c81db3a601d59b7faf6df24dd2d",
+      "init.log": "3d854a02e5ea84a8cd6fdfedb30a82165742573831a75ab9b8b9e4698064e100",
+      "init.log.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "2048-42": {
+      "anchor.loupf": "b3fe9fd76aecc92d74e279d281a00b41368616a72ea29cb7fdbeb48b4f837efa",
+      "command.json": "126d133d6d8e04dd837eefd6a1f1da4f02a8a2c1b4c6b0e426f63969332ffdcf",
+      "init.log": "d80fd044d71b9523fd7f46184b38a2d90191fb7abe85354965ec960626ef76b4",
+      "init.log.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "2048-43": {
+      "anchor.loupf": "deea7b51e1adfa184dc45afd285ee6941cb008614f612348f295187120e94ea8",
+      "command.json": "8962dd65a3996ff3e8f317f57877b5f8e772a3f79b02ccb80d9cb688312f96be",
+      "init.log": "dffd961f9ef50b8c66a4d9920e2fdddb7fe03f09fa2995797e616f27ae352415",
+      "init.log.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "2048-44": {
+      "anchor.loupf": "1332e9a0f958e2f2df98906e2875b6f00135e3323df4e6efab67d9b1ea532fd3",
+      "command.json": "dc158cbeeeb1d164a10e4075b0689d84d027444253713e785d05d73297d00659",
+      "init.log": "53af4d74ec5e18b2ecd416afa0b8a1bbff91c896e58581cc84fab09fa3acc673",
+      "init.log.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "build": {
+    "binaries": {
+      "86": {
+        "loup_f_forces": "3e0cc06f8681234a3d496e9828e0ffedf5afd1eb5927c77d9d1a3e0bdce010ab",
+        "loup_f_train": "d48bc17e5f22937bb605bd60e8b328647c59e0ac4e613f5b011e6cb6a3b7e983"
+      },
+      "89": {
+        "loup_f_forces": "17e0e3432deba1ec77a3c361d04ad2be8e676f6dd8688e4f4db401b046848fbc",
+        "loup_f_train": "60692fc70431f1e543ba98da1ae52a701e9fcbbbb4670deacf883bccd2481fbe"
+      }
+    },
+    "pin": "3d548451a94f33ac45ee67874d8cc16ebf0770e9",
+    "qa": "d3115f449efacbd28b88ba049ee6e13153c3d5331088d3ecfbb4fd220f0ac973",
+    "source": "0ba9cf0329e8554ad4ac450f7da00b6a4adef317e12425be5d887727059c01a0",
+    "sums": "0be75c9189623fbeb4855bfcef29d03f37fbb1b5fc293bbff628229cf5fc09f4"
+  },
+  "controls": "28bf079bf885ae65c3406c08559cec3a13e81136e31ba04b6d9648cac718b760",
+  "data": "88a4bb1b03d12efa28d1326b0972849a87eb377adc9890ad3b1d6fcc405f9b84",
+  "fits": {
+    "M-C-16384-42": "527124dfc74428b553c34c8b12af3f6db46767e6395a18f8c83a322b99420fb3",
+    "M-C-16384-43": "f66010403e68b4792dda49c1397232fd531ac3033f2eecb5faffe84dcdbfd46d",
+    "M-C-16384-44": "927c6214fba3935f10f487a278dff78f9351e76acdbe10e749485b71638c4703",
+    "M-C-2048-42": "4a3a0b8f9316b3b444f85ea02ff2d7634ee31b815c472a19fcb7c6d80d2c89be",
+    "M-C-2048-43": "fef646ba70609842817471fec39bf6ada03da3b646c91efa24f9ef12be1e855e",
+    "M-C-2048-44": "ba1cda172ead309ffb724cbbae16f23a2d57f133b3970b15fc0b4178ffa9fa07",
+    "M-P-16384-42": "01121e018243977b606dbf165db8f73a4bdafb651c5cc1f6af475fd7582d32aa",
+    "M-P-16384-43": "1f2b61e69998190163cad9a1d1b9ce0f0d2541c6ab410e434dcdd65ee0694984",
+    "M-P-16384-44": "19266784d95887dfa299dba7d0c209cfb075cb206b8c1003ce38fccd5ca76855",
+    "M-P-2048-42": "d44cd097c4e39e4bf82ed41e65ab864402b72204c876f68f06edc1ff313027ae",
+    "M-P-2048-43": "acb0039233c9cfb747108aa00ccb61a8e41df9b4bdc524592b1ac01995e02b4a",
+    "M-P-2048-44": "7af752abe36df44d6101441cbbd81808ce09c650fb8c31402fa5d14a422bd9d5"
+  },
+  "prepared": "67505a0356fefe2b6a4b22e6d8c09365befe2746b2947e268a6f831124f8ac1f",
+  "same_device": {
+    "M-C-16384-42": false,
+    "M-C-16384-43": true,
+    "M-C-16384-44": true,
+    "M-C-2048-42": true,
+    "M-C-2048-43": false,
+    "M-C-2048-44": true,
+    "M-P-16384-42": false,
+    "M-P-16384-43": true,
+    "M-P-16384-44": true,
+    "M-P-2048-42": true,
+    "M-P-2048-43": false,
+    "M-P-2048-44": true
+  }
+}
