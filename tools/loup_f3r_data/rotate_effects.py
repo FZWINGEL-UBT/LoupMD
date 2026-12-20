@@ -21,7 +21,7 @@ def contrasts(names):
     return effects
 
 
-def force(panel, key, errors, effects):
+def force(panel, key, errors, effects, *, seed_count=len(SEEDS)):
     """Like Gate 1 paired_screen.paired, but keep the same draws across a double difference."""
     mask, counts = panel.masks[key]
     ids, index = np.unique(panel.frame[mask],return_inverse=True)
@@ -32,7 +32,7 @@ def force(panel, key, errors, effects):
     seeds = []
     for fits in errors.values():
         x = np.stack([e[key[0]][mask] for e in fits])
-        require(len(fits)==len(SEEDS) and x.shape[1:]==(counts[1],3), 'Incomplete paired coverage')
+        require(len(fits)==seed_count and x.shape[1:]==(counts[1],3), 'Incomplete paired coverage')
         sse, sae = (x*x).sum(axis=2), np.abs(x).sum(axis=2)
         seeds.append(np.column_stack((np.sqrt(sse.mean(axis=1)/3),sae.mean(axis=1)/3))*1000)
         columns.extend(np.bincount(index,v.mean(axis=0)) for v in (sse,sae))

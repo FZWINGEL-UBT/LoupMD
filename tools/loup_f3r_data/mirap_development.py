@@ -15,6 +15,7 @@ from rotate_effects import SEEDS, force
 
 CT_DEV = '6f6882fd4afed34d3b0c8d1507660105b0fa97260aea249fc94b5ea515993391'
 CENSUS = '298b3327eac04a2a8db6bfc16aff918afddbe220be3916ee01cde13564f22f03'
+RELOCATION = 'c8b4a166d75287ed059b6dac4bd1ec259a6374c3327714b5a49d6b926612501f'
 ARMS = ('BT','CT','RT','MT')
 EFFECTS = {'MT-BT':(-1,0,0,1), 'MT-CT':(0,-1,0,1), 'MT-RT':(0,0,-1,1)}
 
@@ -96,8 +97,24 @@ def clocks(fits,arms):
     return dict(matched_time=matched,budget_s=budgets,endpoints=endpoints)
 
 
+def relocation(root,refs):
+    """The interrupted MT-44 attempt made no update. Only its replacement GPU changes."""
+    path = root/'relocation.json'
+    million.require_hash(path,RELOCATION)
+    change = dev.load(path)
+    check_files(root,{'prepared.json':change['prepared'],'tools/loup_f3r_screen/mt_leto.py':change['runner'],
+                      'attempts/leeloo-153826-yield75/sha256sums':change['attempt'],
+                      **{f'runs/{k}/fit.json':v for k,v in change['completed'].items()}})
+    for n,prefix in ((43,''),(44,'prior_')):
+        ref = refs['fits'][f'RT-{n}']['plan']
+        require(all(change[prefix+k]==ref[k] for k in ('host','gpu')),'Device outside the signed relocation')
+    return dict(change,sha256=RELOCATION)
+
+
 def audit(root,training,refs,ct,mode,fits):
     p,ledger = mode.prepared,mode.ledger
+    change = relocation(root,refs)
+    require(ledger['relocation']==change,'Wrong seed-44 admission')
     require(all(p[k]==ledger[k]==refs[k] for k in ('draw','hist','proof','boundary','release','curation')),
             'MT TRAIN data or draw proof changed')
     graph = dev.load(root/'census.json')
@@ -112,8 +129,11 @@ def audit(root,training,refs,ct,mode,fits):
         million.require_hash(folder/'fit.json',item['fit_sha256'])
         plan = dev.load(folder/'plan.json')
         command = dev.load(folder/'command.json')
+        device = change if s==change['seed'] else ref['plan']
         require(plan==item['plan'] and plan['prepared']==ledger['prepared'] and
-                all(plan[k]==ref['plan'][k] for k in ('gpu','host','sm','initial_G','mode','epochs')) and
+                plan.get('relocation')==(RELOCATION if s==change['seed'] else None) and
+                all(plan[k]==device[k] for k in ('gpu','host')) and
+                all(plan[k]==ref['plan'][k] for k in ('sm','initial_G','mode','epochs')) and
                 all(plan[k]==p[k] for k in ('graph','runner','rotation','ct_runner','frozen','build')) and
                 command==item['command']==p['commands'][name] and
                 command[1:]==[*ref['command'][1:],'--mirap-s','1'], 'Different device, G or recipe')
@@ -145,24 +165,24 @@ def audit(root,training,refs,ct,mode,fits):
             header,_ = mode.model(ckpt,fits[f'RT-{s}'][0]/'epoch-0.loupf',False)
             require(header==record['header'],'Matched MT endpoint changed configuration or S12')
     return dict(training_report=training,prepared=ledger['prepared'],prior=alt.E24_DEV,ct=CT_DEV,
-                fits=hashes,draw=p['draw'],graph=p['graph'],**timing)
+                fits=hashes,draw=p['draw'],graph=p['graph'],relocation=change,**timing)
 
 
-def summary(data,errors,heads,effects):
+def summary(data,errors,heads,effects,seeds):
     arms = tuple(errors)
-    require(arms==tuple(heads),'Unpaired head data')
-    scores = {k:force(data[f[0]],(*f,'full'),errors,effects) for k,f in MASKS.items()}
+    require(arms==tuple(heads) and all(len(heads[a])==len(seeds) for a in arms),'Unpaired head data')
+    scores = {k:force(data[f[0]],(*f,'full'),errors,effects,seed_count=len(seeds)) for k,f in MASKS.items()}
     metrics = {}
     for h in HEADS:
         panel = data[h]
-        scores[h] = force(panel,(h,'all','all','full'),errors,effects)
+        scores[h] = force(panel,(h,'all','all','full'),errors,effects,seed_count=len(seeds))
         for field in 'ES':
             # Native E/S are already head RMSEs; no frame-level E/S in the signed controls.
             v = np.array([[r[h][field] for r in heads[a]] for a in arms])
             pool = np.sqrt(np.mean(v*v,axis=1))
             metrics[h+'_'+field] = dict(pooled=dict(zip(arms,pool)),per_seed=dict(zip(arms,v.tolist())),
                 effects={k:dict(pooled=w@pool,per_seed=(w@v).tolist()) for k,w in effects.items()})
-    return dict(force=scores,heads=metrics)
+    return dict(seeds=seeds,force=scores,heads=metrics)
 
 
 def read_point(out,name,e,fit,study,archive,data,devices):
@@ -191,6 +211,7 @@ def panels(cache):
 def score(root,out,ct,modes,archive,fits,signed):
     data = panels(root.parent)
     devices,points = set(),{}
+    paired = signed['relocation']['paired_clock_seeds']
     errors = {p:{a:[] for a in ARMS} for p in (24,'matched')}
     heads = {p:{a:[] for a in ARMS} for p in errors}
     for a in ARMS:
@@ -201,14 +222,14 @@ def score(root,out,ct,modes,archive,fits,signed):
                 row,err = read_point(out,name,e,fits[name],modes[a][1],archive,data,devices)
                 points[name][str(e)] = row
                 for stage,epoch in ((24,24),('matched',signed['matched_time'][str(s)][a])):
-                    if e==epoch:
+                    if e==epoch and (stage==24 or s in paired):
                         errors[stage][a].append(err)
                         heads[stage][a].append(row['full'])
     require(devices=={tuple(ct['device'])},'Different inference hardware or driver')
     return dict(training=signed,seeds=SEEDS,device=ct['device'],panel=dev.be.XYZ,units=ct['units'],points=points,
                 engine=modes['MT'][1].engine,source=modes['MT'][1].source,
-                terminal=summary(data,errors[24],heads[24],EFFECTS),
-                common_time=summary(data,errors['matched'],heads['matched'],EFFECTS))
+                terminal=summary(data,errors[24],heads[24],EFFECTS,SEEDS),
+                common_time=summary(data,errors['matched'],heads['matched'],EFFECTS,paired))
 
 
 def main():

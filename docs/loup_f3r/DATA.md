@@ -1247,6 +1247,23 @@ update counts and annealing progress and is not an MD benchmark.
 Reuse authenticated predictions where possible. If a valid paired endpoint
 is unavailable, report the limitation rather than replace the control.
 
+### Hardware amendment before scoring
+
+The first MT-44 process on leeloo yielded with guard exit 75 **before
+epoch zero or any update**. The [training amendment](MT.md) moves only
+MT-44 to the signed MT-43 device on leto (same RTX 4000 Ada model, driver
+and sm89 binary, different UUID). Bind `relocation.json` SHA-256
+`c8b4a166d75287ed059b6dac4bd1ec259a6374c3327714b5a49d6b926612501f`,
+including the interrupted attempt, prepared release and completed 42/43
+fits. Keep the 44 initialization, draws, schedule and reference models.
+This is a hardware change, not selection or a fourth fit.
+
+The equal-update E24 comparison stays at three seeds. **Only seeds 42/43
+enter paired training-time effects and their formula intervals.** Seed
+44's clock boundaries are descriptive, not device-matched. Keep actual
+endpoint times and training wall seconds separate; the one-time descriptor
+normalization is part of MT wall time, not native update seconds.
+
 ### Replay
 
 Use the signed MT runner and [DEV evaluator](../../tools/loup_f3r_data/mirap_development.py).
