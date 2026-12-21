@@ -241,3 +241,11 @@ gates pass.
 - Factorized linear attention: Katharopoulos et al., *Transformers
   are RNNs: Fast Autoregressive Transformers with Linear Attention*,
   https://arxiv.org/abs/2006.16236.
+
+## 6. Measured results
+
+The objectives and hypotheses above describe the original design. See the
+[completed revision-one screen](F4_RESULTS.md) for all 24 fits and the
+[matched OMat24 diagnostics](F4_MD.md) for the corresponding physical
+gates. The historical physics reference in §4 is not the matched OMat24
+control.

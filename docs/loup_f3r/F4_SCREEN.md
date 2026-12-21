@@ -1,6 +1,8 @@
 # V49 Cavity: training QA and fixed-budget 16k screen
 
-**HOLD — the [original pre-release V49 artifacts](f4_invalid_95acd5efa01a.json) are INVALID.** No screen result is available. The short fits test the native machinery. They supply no score, initialization, hyperparameter or arm selection for the [paired screen](F4_SCORE.md). Neither a successful calibration nor a small fitting improvement qualifies a model for deployment. NVE and the other physical promotion gates remain separate.
+**Preregistered protocol.** For the completed 24-fit revision-one comparison, see [Cavity results and reproducibility](F4_RESULTS.md). The [original pre-release V49 artifacts](f4_invalid_95acd5efa01a.json) remain **invalid** and do not enter those results.
+
+The short fits test the native machinery. They supply no score, initialization, hyperparameter or arm selection for the [paired screen](F4_SCORE.md). Neither a successful calibration nor a small fitting improvement qualifies a model for deployment. NVE and the other physical promotion gates remain separate.
 
 ## What stays fixed
 

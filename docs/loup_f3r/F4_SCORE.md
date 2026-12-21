@@ -117,3 +117,70 @@ that file as an estimate. A successful `SCORED` receipt contains
 `results.16384-32.eval.eval` for holdout, `fit.16384` and `fit.core` for
 FIT, and `heads` for each full role; its primary key is `F4G-FACTO`.
 No F4 training, inference, test access or promotion occurs in the scorer.
+
+## Paired results: revision 1, all 24 fits
+
+**F4G missed the primary objective.** Its terminal holdout RMSE was
+343.60 meV/Å versus 262.16 for FACTO C: **+81.44 [72.52, 89.11]**.
+The pooled MAE difference was +58.57 [56.11, 60.99] (213.71 versus
+155.14). All eight arms exceeded 245 and had higher RMSE and MAE than
+FACTO for every seed. The [aggregate receipt](f4_score.json) gives all
+arms and endpoints; [native results](F4_RESULTS.md) describe costs.
+
+| Holdout RMSE (meV/Å) | 42 | 43 | 44 |
+|---|---:|---:|---:|
+| F4G | 343.52 | 340.13 | 347.12 |
+| FACTO C | 261.45 | 263.65 | 261.37 |
+| F4G−FACTO | +82.07 | +76.48 | +85.75 |
+
+Omitting any one of the 2,048 holdout formulas left the primary gap
+between +80.55 and +84.21. F4G was also worse on FIT: 296.43 versus
+121.27, a difference of +175.16 [172.33, 177.93]. The gap was already
+present on the training data. These observations do not isolate
+architecture from optimization or cost.
+
+### Exploratory holdout contrasts
+
+Left minus right, meV/Å. Limits are conditional and unadjusted; the last
+column counts seeds with a strictly lower RMSE on the left. F is F4F.
+
+| Contrast | ΔRMSE [95%] | ΔMAE [95%] | Lower RMSE |
+|---|---:|---:|---:|
+| G−E | −4.69 [−8.98, −1.26] | −1.64 [−2.65, −0.72] | 2/3 |
+| E−B | +1.72 [−0.79, 4.41] | +0.49 [−0.22, 1.15] | 1/3 |
+| B−C | −3.16 [−7.08, 0.72] | −1.77 [−2.81, −0.70] | 1/3 |
+| C−D | −9.06 [−13.23, −5.10] | −4.47 [−5.50, −3.50] | 2/3 |
+| E−F | −2.42 [−6.72, 2.69] | −2.72 [−3.81, −1.59] | 1/3 |
+| H−G | +11.79 [8.42, 15.17] | +5.86 [4.80, 6.96] | 1/3 |
+| B−A | −26.42 [−30.75, −22.00] | −16.63 [−17.94, −15.28] | 3/3 |
+| F−C | +0.98 [−1.66, 3.66] | +1.44 [0.66, 2.25] | 1/3 |
+| C−A | −23.27 [−27.69, −18.64] | −14.86 [−16.20, −13.54] | 3/3 |
+
+Both B and C improved on local-only A across seeds, but both also add
+communication. Neither B−C nor E−F resolves a force RMSE advantage of
+direct contrast over ridge. Dispersion (G−E) reduced pooled error but
+not on seed 42. Neither transport comparison (E−B, F−C) resolved a
+reduction in RMSE. These fixed-update results cannot answer the
+equal-time part of the regression retention rule.
+
+### Verification
+
+The CPU scorer checked the corrected tree `26377216ed93`, complete
+roster, historical control statistics and unchanged labels. Maximum
+native versus CSV force discrepancy was below 0.004949 meV/Å. A second
+pass reproduced the private receipt byte for byte. An independent
+formula-count calculation from the primary holdout CSVs recovered both
+force estimates and all four interval limits within 10⁻¹⁰ meV/Å.
+
+| Record | SHA-256 |
+|---|---|
+| Training report (`TRAINING_SHA`) | `d5b3a0f76db4352459cb784bda2ca578af68f07da9f170fac95c32a8be8f8c89` |
+| Runtime groups | `764040219dc8e252a8cc371a231b4494bbe81a46e0f104046ce136ea125b69d0` |
+| Scorer source | `b6238e079b6cd1faf597cfde286c91d9ad1d5e181720685997515d34d49708f6` |
+| Private score | `4b4f664532b192175ce4305069fb14c705cb1f1f17be3002d92cdcde50645b71` |
+| Public score | `016a8c565912134c3f4867fa787e3157777069a94217e3676be759974bf1ae2b` |
+
+The public JSON retains the private digest, device class, driver,
+compute capability, clocks and all aggregate estimates. It omits host
+names, GPU UUIDs and the identities of influential formulas. Replay
+compares against the private score, not the sanitized file.

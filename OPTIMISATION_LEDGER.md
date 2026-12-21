@@ -41,6 +41,11 @@ Conventions:
 
 ### Loup-F native student and foundation kernels
 
+- 21 Dec 2026 — [Loup-F4 Cavity arms A–H screen, NEGATIVE: all miss <245, G 343.60 vs FACTO 262.16](docs/loup_f3r/F4_RESULTS.md):
+  24/24 matched (16k×32 C, 2048 holdout), sm86/89 + sanitizer pass,
+  spline fix `76006ed` invalidated prior weights. Δ(G−FACTO-S)
+  +81.44 [72.52, 89.11] all seeds; B−A −26.42 resolved, E−B ns,
+  G−E −4.69 (2/3), H−G +11.79. Physics 0/6 each. No promotion/speed claim.
 - 20 Dec 2026 — [Loup-F3R FACTO F V48 reconstructed trials complete, force gains no qualification](docs/loup_f3r/FACTO_T24.md):
   12 nested QA-compliant (F−M C −37.40/P −39.02, interaction ns) + 3 full
   C T24 (72/72 draws): DEV G/R/L RMSE 169.35/282.47/93.71 all lower
@@ -1947,6 +1952,34 @@ Each entry has the same fields. Unless stated, the system is OMAT-0 medium on th
   parity. Design implication (concise): spend on atom-centered
   chemistry + tensor feedback; stabilize and isolate before scaling;
   **no promotion**. Data preserved; no locked labels scored.
+
+- **NEGATIVE — Loup-F4 Cavity arms A–H matched screen (16,384
+  structures × 32 C, 2,048 internal holdout; 24/24 matched).**
+  Both sm86 and sm89 checks and all 6 sanitizer outputs passed under
+  the corrected runtime; the numerical spline fix (`76006ed`)
+  invalidated all pre-fix V49 weights, and only post-fix receipts
+  count. Pooled holdout force RMSE (meV/Å): **F4 arm G 343.60 vs
+  native FACTO-S reconstruction 262.16, Δ +81.44 [72.52, 89.11],
+  all seeds worse**; context anchors on the same screen: V44
+  371.42, MIRAP-M 299.56. FIT pooled RMSE: G 296.43 vs FACTO
+  121.27 — the gap is not a transfer artifact. Internal contrasts:
+  B−A −26.42 [−30.75, −22.00] (factorized contrast beats local-only),
+  E−B +1.72 [−0.79, 4.41] unresolved, G−E −4.69 [−8.98, −1.26]
+  (2/3 seeds), H−G +11.79 (point estimate). **All arms A–H miss the
+  <245 meV/Å aspirational screen objective; the v3 default (G) does
+  not beat the FACTO comparator, so the screen falsifier triggers.**
+  Cost context only: G native training seconds 17.22/12.90/12.75 vs
+  FACTO C 284.41/246.06/242.22 per seed — **not equal-time and not
+  MD throughput; no speed claim**. Physics: G and FACTO each
+  12/12 static OMat technical passes; **0/6 each on nominal 10 ps
+  NVE at 1 fs under the unchanged absolute 0.02 meV/atom gate** — no
+  qualification anywhere. Independent count-matrix recomputation
+  agrees to ≤6.253×10⁻¹³ (`f4_score.json 016a8c565912…`). Records:
+  [F4_RESULTS.md](docs/loup_f3r/F4_RESULTS.md),
+  [F4_MD.md](docs/loup_f3r/F4_MD.md),
+  [F4_CHECKS.md](docs/loup_f3r/F4_CHECKS.md),
+  `docs/loup_f3r/f4_score.json`. **Decision: no promotion, no
+  scaling, no speed claim. Prior F3R/FACTO studies unchanged.**
 
 ### Loup-F 2, native development screens
 
