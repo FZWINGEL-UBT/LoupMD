@@ -2862,7 +2862,7 @@ bool launch_lp_f32a_impl(int M, int N, int K, const float* A, float sA, const __
         if (ga.a_h16) {
             const bool plain_rows = (deg_arg < 0) && (ga.rdeg == 0) && !ga.c2 && !ga.dD && (ga.c1_h16_scale == 0.0f);
             const int eff_deg = plain_rows ? 0 : deg_arg;
-            if (eff_deg == 0 && h2_lp_cublas_n96_enabled() && s_lp_cublas && (N % 128 != 0) && (K % 32 == 0) && M >= 512) {
+            if (eff_deg == 0 && h2_lp_cublas_n96_enabled() && s_lp_cublas && (N % 64 != 0) && (K % 32 == 0) && M >= 512) {
                 cublasSetStream(s_lp_cublas, stream);
                 const float alpha_v = os, beta_v = beta;
                 if (cublasGemmEx(s_lp_cublas, CUBLAS_OP_T, CUBLAS_OP_N, N, M, K, &alpha_v, b, CUDA_R_16F, K, A,

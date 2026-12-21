@@ -127,8 +127,9 @@ __global__ void __launch_bounds__(256) first_fwd_kernel(
                 dv = fmaf(t, fmaf(t, fmaf(t, dc.w, dc.z), dc.y), dc.x);
             }
             if (tid < Jp) {
+                const int tcol = (Jp <= 32) ? tid : first_col_pos(tid, Jh);
                 for (int k = 0; k < cnt; ++k) {
-                    const float4 cf = __ldg(table + ((int64_t)pr * I + s_iv[k]) * Jt + first_col_pos(tid, Jh));
+                    const float4 cf = __ldg(table + ((int64_t)pr * I + s_iv[k]) * Jt + tcol);
                     const float t = s_t[k];
                     const float v = fmaf(t, fmaf(t, fmaf(t, cf.w, cf.z), cf.y), cf.x);
                     const float* sh = s_sh + k * 16;
@@ -249,7 +250,7 @@ __global__ void __launch_bounds__(128, COLS == 2 ? LOUP_FIRST_BWD_EDGE_MINB2 : 0
         for (int c = 0; c < COLS; ++c) {
             const int col = (COLS == 2) ? (2 * lane + c) : (c * 32 + lane);
             cok[c] = (col < Jp);
-            cpos[c] = (COLS == 2) ? (c == 0 ? lane : Jh + lane) : first_col_pos(col, Jh);
+            cpos[c] = (Jp <= 32) ? col : ((COLS == 2) ? (c == 0 ? lane : Jh + lane) : first_col_pos(col, Jh));
         }
         const bool fast_ld2 = (COLS == 2 && (Jp & 1) == 0 && (K0 & 1) == 0);
 
@@ -471,3 +472,463 @@ __global__ void __launch_bounds__(128, COLS == 2 ? LOUP_FIRST_BWD_EDGE_MINB2 : 0
         }
     }
 }
+
+#ifndef LOUP_JIT_L0
+// W1B-RADIAL-2 (LOUP_L0_HW16): C^2 Hermite-locked nested two-band layer-0 kernels (Jp <= 32, r_out <= 16 on iv >= iv_split).
+// Table is uploaded in contiguous 0..Jp-1 column order for Jp <= 32 (no S131 even/odd permutation).
+// - first_fwd_hw16_w1pack_kernel: 64 threads/block; warp 0 (tid 0..31) stages spline intervals/ballots, sums inner tail
+//   (including any odd leftover outer edge) across 0..Jp-1, and accumulates density D in original edge order; idle warp 1
+//   (tid 32..63) packs BOTH 16-lane half-warps on outer edge pairs (2 edges/iter across 0..r_out-1), then merges via
+//   shfl_xor(16) + s_sh at species-run end (100% Verlet-skin safe via per-edge s_iv[k] >= iv_split ballot).
+// - first_bwd_edge_hw16_kernel: 4 warps x 32 edges/warp; intra-warp ballot-compacts outer pairs into s_ord[0..n_out_even-1]
+//   and inner edges (+ odd outer edge at cnt-1) into s_ord[n_out_even..cnt-1]. Outer-pair loop runs 2 edges/iter across two
+//   16-lane half-warps (15 shuffles/2 edges = 7.5 SHFL/edge vs 16, merged STS, dD_r*dvd on both lane==0 and lane==16), then
+//   resets cur_rcv/cur_snd_sp before the 32-lane COLS=1 inner tail, preserving gen-first-bwd-rcv-fold.
+__global__ void __launch_bounds__(64) first_fwd_hw16_w1pack_kernel(
+    int N, int S, int I, int J, int Jt, int K0, int iv_split, int r_out,
+    SplineGrid grid, int sh_perm, int pair_sym,
+    const int* __restrict__ row_ptr, const int* __restrict__ senders, const float4* __restrict__ vec_len,
+    const int* __restrict__ species, const float4* __restrict__ table,
+    float* __restrict__ s0, float* __restrict__ s1, float* __restrict__ s2, float* __restrict__ s3, float* __restrict__ D) {
+    __shared__ int s_iv[32], s_ee[2], s_nout_even;
+    __shared__ float s_t[32];
+    __shared__ unsigned char s_ord[32];
+    __shared__ __align__(16) float s_sh[32 * 16];
+    const int a = blockIdx.x, tid = threadIdx.x;
+    if (a >= N) return;
+    const int Jp = J - 1, K = S * Jp, sa = species[a];
+    const int e_end = row_ptr[a + 1];
+    int e_cur = row_ptr[a];
+    float dsum = 0.0f;
+
+    for (int s = 0; s < S; ++s) {
+        if (tid < 32) {
+            int p = e_cur;
+            while (p < e_end) {
+                const int idx = p + tid;
+                const bool ok = (idx < e_end) && (species[senders[idx]] == s);
+                const unsigned mask = loup_ballot32(ok);
+                if (mask != 0xffffffffu) { p += __ffs(~mask) - 1; break; }
+                p += 32;
+            }
+            if (p > e_end) p = e_end;
+            if (tid == 0) s_ee[s & 1] = p;
+        }
+        __syncthreads();
+        const int e_s_end = s_ee[s & 1];
+        float acc[16];
+        #pragma unroll
+        for (int m = 0; m < 16; ++m) acc[m] = 0.0f;
+        const int pr = loup::table_pair(pair_sym, s, sa, S);
+
+        for (int base = e_cur; base < e_s_end; base += 32) {
+            const int cnt = (e_s_end - base < 32) ? (e_s_end - base) : 32;
+            bool is_out = false;
+            if (tid < cnt) {
+                const float4 vl = __ldg(vec_len + base + tid);
+                int iv; float t, sxi;
+                locate_spline(grid, vl.w, iv, t, sxi);
+                s_iv[tid] = iv;
+                s_t[tid] = t;
+                is_out = (iv >= iv_split);
+            }
+            if (tid < 32) {
+                const unsigned out_mask = loup_ballot32(is_out);
+                const int n_out_raw = __popc(out_mask);
+                const int n_out_even = n_out_raw & ~1;
+                if (tid == 0) s_nout_even = n_out_even;
+                const unsigned lower_mask = (1u << tid) - 1u;
+                if (is_out) {
+                    const int r = __popc(out_mask & lower_mask);
+                    const int dst = (r < n_out_even) ? r : (cnt - 1);
+                    s_ord[dst] = (unsigned char)tid;
+                } else if (tid < cnt) {
+                    s_ord[n_out_even + __popc((~out_mask) & lower_mask)] = (unsigned char)tid;
+                }
+            }
+            if (tid >= 32 && tid - 32 < cnt) {
+                const float4 vl = __ldg(vec_len + base + (tid - 32));
+                if (sh_perm) loup::edge_sh16(vl.y, vl.z, vl.x, vl.w, reinterpret_cast<float4*>(s_sh + (tid - 32) * 16));
+                else         loup::edge_sh16(vl.x, vl.y, vl.z, vl.w, reinterpret_cast<float4*>(s_sh + (tid - 32) * 16));
+            }
+            __syncthreads();
+
+            const int n_out_even = s_nout_even;
+            if (tid < 32) {
+                float dv = 0.0f;
+                if (Jt > Jp && tid < cnt) {
+                    const float4 dc = __ldg(table + ((int64_t)pr * I + s_iv[tid]) * Jt + Jp);
+                    const float t = s_t[tid];
+                    dv = fmaf(t, fmaf(t, fmaf(t, dc.w, dc.z), dc.y), dc.x);
+                }
+                if (tid < Jp) {
+                    for (int i = n_out_even; i < cnt; ++i) {
+                        const int k = (int)s_ord[i];
+                        const float4 cf = __ldg(table + ((int64_t)pr * I + s_iv[k]) * Jt + tid);
+                        const float t = s_t[k];
+                        const float v = fmaf(t, fmaf(t, fmaf(t, cf.w, cf.z), cf.y), cf.x);
+                        const float* sh = s_sh + k * 16;
+                        #pragma unroll
+                        for (int m = 0; m < 16; ++m) acc[m] = fmaf(v, sh[m], acc[m]);
+                    }
+                }
+                if (Jt > Jp) {
+                    for (int k = 0; k < cnt; ++k) dsum += loup_shfl32(dv, k);
+                }
+            } else {
+                const int lane1 = tid - 32;
+                const int sub = lane1 >> 4;
+                const int col = lane1 & 15;
+                if (col < r_out) {
+                    for (int p = 0; p < n_out_even; p += 2) {
+                        const int k = (int)s_ord[p + sub];
+                        const float4 cf = __ldg(table + ((int64_t)pr * I + s_iv[k]) * Jt + col);
+                        const float t = s_t[k];
+                        const float v = fmaf(t, fmaf(t, fmaf(t, cf.w, cf.z), cf.y), cf.x);
+                        const float* sh = s_sh + k * 16;
+                        #pragma unroll
+                        for (int m = 0; m < 16; ++m) acc[m] = fmaf(v, sh[m], acc[m]);
+                    }
+                }
+            }
+            __syncthreads();
+        }
+
+        if (e_cur < e_s_end) {
+            if (tid >= 32) {
+                #pragma unroll
+                for (int m = 0; m < 16; ++m) acc[m] += loup_shfl_xor32(acc[m], 16);
+                const int c = tid - 32;
+                if (c < r_out) {
+                    #pragma unroll
+                    for (int m = 0; m < 16; ++m) s_sh[c * 16 + m] = acc[m];
+                }
+            }
+            __syncthreads();
+            if (tid < r_out) {
+                #pragma unroll
+                for (int m = 0; m < 16; ++m) acc[m] += s_sh[tid * 16 + m];
+            }
+        }
+        if (tid < Jp) {
+            s0[(int64_t)a * K0 + s * Jp + tid] = acc[0];
+            #pragma unroll
+            for (int m = 0; m < 3; ++m) s1[((int64_t)a * 3 + m) * K0 + s * Jp + tid] = acc[1 + m];
+            #pragma unroll
+            for (int m = 0; m < 5; ++m) s2[((int64_t)a * 5 + m) * K0 + s * Jp + tid] = acc[4 + m];
+            #pragma unroll
+            for (int m = 0; m < 7; ++m) s3[((int64_t)a * 7 + m) * K0 + s * Jp + tid] = acc[9 + m];
+        }
+        e_cur = e_s_end;
+    }
+    if (tid < K0 - K) {
+        s0[(int64_t)a * K0 + K + tid] = 0.0f;
+        #pragma unroll
+        for (int m = 0; m < 3; ++m) s1[((int64_t)a * 3 + m) * K0 + K + tid] = 0.0f;
+        #pragma unroll
+        for (int m = 0; m < 5; ++m) s2[((int64_t)a * 5 + m) * K0 + K + tid] = 0.0f;
+        #pragma unroll
+        for (int m = 0; m < 7; ++m) s3[((int64_t)a * 7 + m) * K0 + K + tid] = 0.0f;
+    }
+    if (tid == 0 && Jt > Jp) D[a] = dsum;
+}
+
+template <bool HAS_ZBL, bool STRESS, int MINB = 0>
+__global__ void __launch_bounds__(128, MINB) first_bwd_edge_hw16_kernel(
+    const int* __restrict__ E_dev, int S_a, int I_a, int J_arg, int Jt_a, int K0_a,
+    int iv_split, int r_out, SplineGrid grid, int sh_perm_a, int pair_sym_a,
+    const int* __restrict__ senders, const int* __restrict__ receivers, const float4* __restrict__ vec_len,
+    const int* __restrict__ species, const float4* __restrict__ table,
+    const float* __restrict__ g0, const float* __restrict__ g1, const float* __restrict__ g2, const float* __restrict__ g3,
+    const float* __restrict__ dD, const float* __restrict__ edge_dvec, ZblParams zbl,
+    double* __restrict__ energy, double* __restrict__ forces, double* __restrict__ virial) {
+    const int S = S_a, I = I_a, J = J_arg, Jt = Jt_a, K0 = K0_a, sh_perm = sh_perm_a, pair_sym = pair_sym_a;
+    const int E = *E_dev;
+    const int tid = threadIdx.x, warp = tid >> 5, warp_id = blockIdx.x * 4 + warp, lane = tid & 31;
+    const int start = warp_id * 32;
+    const int Jp = J - 1;
+
+    __shared__ __align__(16) float s_edge[4][32][20];
+    __shared__ __align__(16) int4 s_meta[4][32];
+    __shared__ float s_sxi[4][32];
+    __shared__ unsigned char s_ord[4][32];
+    double v00 = 0.0, v01 = 0.0, v02 = 0.0, v11 = 0.0, v12 = 0.0, v22 = 0.0;
+    double e_zbl_thread = 0.0;
+
+    if (start < E) {
+        const int stop = (start + 32 < E) ? (start + 32) : E;
+        const int cnt = stop - start;
+        int m_iv = 0, m_pr = 0, m_rcv = -1, m_snd = -1, m_sp = -1, m_rcv_sp = -1;
+        float m_t = 0.0f, m_sxi = 0.0f;
+        bool is_out = false;
+        if (lane < cnt) {
+            const int e = start + lane;
+            const float4 vl = __ldg(vec_len + e);
+            const float ux = sh_perm ? vl.y : vl.x, uy = sh_perm ? vl.z : vl.y, uz = sh_perm ? vl.x : vl.z;
+            loup::edge_sh16(ux, uy, uz, vl.w, reinterpret_cast<float4*>(s_edge[warp][lane]));
+            locate_spline(grid, vl.w, m_iv, m_t, m_sxi);
+            m_rcv = receivers[e];
+            m_snd = senders[e];
+            m_sp = species[m_snd];
+            m_rcv_sp = species[m_rcv];
+            m_pr = loup::table_pair(pair_sym, m_sp, m_rcv_sp, S);
+            is_out = (m_iv >= iv_split);
+            s_meta[warp][lane] = make_int4(m_rcv, m_sp, m_pr * I + m_iv, __float_as_int(m_t));
+            s_sxi[warp][lane] = m_sxi;
+        }
+        const unsigned out_mask = loup_ballot32(is_out);
+        const int n_out_raw = __popc(out_mask);
+        const int n_out_even = n_out_raw & ~1;
+        const unsigned lower_mask = (1u << lane) - 1u;
+        if (is_out) {
+            const int r = __popc(out_mask & lower_mask);
+            const int dst = (r < n_out_even) ? r : (cnt - 1);
+            s_ord[warp][dst] = (unsigned char)lane;
+        } else if (lane < cnt) {
+            const int r_in = __popc((~out_mask) & lower_mask);
+            s_ord[warp][n_out_even + r_in] = (unsigned char)lane;
+        }
+        loup_sync32();
+
+        float blk[16];
+        #pragma unroll
+        for (int d = 0; d < 16; ++d) blk[d] = 0.0f;
+        float dD_r = 0.0f;
+        int cur_rcv = -1, cur_snd_sp = -1;
+
+        const int sub = lane >> 4;
+        const int col = lane & 15;
+        const bool cok_out = (col < r_out);
+        for (int p = 0; p < n_out_even; p += 2) {
+            const int orig_k = (int)s_ord[warp][p + sub];
+            const int4 mk = s_meta[warp][orig_k];
+            const int rcv = mk.x, snd_sp = mk.y;
+            if (rcv != cur_rcv || snd_sp != cur_snd_sp) {
+                cur_rcv = rcv;
+                cur_snd_sp = snd_sp;
+                if (cok_out) {
+                    const int off = snd_sp * Jp + col;
+                    blk[0] = __ldg(g0 + (int64_t)rcv * K0 + off);
+                    #pragma unroll
+                    for (int d = 0; d < 3; ++d) blk[1 + d] = __ldg(g1 + ((int64_t)rcv * 3 + d) * K0 + off);
+                    #pragma unroll
+                    for (int d = 0; d < 5; ++d) blk[4 + d] = __ldg(g2 + ((int64_t)rcv * 5 + d) * K0 + off);
+                    #pragma unroll
+                    for (int d = 0; d < 7; ++d) blk[9 + d] = __ldg(g3 + ((int64_t)rcv * 7 + d) * K0 + off);
+                }
+                if (dD) dD_r = __ldg(dD + rcv);
+            }
+
+            const float t = __int_as_float(mk.w);
+            const float sxi = s_sxi[warp][orig_k];
+            const float4* tb = table + (int64_t)mk.z * Jt;
+            float pa = 0.0f, pd = 0.0f;
+            if (cok_out) {
+                const float4 cf = __ldg(tb + col);
+                pa = fmaf(t, fmaf(t, fmaf(t, cf.w, cf.z), cf.y), cf.x);
+                pd = fmaf(t, fmaf(t, 3.0f * cf.w, 2.0f * cf.z), cf.y) * sxi;
+            }
+
+            const float4* shv = reinterpret_cast<const float4*>(s_edge[warp][orig_k]);
+            const float4 Y0 = shv[0], Y1 = shv[1], Y2 = shv[2], Y3 = shv[3];
+            const float shk[16] = {Y0.x, Y0.y, Y0.z, Y0.w, Y1.x, Y1.y, Y1.z, Y1.w,
+                                   Y2.x, Y2.y, Y2.z, Y2.w, Y3.x, Y3.y, Y3.z, Y3.w};
+            float grad_a = 0.0f;
+            float gy[16];
+            #pragma unroll
+            for (int d = 0; d < 16; ++d) {
+                grad_a = fmaf(blk[d], shk[d], grad_a);
+                gy[d] = blk[d] * pa;
+            }
+            gy[0] = grad_a * pd;
+
+            float g8[8];
+            const bool odd = (lane & 1) != 0;
+            #pragma unroll
+            for (int q = 0; q < 8; ++q)
+                g8[q] = (odd ? gy[2 * q + 1] : gy[2 * q]) + loup_shfl_xor32(odd ? gy[2 * q] : gy[2 * q + 1], 1);
+            float g4[4];
+            const bool h2 = (lane & 2) != 0;
+            #pragma unroll
+            for (int q = 0; q < 4; ++q)
+                g4[q] = (h2 ? g8[2 * q + 1] : g8[2 * q]) + loup_shfl_xor32(h2 ? g8[2 * q] : g8[2 * q + 1], 2);
+            float g2[2];
+            const bool h4 = (lane & 4) != 0;
+            #pragma unroll
+            for (int q = 0; q < 2; ++q)
+                g2[q] = (h4 ? g4[2 * q + 1] : g4[2 * q]) + loup_shfl_xor32(h4 ? g4[2 * q] : g4[2 * q + 1], 4);
+            const bool h8 = (lane & 8) != 0;
+            float g1 = (h8 ? g2[1] : g2[0]) + loup_shfl_xor32(h8 ? g2[0] : g2[1], 8);
+
+            if (col == 0 && dD && dD_r != 0.0f) {  // executes on BOTH lane == 0 AND lane == 16
+                const float4 cd = __ldg(tb + Jp);
+                const float dvd = fmaf(t, fmaf(t, 3.0f * cd.w, 2.0f * cd.z), cd.y) * sxi;
+                g1 = fmaf(dD_r, dvd, g1);
+            }
+            loup_sync32();
+            s_edge[warp][orig_k][col] = g1;
+        }
+
+        if (n_out_even < cnt) {
+            cur_rcv = -1;
+            cur_snd_sp = -1;
+            const bool cok_in = (lane < Jp);
+            for (int idx = n_out_even; idx < cnt; ++idx) {
+                const int orig_k = (int)s_ord[warp][idx];
+                const int4 mk = s_meta[warp][orig_k];
+                const int rcv = mk.x, snd_sp = mk.y;
+                if (rcv != cur_rcv || snd_sp != cur_snd_sp) {
+                    cur_rcv = rcv;
+                    cur_snd_sp = snd_sp;
+                    if (cok_in) {
+                        const int off = snd_sp * Jp + lane;
+                        blk[0] = __ldg(g0 + (int64_t)rcv * K0 + off);
+                        #pragma unroll
+                        for (int d = 0; d < 3; ++d) blk[1 + d] = __ldg(g1 + ((int64_t)rcv * 3 + d) * K0 + off);
+                        #pragma unroll
+                        for (int d = 0; d < 5; ++d) blk[4 + d] = __ldg(g2 + ((int64_t)rcv * 5 + d) * K0 + off);
+                        #pragma unroll
+                        for (int d = 0; d < 7; ++d) blk[9 + d] = __ldg(g3 + ((int64_t)rcv * 7 + d) * K0 + off);
+                    }
+                    if (dD) dD_r = __ldg(dD + rcv);
+                }
+
+                const float t = __int_as_float(mk.w);
+                const float sxi = s_sxi[warp][orig_k];
+                const float4* tb = table + (int64_t)mk.z * Jt;
+                float pa = 0.0f, pd = 0.0f;
+                if (cok_in) {
+                    const float4 cf = __ldg(tb + lane);
+                    pa = fmaf(t, fmaf(t, fmaf(t, cf.w, cf.z), cf.y), cf.x);
+                    pd = fmaf(t, fmaf(t, 3.0f * cf.w, 2.0f * cf.z), cf.y) * sxi;
+                }
+
+                const float4* shv = reinterpret_cast<const float4*>(s_edge[warp][orig_k]);
+                const float4 Y0 = shv[0], Y1 = shv[1], Y2 = shv[2], Y3 = shv[3];
+                const float shk[16] = {Y0.x, Y0.y, Y0.z, Y0.w, Y1.x, Y1.y, Y1.z, Y1.w,
+                                       Y2.x, Y2.y, Y2.z, Y2.w, Y3.x, Y3.y, Y3.z, Y3.w};
+                float grad_a = 0.0f;
+                float gy[16];
+                #pragma unroll
+                for (int d = 0; d < 16; ++d) {
+                    grad_a = fmaf(blk[d], shk[d], grad_a);
+                    gy[d] = blk[d] * pa;
+                }
+                gy[0] = grad_a * pd;
+
+                float g8[8];
+                const bool odd = (lane & 1) != 0;
+                #pragma unroll
+                for (int q = 0; q < 8; ++q)
+                    g8[q] = (odd ? gy[2 * q + 1] : gy[2 * q]) + loup_shfl_xor32(odd ? gy[2 * q] : gy[2 * q + 1], 1);
+                float g4[4];
+                const bool h2 = (lane & 2) != 0;
+                #pragma unroll
+                for (int q = 0; q < 4; ++q)
+                    g4[q] = (h2 ? g8[2 * q + 1] : g8[2 * q]) + loup_shfl_xor32(h2 ? g8[2 * q] : g8[2 * q + 1], 2);
+                float g2[2];
+                const bool h4 = (lane & 4) != 0;
+                #pragma unroll
+                for (int q = 0; q < 2; ++q)
+                    g2[q] = (h4 ? g4[2 * q + 1] : g4[2 * q]) + loup_shfl_xor32(h4 ? g4[2 * q] : g4[2 * q + 1], 4);
+                const bool h8 = (lane & 8) != 0;
+                float g1 = (h8 ? g2[1] : g2[0]) + loup_shfl_xor32(h8 ? g2[0] : g2[1], 8);
+                g1 += loup_shfl_xor32(g1, 16);
+
+                if (lane == 0 && dD && dD_r != 0.0f) {
+                    const float4 cd = __ldg(tb + Jp);
+                    const float dvd = fmaf(t, fmaf(t, 3.0f * cd.w, 2.0f * cd.z), cd.y) * sxi;
+                    g1 = fmaf(dD_r, dvd, g1);
+                }
+                loup_sync32();
+                if (lane < 16) s_edge[warp][orig_k][lane] = g1;
+            }
+        }
+        loup_sync32();
+
+        if (lane < cnt) {
+            const int e = start + lane;
+            const float4 vl = __ldg(vec_len + e);
+            const float dd = vl.w > loup::EPS_SH ? vl.w : loup::EPS_SH;
+            const float inv_d = 1.0f / dd;
+            const float ux = sh_perm ? vl.y : vl.x, uy = sh_perm ? vl.z : vl.y, uz = sh_perm ? vl.x : vl.z;
+            const float x = ux * inv_d, y = uy * inv_d, z = uz * inv_d;
+            float gx, gy, gz;
+            ::sh16_grad(x, y, z, s_edge[warp][lane], gx, gy, gz);
+            const float er = s_edge[warp][lane][0];
+            const float dot = x * gx + y * gy + z * gz;
+            float fx = x * er + (gx - x * dot) * inv_d;
+            float fy = y * er + (gy - y * dot) * inv_d;
+            float fz = z * er + (gz - z * dot) * inv_d;
+            if (sh_perm) { const float tx = fx, ty = fy, tz = fz; fx = tz; fy = tx; fz = ty; }
+            fx += edge_dvec[(int64_t)e * 3 + 0];
+            fy += edge_dvec[(int64_t)e * 3 + 1];
+            fz += edge_dvec[(int64_t)e * 3 + 2];
+            if (HAS_ZBL && vl.w < zbl.r_max) {
+                float zen, zg;
+                if (zbl_pair(zbl, m_sp * S + m_rcv_sp, vl.w, zen, zg)) {
+                    e_zbl_thread += zen;
+                    fx += zg * vl.x;
+                    fy += zg * vl.y;
+                    fz += zg * vl.z;
+                }
+            }
+            if (cnt == 32 && loup_all32(m_rcv == loup_shfl32(m_rcv, 0))) {
+                const bool u16 = (lane & 16) != 0, u8 = (lane & 8) != 0;
+                const double d0 = (double)(u16 ? -fz : -fx) + (double)loup_shfl_xor32(u16 ? -fx : -fz, 16);
+                const double d1 = (double)(u16 ? 0.0f : -fy) + (double)loup_shfl_xor32(u16 ? -fy : 0.0f, 16);
+                double r = (u8 ? d1 : d0) + loup_shfl_xor32(u8 ? d0 : d1, 8);
+                r += loup_shfl_xor32(r, 4);
+                r += loup_shfl_xor32(r, 2);
+                r += loup_shfl_xor32(r, 1);
+                if (lane == 0) atomicAdd(forces + m_rcv * 3 + 0, r);
+                else if (lane == 8) atomicAdd(forces + m_rcv * 3 + 1, r);
+                else if (lane == 16) atomicAdd(forces + m_rcv * 3 + 2, r);
+            } else {
+                atomicAdd(forces + m_rcv * 3 + 0, -(double)fx);
+                atomicAdd(forces + m_rcv * 3 + 1, -(double)fy);
+                atomicAdd(forces + m_rcv * 3 + 2, -(double)fz);
+            }
+            atomicAdd(forces + m_snd * 3 + 0, (double)fx);
+            atomicAdd(forces + m_snd * 3 + 1, (double)fy);
+            atomicAdd(forces + m_snd * 3 + 2, (double)fz);
+            if (STRESS) {
+                v00 = (double)vl.x * (double)fx;
+                v01 = 0.5 * ((double)vl.x * (double)fy + (double)vl.y * (double)fx);
+                v02 = 0.5 * ((double)vl.x * (double)fz + (double)vl.z * (double)fx);
+                v11 = (double)vl.y * (double)fy;
+                v12 = 0.5 * ((double)vl.y * (double)fz + (double)vl.z * (double)fy);
+                v22 = (double)vl.z * (double)fz;
+            }
+        }
+    }
+    if (HAS_ZBL && loup_any32(e_zbl_thread != 0.0)) {
+        #pragma unroll
+        for (int off = 16; off > 0; off >>= 1) e_zbl_thread += loup_shfl_xor32(e_zbl_thread, off);
+        if (lane == 0) atomicAdd(energy, e_zbl_thread);
+    }
+    if (STRESS) {
+        #pragma unroll
+        for (int off = 16; off > 0; off >>= 1) {
+            v00 += loup_shfl_xor32(v00, off);
+            v01 += loup_shfl_xor32(v01, off);
+            v02 += loup_shfl_xor32(v02, off);
+            v11 += loup_shfl_xor32(v11, off);
+            v12 += loup_shfl_xor32(v12, off);
+            v22 += loup_shfl_xor32(v22, off);
+        }
+        __shared__ double s_v[4][6];
+        if (lane == 0) {
+            s_v[warp][0] = v00; s_v[warp][1] = v01; s_v[warp][2] = v02;
+            s_v[warp][3] = v11; s_v[warp][4] = v12; s_v[warp][5] = v22;
+        }
+        __syncthreads();
+        if (tid < 6) {
+            double sum = 0.0;
+            #pragma unroll
+            for (int w = 0; w < 4; ++w) sum += s_v[w][tid];
+            if (sum != 0.0) atomicAdd(virial + tid, sum);
+        }
+    }
+}
+#endif  // LOUP_JIT_L0

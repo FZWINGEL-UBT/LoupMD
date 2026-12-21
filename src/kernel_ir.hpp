@@ -23,7 +23,7 @@ struct Layer0IR {
 };
 
 // first_bwd_edge_kernel's columns per lane for a table of J columns (J - 1 <= 96; above, first_bwd_kernel runs)
-inline int layer0_edge_cols(int J) { return J - 1 > 64 ? 3 : 2; }
+inline int layer0_edge_cols(int J) { return J - 1 > 64 ? 3 : (J - 1 <= 32 ? 1 : 2); }
 
 // The NVRTC source of layer 0's kernels for one model: the LOUP_JIT_L0_* constants, the grid lookup with the grid's
 // numbers as literals, then layer0_kernels.cuh.

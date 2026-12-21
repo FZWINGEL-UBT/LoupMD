@@ -56,6 +56,7 @@ void launch_prod_ro2_4715_fused(bool h2, cudaStream_t st, int N, int C, float* c
 #include "jit.hpp"
 #include "kernel_ir.hpp"
 #include "layer0_kernels.cuh"
+#include "l1_op_fuse.hpp"
 #ifdef LOUP_STUDENT_LAUNCH_BENCH
 #include "../tools/dev/student_projection_group.cuh"
 #endif
@@ -122,6 +123,7 @@ struct GenericLayer {
     int intervals = 0, Q1 = 0, pair_sym = 0;
     int first_hidden = 0, J = 0, K0 = 0;  // layer 0 outer sum over J columns; K0 = S * (J - 1) padded to 16
     int c0_recv_species = 0;              // R4-MH1-2 (LOUP_L0_QST=1): C0[l] is [S, K0, lin_cols] per receiver species
+    int hw16_iv_split = 0, hw16_r_out = 0;  // W1B-RADIAL-2 (LOUP_L0_HW16): outer-band split interval & active cols (<= 16)
     int Jt = 0;  // S128: layer 0's table row stride (float4): J, or J - 1 without the density column (kinds 0 / 1)
     float* C0[4] = {};                    // [K0, lin_cols] (per species when skip_folded or c0_recv_species)
     float* S0[4] = {};                    // [N, 2l+1, K0] (the backward reuses it for dS0)
@@ -197,7 +199,7 @@ struct GenericLayer {
     std::vector<void*> weights;
     float* h_in[4] = {};  // not owned: previous layer's hout (or the embedding gather)
     float* dh_in[4] = {}; // not owned: previous layer's dhout (nullptr for layer 0)
-    float *x[3] = {}, *mid[4] = {}, *D = nullptr, *lin[4] = {}, *res[3] = {}, *gout[4] = {}, *msgf[4] = {};
+    float *x[3] = {}, *mid[4] = {}, *mid_h16_l2 = nullptr, *D = nullptr, *lin[4] = {}, *res[3] = {}, *gout[4] = {}, *msgf[4] = {};
     float *y[3] = {}, *hout[4] = {}, *hid = nullptr, *hid2 = nullptr;
     float *dhout[4] = {}, *dx[3] = {}, *dD = nullptr, *dy[3] = {}, *dmsgf[4] = {}, *dgout[4] = {}, *dlin[4] = {},
           *dpre[4] = {}, *dhid = nullptr, *dhid2 = nullptr;
@@ -638,7 +640,7 @@ __global__ void __launch_bounds__(256) first_bwd_kernel(
         for (int m = 0; m < 16; ++m) dY[m] = 0.0f;
         float er = 0.0f;
         for (int j = hl; j < Jt; j += 16) {  // S128: j == Jp (the density) only when the table keeps it
-            const float4 cf = __ldg(table + ((int64_t)pr * I + iv) * Jt + (j < Jp ? first_col_pos(j, Jh) : j));
+            const float4 cf = __ldg(table + ((int64_t)pr * I + iv) * Jt + (j < Jp ? (Jp <= 32 ? j : first_col_pos(j, Jh)) : j));
             const float v = fmaf(t, fmaf(t, fmaf(t, cf.w, cf.z), cf.y), cf.x);
             const float dv = fmaf(t, fmaf(t, 3.0f * cf.w, 2.0f * cf.z), cf.y) * sxi;
             if (j == Jp) {
@@ -1288,6 +1290,13 @@ void GenericModel::load(const Bundle& b) {
                                (size_t)Jp_new * nc * sizeof(float));
                 }
             }
+            L->hw16_iv_split = b.has_meta(p + "hw16_iv_split") ? mi("hw16_iv_split") : 0;
+            L->hw16_r_out = b.has_meta(p + "hw16_r_out") ? mi("hw16_r_out") : 0;
+            if (L->hw16_iv_split <= 0 || L->hw16_iv_split >= L->intervals ||
+                L->hw16_r_out <= 0 || L->hw16_r_out > 16 || L->J - 1 > 32) {
+                L->hw16_iv_split = 0;
+                L->hw16_r_out = 0;
+            }
         }
         if (L->skip_folded) {
             for (int l = 0; l < 4; ++l) {
@@ -1419,10 +1428,13 @@ void GenericModel::load(const Bundle& b) {
                                      (double)worst);
                 }
                 std::vector<float4> host(PI * L->Jt);
+                const int Jp = L->J - 1, Jh = (Jp + 1) / 2;
+                // W1B-RADIAL-2 (#37): contiguous 0..Jp-1 layout when Jp <= 32 (required for 16-lane half-warp
+                // loads and optimal coalescing under COLS=1); even/odd S131 layout kept for Jp > 32 (COLS=2/3).
+                const bool contig_tab = (Jp <= 32);
                 for (size_t pi = 0; pi < PI; ++pi) {
-                    const int Jp = L->J - 1, Jh = (Jp + 1) / 2;  // S131: even columns first, then the odd ones
                     for (int j = 0; j < Jp; ++j)
-                        host[pi * L->Jt + ((j & 1) ? Jh + (j >> 1) : (j >> 1))] = src[pi * L->Q1 + j];
+                        host[pi * L->Jt + (contig_tab ? j : ((j & 1) ? Jh + (j >> 1) : (j >> 1)))] = src[pi * L->Q1 + j];
                     if (L->Jt == L->J) host[pi * L->Jt + L->J - 1] = src[pi * L->Q1 + L->Q1 - 1];
                 }
                 L->table = upload(W, host);
@@ -2267,6 +2279,9 @@ void GenericModel::setup_lin_half() {
                          &L->hl_fres[2], &L->hl_bres[0], &L->hl_bres[1], &L->hl_bres[2], &L->hl_bcat[0],
                          &L->hl_bcat[1], &L->hl_bcat[2]})
             if (ps->B) L->weights.push_back(ps->B);
+#if !defined(LOUP_HIP)
+    if (lin_half_) l1_op_fuse_init();
+#endif
     // bit 8 (256, list 25 item 1): the chain fold's composed products (S57) of every folded layer, forward dst +=
     // y_t[l] Wy and backward dy_t[l] += dsrc Wy^T, for each target with one weight (ns 1) and at least 64 columns (the
     // readout hidden's 16 stay FP32)
@@ -2440,7 +2455,7 @@ void GenericModel::setup_jit() {
             L->jit_conv_on = true;
             continue;
         }
-        if (!jit::enabled() || L->J - 1 > 96) continue;  // stage 1 (LOUP_JIT=1); above 96 columns: first_bwd_kernel
+        if (!jit::enabled() || L->J - 1 > 96 || L->hw16_iv_split > 0) continue;  // stage 1 (LOUP_JIT=1); skip when hw16 or >96 cols
         Layer0IR ir;
         ir.S = S_;
         ir.I = L->intervals;
@@ -3111,6 +3126,12 @@ void GenericModel::alloc_system(int N) {
                 L->dpre[l] = (t > 0 && l <= L->lmax_x) ? own(n * dimL(l) * L->lin_cols[l]) : nullptr;
             }
         }
+        // W1B-SPECTRAL-1A: race-free FP16 mid[2] staging buffer when Q_H16 is off (mid[0,1,3] reuse dead lin[0,2,3])
+        L->mid_h16_l2 = (!L->first_hidden && (L->kind == 1 || L->kind == 3) && L->lmax_x == 1 && L->C_x == 128 &&
+                         L->C_msg == 128 && L->ro_folded && L->readout == 1 && L->ro_H == 16 && !L->lin_compact &&
+                         !L->conv_prune && !L->skip_folded && !L->q_h16_folded)
+                            ? own((n * 5 * 3 * (size_t)L->C_x + 1) / 2)
+                            : nullptr;
         if (L->conv_prune && !sizing)  // S125: the skipped projections' outputs, read by the product (or the gate), stay zero
             for (int l = 1; l < 4; ++l) {
                 float* z = L->skip_folded ? L->msgf[l] : L->lin[l];
@@ -3578,6 +3599,7 @@ void GenericModel::record(const GenericPassInputs& in) {
     std::vector<unsigned> gout_h16(n_layers_, 0u);    // per layer: vform/kcat/l0 degrees whose gout_l is stored as scaled FP16
     std::vector<uint8_t> msgf_h16(n_layers_, 0);      // per layer: msgf[0..3] stored as scaled FP16/BF16 for launch_prod
     std::vector<uint8_t> l0_m16(n_layers_, 0);        // per layer: skip_folded L0 C=128 m16/h1 (OMAT/MP-0b3/MPA-0)
+    std::vector<uint8_t> l1_op_fused(n_layers_, 0);   // W1B-SPECTRAL-1A: terminal L1 single-pass SMEM fusion (mid -> dmid)
     // Y0_H16 (default ON under LOUP_LOW_PRECISION=1|fp16, opt-out LOUP_LP_Y0_H16=0):
     // scaled FP16 y[l] / dy[l] between L0.gprod and L1.W_up_1' (-61 to -82 MB/step DRAM on MH-1).
     static const bool y0_h16_env = [] {
@@ -3793,7 +3815,12 @@ void GenericModel::record(const GenericPassInputs& in) {
         if (L->first_hidden) {
             const int Kh = L->K0;
             const int fwd_blk = ((std::max(L->J - 1, 64) + 31) / 32) * 32;
-            if (L->jit_fwd)
+            if (L->hw16_iv_split > 0 && L->hw16_r_out > 0)
+                first_fwd_hw16_w1pack_kernel<<<N, 64, 0, st>>>(
+                    N, S, L->intervals, L->J, L->Jt, L->K0, L->hw16_iv_split, L->hw16_r_out, L->grid, sh_perm_,
+                    L->pair_sym, in.act_row_ptr, in.act_senders, in.act_vec_len, in.species, L->table, L->S0[0],
+                    L->S0[1], L->S0[2], L->S0[3], L->D);
+            else if (L->jit_fwd)
                 launch_jit_as(first_fwd_kernel, L->jit_fwd, N, fwd_blk, 0, st, N, S, L->intervals, L->J, L->Jt, L->K0,
                               L->grid, sh_perm_, L->pair_sym, in.act_row_ptr, in.act_senders, in.act_vec_len,
                               in.species, L->table, L->S0[0], L->S0[1], L->S0[2], L->S0[3], L->D);
@@ -4003,6 +4030,37 @@ void GenericModel::record(const GenericPassInputs& in) {
                     const int nv = (conv_lp_mode_ == 3) ? 1 : conv_fwd_variants(1, 128, 0);
                     const int var = (conv_var_override_ >= 0 && conv_var_override_ < nv) ? conv_var_override_ : L->fwd_var;
 #if !defined(LOUP_HIP)
+                    // W1B-SPECTRAL-1A: terminal L1 single-pass SMEM fusion (W_lin_fwd + ae0a + ro1 + dD + W_lin_bwd).
+                    const bool q_h16_f = L->q_h16_folded && conv_lp_mode_ >= 2 && L->lp_table4 && !d_lin_amax_;
+                    const int fuse_mode =
+                        (!lr_ && t == n_layers_ - 1 &&
+                         (sweep == GenericPassInputs::SweepAll || sweep == GenericPassInputs::SweepLast) &&
+                         !in.energy_only && !in.atom_energy && !in.features && !d_lin_amax_ && mid_h16 == 15u &&
+                         (q_h16_f || L->mid_h16_l2 != nullptr) &&
+                         L->hl_flin[0].B && L->hl_flin[1].B && L->hl_flin[2].B && L->hl_flin[3].B &&
+                         L->hl_blin[0].B && L->hl_blin[1].B && L->hl_blin[2].B && L->hl_blin[3].B)
+                            ? l1_op_fuse_env_mode(1)
+                            : 0;
+                    const bool use_l1_fuse =
+                        fuse_mode > 0 &&
+                        l1_op_fuse_supported(fuse_mode, L->kind, L->lmax_x, Cx, Cm, Co, L->n_l3, L->lin_cols,
+                                             L->prod ? L->prod->sig : nullptr, L->prod_segw, L->ro_folded, L->readout,
+                                             L->ro_H, L->first_hidden != 0, L->skip_folded != 0, L->lin_compact,
+                                             L->conv_prune, st);
+                    float* mid_fwd[4] = {L->mid[0], L->mid[1], L->mid[2], L->mid[3]};
+                    if (use_l1_fuse) {
+                        if (q_h16_f) {
+                            for (int l = 0; l < 4; ++l)
+                                mid_fwd[l] = reinterpret_cast<float*>(
+                                    reinterpret_cast<__half*>(L->mid[l]) +
+                                    (size_t)N * dimL(l) * L->n_l3[l] * Cx);
+                        } else {
+                            mid_fwd[0] = L->lin[0];
+                            mid_fwd[1] = L->lin[2];
+                            mid_fwd[2] = L->mid_h16_l2;
+                            mid_fwd[3] = L->lin[3];
+                        }
+                    }
                     if (mid_h16 != 0u) {
                         const float4 mid_sA = make_float4((mid_h16 & 1u) ? L->hl_flin[0].sA : 0.0f,
                                                           (mid_h16 & 2u) ? L->hl_flin[1].sA : 0.0f,
@@ -4011,7 +4069,7 @@ void GenericModel::record(const GenericPassInputs& in) {
                         launch_conv_fwd_lp_mid_h16(st, N, S, L->intervals, L->grid, sh_perm_, L->pair_sym,
                                                    in.act_row_ptr, in.act_senders, in.act_vec_len, in.act_slab,
                                                    in.act_t_sx, L->last_preloc, in.species, L->lp_table, L->lp_table4,
-                                                   L->density_table, L->lp_s1, L->lp_s2, L->lp_r21, L->x, L->mid, L->D,
+                                                   L->density_table, L->lp_s1, L->lp_s2, L->lp_r21, L->x, mid_fwd, L->D,
                                                    var, res_assigns(L, t) ? nullptr : L->dx, conv_lp_mode_, mid_sA);
                     } else
 #endif
@@ -4020,6 +4078,62 @@ void GenericModel::record(const GenericPassInputs& in) {
                                            in.species, L->lp_table, L->lp_table4, L->density_table, L->lp_s1, L->lp_s2,
                                            L->lp_r21, L->x, L->mid, L->D, var, res_assigns(L, t) ? nullptr : L->dx,
                                            conv_lp_mode_);
+#if !defined(LOUP_HIP)
+                    if (use_l1_fuse) {
+                        if (L->sc_has[0] && !chain_fold_) {
+                            if (L->sc_species) {
+                                fork();
+                                species_gemm(false, 0, L->C_in, 16, L->h_in[0], L->ro_W1_sc, (int64_t)L->C_in * 16,
+                                             0.0f, L->hid, 0);
+                                join();
+                            } else {
+                                run_gemm(false, N, 16, L->C_in, 1.0f, L->h_in[0], L->C_in, L->ro_W1_sc, 16, 0.0f,
+                                         L->hid, 16);
+                            }
+                        }
+                        float q_sc = 64.0f;
+                        if (q_h16_f) {
+                            if (const char* qs = std::getenv("LOUP_LP_Q_SCALE"); qs && qs[0]) {
+                                const float v = std::strtof(qs, nullptr);
+                                if (v > 0.0f && std::isfinite(v)) q_sc = v;
+                            }
+                        }
+                        L1OpFuseArgs fa{};
+                        fa.N = N;
+                        fa.mode = fuse_mode;
+                        for (int l = 0; l < 4; ++l) {
+                            fa.mid_h16[l] = mid_fwd[l];
+                            fa.Wf[l] = L->hl_flin[l].B;
+                            fa.os_fwd[l] = L->hl_flin[l].os;
+                            fa.Wb[l] = L->hl_blin[l].B;
+                            fa.sA_bwd[l] = L->hl_blin[l].sA;
+                            fa.os_bwd[l] = L->hl_blin[l].os;
+                            fa.dmid[l] = L->mid[l];
+                        }
+                        fa.D = (L->kind == 3) ? L->D : nullptr;
+                        fa.dD = (L->kind == 3) ? L->dD : nullptr;
+                        fa.prod_w = L->prod_w;
+                        fa.prod_w_stride = L->prod_species ? (int64_t)L->prod_segw * Cm : 0;
+                        fa.species = in.species;
+                        fa.sc_skip16 = L->sc_has[0] ? L->hid : nullptr;
+                        fa.ro_W1 = L->ro_W1;
+                        fa.ro_b1 = L->ro_b1;
+                        fa.ro_W2 = L->ro_W2;
+                        fa.ro_act_c = L->ro_act_c;
+                        fa.dmid_h16_scale = q_h16_f ? q_sc : 0.0f;
+                        fa.d_hidden16 = L->dhid;
+                        fa.out_energy = energy;
+                        if (std::getenv("LOUP_DEBUG_SPLINE")) {
+                            static int dbg_l1_fuse = 0;
+                            if (!dbg_l1_fuse++)
+                                std::fprintf(stderr, "loupmd: l1_op_fuse active (mode=%d, q_h16=%d, N=%d)\n",
+                                             fuse_mode, q_h16_f ? 1 : 0, N);
+                        }
+                        l1_op_fuse_launch(fa, st);
+                        l1_op_fused[t] = 1;
+                        return;
+                    }
+#endif
                 }
             } else {
                 const int var = (conv_var_override_ >= 0 && conv_var_override_ < conv_fwd_variants(L->lmax_x, Cx, conv_fwd_lab_))
@@ -4687,50 +4801,66 @@ void GenericModel::record(const GenericPassInputs& in) {
             }
             if (L->J - 1 <= 96) {
                 if (has_edges) {
-                    using EdgeBwd = void (*)(const int*, int, int, int, int, int, SplineGrid, int, int, const int*, const int*,
-                                             const float4*, const int*, const float4*, const float*, const float*, const float*,
-                                             const float*, const float*, const float*, ZblParams, double*, double*, double*);
-                    const EdgeBwd tbl[5][2][2] = {
-                        {{first_bwd_edge_kernel<2, false, false>, first_bwd_edge_kernel<2, false, true>},
-                         {first_bwd_edge_kernel<2, true, false>, first_bwd_edge_kernel<2, true, true>}},
-                        {{first_bwd_edge_kernel<3, false, false>, first_bwd_edge_kernel<3, false, true>},
-                         {first_bwd_edge_kernel<3, true, false>, first_bwd_edge_kernel<3, true, true>}},
-                        {{first_bwd_edge_kernel<2, false, false, 65>, first_bwd_edge_kernel<2, false, true, 65>},
-                         {first_bwd_edge_kernel<2, true, false, 65>, first_bwd_edge_kernel<2, true, true, 65>}},
-                        {{first_bwd_edge_kernel<2, false, false, 66>, first_bwd_edge_kernel<2, false, true, 66>},
-                         {first_bwd_edge_kernel<2, true, false, 66>, first_bwd_edge_kernel<2, true, true, 66>}},
-                        {{first_bwd_edge_kernel<1, false, false>, first_bwd_edge_kernel<1, false, true>},
-                         {first_bwd_edge_kernel<1, true, false>, first_bwd_edge_kernel<1, true, true>}}};
-                    // 2: S142's fixed 64-column kernel; 3: list 11's 64 + 1 columns (J 66: MH-1); 4: COLS=1 (Jp <= 32)
-                    const int cols = L->J == 66 ? 3 : (L->J - 1 > 64 ? 1 : (L->J == 65 ? 2 : (L->J - 1 <= 32 ? 4 : 0)));
-                    // Each warp still owns complete edges. On small cells process four rather than
-                    // 32 per warp. JIT specializations use their original 32-edge launch geometry.
-                    const bool narrow = small_edges && (L->J == 65 || L->J == 66) && !L->jit_bwd_edge[in.compute_stress ? 1 : 0];
-                    if (narrow && std::getenv("LOUP_DEBUG_SPLINE"))
-                        fprintf(stderr, "loupmd: small-cell reverse, layer 0, 4 edges per warp, N=%d\n", N);
-                    EdgeBwd aot = tbl[cols][has_zbl_ ? 1 : 0][in.compute_stress ? 1 : 0];
-                    if (narrow) {
-                        const EdgeBwd small[2][2][2] = {
-                            {{first_bwd_edge_kernel<2, false, false, 65, 4>, first_bwd_edge_kernel<2, false, true, 65, 4>},
-                             {first_bwd_edge_kernel<2, true, false, 65, 4>, first_bwd_edge_kernel<2, true, true, 65, 4>}},
-                            {{first_bwd_edge_kernel<2, false, false, 66, 4>, first_bwd_edge_kernel<2, false, true, 66, 4>},
-                             {first_bwd_edge_kernel<2, true, false, 66, 4>, first_bwd_edge_kernel<2, true, true, 66, 4>}}};
-                        aot = small[L->J == 66][has_zbl_ ? 1 : 0][in.compute_stress ? 1 : 0];
-                    }
                     const float* dD_arg = density ? L->dD : nullptr;
-                    const int edges_per_block = narrow ? 16 : 128;
-                    const unsigned nblk = (unsigned)((in.E_cap + edges_per_block - 1) / edges_per_block);
-                    if (const void* jk = L->jit_bwd_edge[in.compute_stress ? 1 : 0])
-                        launch_jit_as(aot, jk, nblk, 128, 0, st, in.E_dev, S, L->intervals, L->J, L->Jt, L->K0,
-                                      L->grid, sh_perm_, L->pair_sym, in.act_senders, in.act_receivers,
-                                      in.act_vec_len, in.species, L->table, L->S0[0], L->S0[1], L->S0[2], L->S0[3],
-                                      dD_arg, d_edge_dvec_, zbl_p, in.energy, in.forces, in.virial);
-                    else
-                        aot<<<nblk, 128, 0, st>>>(
-                            in.E_dev, S, L->intervals, L->J, L->Jt, L->K0, L->grid, sh_perm_, L->pair_sym,
-                            in.act_senders, in.act_receivers, in.act_vec_len, in.species, L->table, L->S0[0],
-                            L->S0[1], L->S0[2], L->S0[3], dD_arg, d_edge_dvec_, zbl_p, in.energy, in.forces,
-                            in.virial);
+                    if (L->hw16_iv_split > 0 && L->hw16_r_out > 0) {
+                        using EdgeBwdHw16 = void (*)(const int*, int, int, int, int, int, int, int, SplineGrid, int, int,
+                                                     const int*, const int*, const float4*, const int*, const float4*,
+                                                     const float*, const float*, const float*, const float*, const float*,
+                                                     const float*, ZblParams, double*, double*, double*);
+                        const EdgeBwdHw16 hw_tbl[2][2] = {
+                            {first_bwd_edge_hw16_kernel<false, false>, first_bwd_edge_hw16_kernel<false, true>},
+                            {first_bwd_edge_hw16_kernel<true, false>, first_bwd_edge_hw16_kernel<true, true>}};
+                        const unsigned nblk = (unsigned)((in.E_cap + 127) / 128);
+                        hw_tbl[has_zbl_ ? 1 : 0][in.compute_stress ? 1 : 0]<<<nblk, 128, 0, st>>>(
+                            in.E_dev, S, L->intervals, L->J, L->Jt, L->K0, L->hw16_iv_split, L->hw16_r_out,
+                            L->grid, sh_perm_, L->pair_sym, in.act_senders, in.act_receivers, in.act_vec_len,
+                            in.species, L->table, L->S0[0], L->S0[1], L->S0[2], L->S0[3], dD_arg, d_edge_dvec_,
+                            zbl_p, in.energy, in.forces, in.virial);
+                    } else {
+                        using EdgeBwd = void (*)(const int*, int, int, int, int, int, SplineGrid, int, int, const int*, const int*,
+                                                 const float4*, const int*, const float4*, const float*, const float*, const float*,
+                                                 const float*, const float*, const float*, ZblParams, double*, double*, double*);
+                        const EdgeBwd tbl[5][2][2] = {
+                            {{first_bwd_edge_kernel<2, false, false>, first_bwd_edge_kernel<2, false, true>},
+                             {first_bwd_edge_kernel<2, true, false>, first_bwd_edge_kernel<2, true, true>}},
+                            {{first_bwd_edge_kernel<3, false, false>, first_bwd_edge_kernel<3, false, true>},
+                             {first_bwd_edge_kernel<3, true, false>, first_bwd_edge_kernel<3, true, true>}},
+                            {{first_bwd_edge_kernel<2, false, false, 65>, first_bwd_edge_kernel<2, false, true, 65>},
+                             {first_bwd_edge_kernel<2, true, false, 65>, first_bwd_edge_kernel<2, true, true, 65>}},
+                            {{first_bwd_edge_kernel<2, false, false, 66>, first_bwd_edge_kernel<2, false, true, 66>},
+                             {first_bwd_edge_kernel<2, true, false, 66>, first_bwd_edge_kernel<2, true, true, 66>}},
+                            {{first_bwd_edge_kernel<1, false, false>, first_bwd_edge_kernel<1, false, true>},
+                             {first_bwd_edge_kernel<1, true, false>, first_bwd_edge_kernel<1, true, true>}}};
+                        // 2: S142's fixed 64-column kernel; 3: list 11's 64 + 1 columns (J 66: MH-1); 4: COLS=1 (Jp <= 32)
+                        const int cols = L->J == 66 ? 3 : (L->J - 1 > 64 ? 1 : (L->J == 65 ? 2 : (L->J - 1 <= 32 ? 4 : 0)));
+                        // Each warp still owns complete edges. On small cells process four rather than
+                        // 32 per warp. JIT specializations use their original 32-edge launch geometry.
+                        const bool narrow = small_edges && (L->J == 65 || L->J == 66) && !L->jit_bwd_edge[in.compute_stress ? 1 : 0];
+                        if (narrow && std::getenv("LOUP_DEBUG_SPLINE"))
+                            fprintf(stderr, "loupmd: small-cell reverse, layer 0, 4 edges per warp, N=%d\n", N);
+                        EdgeBwd aot = tbl[cols][has_zbl_ ? 1 : 0][in.compute_stress ? 1 : 0];
+                        if (narrow) {
+                            const EdgeBwd small[2][2][2] = {
+                                {{first_bwd_edge_kernel<2, false, false, 65, 4>, first_bwd_edge_kernel<2, false, true, 65, 4>},
+                                 {first_bwd_edge_kernel<2, true, false, 65, 4>, first_bwd_edge_kernel<2, true, true, 65, 4>}},
+                                {{first_bwd_edge_kernel<2, false, false, 66, 4>, first_bwd_edge_kernel<2, false, true, 66, 4>},
+                                 {first_bwd_edge_kernel<2, true, false, 66, 4>, first_bwd_edge_kernel<2, true, true, 66, 4>}}};
+                            aot = small[L->J == 66][has_zbl_ ? 1 : 0][in.compute_stress ? 1 : 0];
+                        }
+                        const int edges_per_block = narrow ? 16 : 128;
+                        const unsigned nblk = (unsigned)((in.E_cap + edges_per_block - 1) / edges_per_block);
+                        if (const void* jk = L->jit_bwd_edge[in.compute_stress ? 1 : 0])
+                            launch_jit_as(aot, jk, nblk, 128, 0, st, in.E_dev, S, L->intervals, L->J, L->Jt, L->K0,
+                                          L->grid, sh_perm_, L->pair_sym, in.act_senders, in.act_receivers,
+                                          in.act_vec_len, in.species, L->table, L->S0[0], L->S0[1], L->S0[2], L->S0[3],
+                                          dD_arg, d_edge_dvec_, zbl_p, in.energy, in.forces, in.virial);
+                        else
+                            aot<<<nblk, 128, 0, st>>>(
+                                in.E_dev, S, L->intervals, L->J, L->Jt, L->K0, L->grid, sh_perm_, L->pair_sym,
+                                in.act_senders, in.act_receivers, in.act_vec_len, in.species, L->table, L->S0[0],
+                                L->S0[1], L->S0[2], L->S0[3], dD_arg, d_edge_dvec_, zbl_p, in.energy, in.forces,
+                                in.virial);
+                    }
                 }
             } else {
                 const size_t g_smem = (size_t)16 * S * (L->J - 1) * sizeof(float);
@@ -4748,7 +4878,8 @@ void GenericModel::record(const GenericPassInputs& in) {
             return;
         }
         // dmid (aliases mid: the forward values are dead) = dlin @ W_lin^T (or dmsgf @ W_lin_folded^T); S125: dmid_0
-        // only (the pruned conv backward reads no other)
+        // only (the pruned conv backward reads no other). W1B-SPECTRAL-1A already computed dmid[0..3] in forward_layer.
+        if (!l1_op_fused[t]) {
         const int n_proj = L->conv_prune ? 1 : 4;
         if (L->skip_folded) {
             fork();
@@ -4828,6 +4959,7 @@ void GenericModel::record(const GenericPassInputs& in) {
                 }
             }
             join();
+        }
         }
         if (conv_lp_mode_ > 0 && (L->lp_table || L->lp_table4)) {
             if (L->lmax_x == 2)
