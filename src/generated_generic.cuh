@@ -46,7 +46,8 @@ void launch_conv_bwd_lp(cudaStream_t st, int N, int S, int I, const SplineGrid& 
                         bool dvec_assign, int lp_mode);
 void launch_prod(const GProdKernels* k, bool backward, cudaStream_t st, int N, int C, float* const* m, const float* D,
                  const float* w, int64_t w_stride, const int* sp, float* const* y_or_g, float* const* dm, float* dD,
-                 const float* ro_w = nullptr, double* energy = nullptr, bool msgf_h16 = false);
+                 const float* ro_w = nullptr, double* energy = nullptr, bool msgf_h16 = false,
+                 unsigned y_h16_mask = 0u, float y_scale = 1.0f);
 void launch_prod_ro1_fused(const GProdKernels* k, cudaStream_t st, int N, int C, float* const* m, const float* D,
                            const float* w, int64_t w_stride, const int* sp, const float* sc_skip16,
                            const float* ro_W1, const float* ro_b1, const float* ro_W2, float ro_act_c,

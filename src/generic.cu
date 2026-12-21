@@ -3578,6 +3578,25 @@ void GenericModel::record(const GenericPassInputs& in) {
     std::vector<unsigned> gout_h16(n_layers_, 0u);    // per layer: vform/kcat/l0 degrees whose gout_l is stored as scaled FP16
     std::vector<uint8_t> msgf_h16(n_layers_, 0);      // per layer: msgf[0..3] stored as scaled FP16/BF16 for launch_prod
     std::vector<uint8_t> l0_m16(n_layers_, 0);        // per layer: skip_folded L0 C=128 m16/h1 (OMAT/MP-0b3/MPA-0)
+    // Y0_H16 (default ON under LOUP_LOW_PRECISION=1|fp16, opt-out LOUP_LP_Y0_H16=0):
+    // scaled FP16 y[l] / dy[l] between L0.gprod and L1.W_up_1' (-61 to -82 MB/step DRAM on MH-1).
+    static const bool y0_h16_env = [] {
+        const char* lp = std::getenv("LOUP_LOW_PRECISION");
+        const char* e = std::getenv("LOUP_LP_Y0_H16");
+        return (lp && (std::strcmp(lp, "1") == 0 || std::strcmp(lp, "fp16") == 0)) && !(e && e[0] == '0');
+    }();
+    static const float y0_scale = [] {
+        const char* e = std::getenv("LOUP_Y0_SCALE");
+        const float v = (e && e[0]) ? std::strtof(e, nullptr) : 4.0f;
+        return (v > 0.0f && std::isfinite(v)) ? v : 4.0f;
+    }();
+    static const float dy0_scale = [] {
+        const char* e = std::getenv("LOUP_DY0_SCALE");
+        const float v = (e && e[0]) ? std::strtof(e, nullptr) : 64.0f;
+        return (v > 0.0f && std::isfinite(v)) ? v : 64.0f;
+    }();
+    std::vector<unsigned> y_h16_mask(n_layers_, 0u);
+    std::vector<unsigned> dy_h16_mask(n_layers_, 0u);
 #if !defined(LOUP_HIP)
     auto parse_msgf_h16 = [&](float& sM) -> int {
         sM = 1.0f;
@@ -4217,6 +4236,30 @@ void GenericModel::record(const GenericPassInputs& in) {
             return;
         }
         const float* ro_fw = fused_readout(t);
+#if !defined(LOUP_HIP)
+        if (y0_h16_env && chain_fold_ && t < n_layers_ - 1 && !L->lin_compact && !in.features && !d_lin_amax_ &&
+            !in.atom_energy && msgf_h16[t] && (Cm == 512 || Cm == 128) && L->lmax_out == 1 && !L->ro_folded &&
+            L->prod && L->prod->sig && std::strcmp(L->prod->sig, "dd662f9d3a2b5b2b") == 0) {
+            for (int l = 0; l <= 1; ++l) {
+                bool ok_y = true;
+                int n_writers = 0;
+                bool ok_dy = true;
+                for (const auto& ft : L->fold[l]) {
+                    if (ft.dest_layer == -2) {
+                        if (!ro_fw) { ok_y = false; ok_dy = false; }
+                        continue;
+                    }
+                    ++n_writers;
+                    if (ft.ns != 1 || !ft.hf.B || !in.gemm_h2_rows || !fold_h2_fills(N * dimL(l), ft.cols))
+                        ok_y = false;
+                    if (ft.ns != 1 || !ft.hb.B || !fold_h2_fills(N * dimL(l), Co))
+                        ok_dy = false;
+                }
+                if (ok_y && n_writers > 0) y_h16_mask[t] |= (1u << l);
+                if (ok_dy && n_writers == 1) dy_h16_mask[t] |= (1u << l);
+            }
+        }
+#endif
         if (L->lin_compact)  // S132
             launch_prod_c(L->prod, false, st, N, Cm, L->kept, L->n_ang, L->lin_cols, L->d_order, L->d_pos, L->msgf, Dp,
                           L->prod_w,
@@ -4225,7 +4268,7 @@ void GenericModel::record(const GenericPassInputs& in) {
         else
             launch_prod(L->prod, false, st, N, Cm, L->msgf, Dp, L->prod_w,
                         L->prod_species ? (int64_t)L->prod_segw * Cm : 0, in.species, L->y, nullptr, nullptr, ro_fw,
-                        ro_fw ? energy : nullptr, msgf_h16[t] != 0);
+                        ro_fw ? energy : nullptr, msgf_h16[t] != 0, y_h16_mask[t], y0_scale);
         if (chain_fold_ && t < n_layers_ - 1) {
             // S57: y_t (and layer 0's species-only skip input) into every downstream consumer of hout_t; the first
             // write of a destination in this pass assigns it, later ones accumulate (program order: race-free).
@@ -4273,7 +4316,15 @@ void GenericModel::record(const GenericPassInputs& in) {
                     } else {
                         // list 25 item 1 (LOUP_LIN_HALF_PARTS bit 256): on hgemm2f_kernel where the target has panels
                         if (d_lin_amax_) lin_amax_record(L->y[l], (int64_t)N * dimL(l) * Co, 128 + 16 * t + l, st);
-                        if (ft.hf.B && in.gemm_h2_fwd && fold_h2_fills(N * dimL(l), ft.cols))
+                        const bool use_y_h16 = y0_h16_env && !L->lin_compact && !in.features && !d_lin_amax_ &&
+                                               (y_h16_mask[t] >> l & 1u) != 0u;
+                        if (use_y_h16 && ft.hf.B && in.gemm_h2_rows && fold_h2_fills(N * dimL(l), ft.cols)) {
+                            GateArgs ga;
+                            ga.beta = beta;
+                            ga.a_h16 = 1;
+                            in.gemm_h2_rows(N * dimL(l), ft.cols, Co, L->y[l], ft.hf.sA, ft.hf.B,
+                                            ft.hf.os * (ft.hf.sA / y0_scale), dst, ga);
+                        } else if (ft.hf.B && in.gemm_h2_fwd && fold_h2_fills(N * dimL(l), ft.cols))
                             in.gemm_h2_fwd(N * dimL(l), ft.cols, Co, L->y[l], ft.hf.sA, ft.hf.B, ft.hf.os, dst, beta);
                         else
                             run_gemm(false, N * dimL(l), ft.cols, Co, 1.0f, L->y[l], Co, ft.Wy, ft.cols, beta, dst,
@@ -4422,6 +4473,14 @@ void GenericModel::record(const GenericPassInputs& in) {
                             // list 25 item 1 (bit 256): dy_t[l] += dsrc Wy^T on hgemm2f_kernel
                             if (d_lin_amax_)
                                 lin_amax_record(dsrc, (int64_t)N * dimL(l) * ft.cols, 128 + 16 * t + 8 + l, st);
+                            const bool use_dy_h16 = y0_h16_env && !L->lin_compact && !in.features && !d_lin_amax_ &&
+                                                    beta == 0.0f && (dy_h16_mask[t] >> l & 1u) != 0u;
+#if !defined(LOUP_HIP)
+                            if (use_dy_h16 && ft.hb.B && fold_h2_fills(N * dimL(l), Co))
+                                hgemm2_lp_f32a_h16(N * dimL(l), Co, ft.cols, dsrc, ft.hb.sA, ft.hb.B,
+                                                   ft.hb.os * dy0_scale, L->dy[l], 1, st, false);
+                            else
+#endif
                             if (ft.hb.B && in.gemm_h2_fwd && fold_h2_fills(N * dimL(l), Co))
                                 in.gemm_h2_fwd(N * dimL(l), Co, ft.cols, dsrc, ft.hb.sA, ft.hb.B, ft.hb.os, L->dy[l],
                                                beta);
@@ -4469,7 +4528,7 @@ void GenericModel::record(const GenericPassInputs& in) {
             else
                 launch_prod(L->h2 && in.gemm_h2_gate ? &L->prod_h2 : L->prod, true, st, N, Cm, L->msgf, Dp, L->prod_w,
                             L->prod_species ? (int64_t)L->prod_segw * Cm : 0, in.species, L->dy, dm, dDp,
-                            fused_readout(t), nullptr, msgf_h16[t] != 0);
+                            fused_readout(t), nullptr, msgf_h16[t] != 0, dy_h16_mask[t], dy0_scale);
         }
         unsigned dlin_h16 = 0u;
         bool q_h16 = false;

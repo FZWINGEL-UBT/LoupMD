@@ -1,5 +1,8 @@
 #include "pdl.cuh"  // p11
 #include <cstdlib>
+#if !defined(LOUP_HIP)
+#include <cublas_v2.h>
+#endif
 // LOUP_W2T_HALF: the reverse W_2 projections of a kind-4 gate (dgout_l = dmsgf_l W_2[l]^T, MH-1's eight 512 x 512
 // adjoints) as binary16 tensor-core products with explicit cross terms, the gate's backward in the epilogue. The force
 // audit's MH-1 recommendation (loupmd-force-audit-20261120/MH1.md, "two compensated FP16 products"), in the form of the

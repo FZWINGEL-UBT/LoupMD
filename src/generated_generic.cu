@@ -2774,7 +2774,7 @@ static __device__ __forceinline__ void loup_store_h1(float* dm, int64_t i, int64
 template <int FMT>
 __global__ void __launch_bounds__(128) gprod_fwd_m16_dd662f9d3a2b5b2b(
     int N, int C, const float* __restrict__ m0, const float* __restrict__ m1, const float* __restrict__ m2, const float* __restrict__ m3, const float* __restrict__ D, const float* __restrict__ w, int64_t w_stride, const int* __restrict__ sp, float* __restrict__ y0, float* __restrict__ y1,
-    const float* __restrict__ ro_w, double* __restrict__ energy, float inv_sM) {
+    const float* __restrict__ ro_w, double* __restrict__ energy, float inv_sM, unsigned y_h16_mask = 0u, float y_scale = 1.0f) {
   const int a = blockIdx.x, c = blockIdx.y * blockDim.x + threadIdx.x;
   const bool active = c < C;
   const float s = (D ? 1.0f / (D[a] + 1.0f) : 1.0f) * inv_sM;
@@ -2873,10 +2873,20 @@ __global__ void __launch_bounds__(128) gprod_fwd_m16_dd662f9d3a2b5b2b(
     o2 += mq1 + fmaf(0x1.83091e0000000p-2f, fmaf(qt0, x10, qt4 * x14), fmaf(0x1.e990ce0000000p-2f, fmaf(qt1, x11, qt3 * x13), 0x1.03a1a20000000p-1f * (qt2 * x12)));
     o3 += mq2 + fmaf(0x1.da05180000000p-2f, qt0 * x9, fmaf(-0x1.e990ce0000000p-4f, qt0 * x11, fmaf(0x1.83091e0000000p-2f, qt1 * x10, fmaf(0x1.a7f9ee0000000p-2f, qt2 * x13, fmaf(-0x1.2bcbe80000000p-2f, qt3 * x12, fmaf(0x1.83091e0000000p-2f, qt3 * x14, fmaf(-0x1.e990ce0000000p-4f, qt4 * x13, 0x1.da05180000000p-2f * (qt4 * x15))))))));
   }
-  y0[((int64_t)a * 1 + 0) * C + c] = o0;
-  y1[((int64_t)a * 3 + 0) * C + c] = o1;
-  y1[((int64_t)a * 3 + 1) * C + c] = o2;
-  y1[((int64_t)a * 3 + 2) * C + c] = o3;
+  if (y_h16_mask & 1u) {
+    reinterpret_cast<__half*>(y0)[((int64_t)a * 1 + 0) * C + c] = __float2half_rn(o0 * y_scale);
+  } else {
+    y0[((int64_t)a * 1 + 0) * C + c] = o0;
+  }
+  if (y_h16_mask & 2u) {
+    reinterpret_cast<__half*>(y1)[((int64_t)a * 3 + 0) * C + c] = __float2half_rn(o1 * y_scale);
+    reinterpret_cast<__half*>(y1)[((int64_t)a * 3 + 1) * C + c] = __float2half_rn(o2 * y_scale);
+    reinterpret_cast<__half*>(y1)[((int64_t)a * 3 + 2) * C + c] = __float2half_rn(o3 * y_scale);
+  } else {
+    y1[((int64_t)a * 3 + 0) * C + c] = o1;
+    y1[((int64_t)a * 3 + 1) * C + c] = o2;
+    y1[((int64_t)a * 3 + 2) * C + c] = o3;
+  }
   }
   if (ro_w) {
     double e = active ? (double)o0 * (double)__ldg(ro_w + c) : 0.0;
@@ -2896,7 +2906,7 @@ __global__ void __launch_bounds__(128) gprod_fwd_m16_dd662f9d3a2b5b2b(
 template <int FMT>
 __global__ void __launch_bounds__(128) gprod_bwd_h1_m16_dd662f9d3a2b5b2b(
     int N, int C, const float* __restrict__ m0, const float* __restrict__ m1, const float* __restrict__ m2, const float* __restrict__ m3, const float* __restrict__ D, const float* __restrict__ w, int64_t w_stride, const int* __restrict__ sp, const float* __restrict__ gin0, const float* __restrict__ gin1,
-    float* __restrict__ dm0, float* __restrict__ dm1, float* __restrict__ dm2, float* __restrict__ dm3, float* __restrict__ dD, const float* __restrict__ gseed, float inv_sM) {
+    float* __restrict__ dm0, float* __restrict__ dm1, float* __restrict__ dm2, float* __restrict__ dm3, float* __restrict__ dD, const float* __restrict__ gseed, float inv_sM, unsigned dy_h16_mask = 0u, float dy_inv_scale = 1.0f) {
   const int a = blockIdx.x, c = blockIdx.y * blockDim.x + threadIdx.x;
   const bool active = c < C;
   const float s = D ? 1.0f / (D[a] + 1.0f) : 1.0f;
@@ -2921,10 +2931,10 @@ __global__ void __launch_bounds__(128) gprod_bwd_h1_m16_dd662f9d3a2b5b2b(
   const float x14 = loup_ld_m16<FMT>(m3, ((int64_t)a * 7 + 5) * C + c) * sm;
   const float x15 = loup_ld_m16<FMT>(m3, ((int64_t)a * 7 + 6) * C + c) * sm;
   float dx0, dx1, dx2, dx3, dx4, dx5, dx6, dx7, dx8, dx9, dx10, dx11, dx12, dx13, dx14, dx15;
-  const float g0 = __ldg(gin0 + ((int64_t)a * 1 + 0) * C + c) + (gseed ? __ldg(gseed + c) : 0.0f);
-  const float g1 = __ldg(gin1 + ((int64_t)a * 3 + 0) * C + c);
-  const float g2 = __ldg(gin1 + ((int64_t)a * 3 + 1) * C + c);
-  const float g3 = __ldg(gin1 + ((int64_t)a * 3 + 2) * C + c);
+  const float g0 = ((dy_h16_mask & 1u) ? __half2float(__ldg(reinterpret_cast<const __half*>(gin0) + ((int64_t)a * 1 + 0) * C + c)) * dy_inv_scale : __ldg(gin0 + ((int64_t)a * 1 + 0) * C + c)) + (gseed ? __ldg(gseed + c) : 0.0f);
+  const float g1 = (dy_h16_mask & 2u) ? __half2float(__ldg(reinterpret_cast<const __half*>(gin1) + ((int64_t)a * 3 + 0) * C + c)) * dy_inv_scale : __ldg(gin1 + ((int64_t)a * 3 + 0) * C + c);
+  const float g2 = (dy_h16_mask & 2u) ? __half2float(__ldg(reinterpret_cast<const __half*>(gin1) + ((int64_t)a * 3 + 1) * C + c)) * dy_inv_scale : __ldg(gin1 + ((int64_t)a * 3 + 1) * C + c);
+  const float g3 = (dy_h16_mask & 2u) ? __half2float(__ldg(reinterpret_cast<const __half*>(gin1) + ((int64_t)a * 3 + 2) * C + c)) * dy_inv_scale : __ldg(gin1 + ((int64_t)a * 3 + 2) * C + c);
   {
     const float x0_2 = x0 * x0;
     const float N1 = 0x1.279a740000000p-1f * fmaf(x3, x3, fmaf(x2, x2, x1 * x1));
@@ -16841,7 +16851,7 @@ void launch_conv_bwd_lp_qh16(cudaStream_t st, int N, int S, int I, const SplineG
 
 void launch_prod(const GProdKernels* k, bool backward, cudaStream_t st, int N, int C, float* const* m, const float* D,
                  const float* w, int64_t w_stride, const int* sp, float* const* y_or_g, float* const* dm, float* dD,
-                 const float* ro_w, double* energy, bool msgf_h16) {
+                 const float* ro_w, double* energy, bool msgf_h16, unsigned y_h16_mask, float y_scale) {
     // S100: ro_w (nullable): forward, E += y0 . ro_w into energy; backward, ro_w is the seed added to g0
     std::vector<void*> args;
     args.push_back(&N);
@@ -16869,24 +16879,31 @@ void launch_prod(const GProdKernels* k, bool backward, cudaStream_t st, int N, i
         if (!backward) {
             if (msgf_fmt == 1)
                 gprod_fwd_m16_dd662f9d3a2b5b2b<1><<<dim3(N, (C + blk - 1) / blk), blk, 0, st>>>(
-                    N, C, m[0], m[1], m[2], m[3], D, w, w_stride, sp, y_or_g[0], y_or_g[1], ro_w, energy, inv_sM);
+                    N, C, m[0], m[1], m[2], m[3], D, w, w_stride, sp, y_or_g[0], y_or_g[1], ro_w, energy, inv_sM,
+                    y_h16_mask, y_scale);
             else
                 gprod_fwd_m16_dd662f9d3a2b5b2b<2><<<dim3(N, (C + blk - 1) / blk), blk, 0, st>>>(
-                    N, C, m[0], m[1], m[2], m[3], D, w, w_stride, sp, y_or_g[0], y_or_g[1], ro_w, energy, 1.0f);
+                    N, C, m[0], m[1], m[2], m[3], D, w, w_stride, sp, y_or_g[0], y_or_g[1], ro_w, energy, 1.0f,
+                    y_h16_mask, y_scale);
             return;
         } else if (k->bwd == (const void*)gprod_bwd_h2_dd662f9d3a2b5b2b ||
                    k->bwd == (const void*)gprod_bwd_dd662f9d3a2b5b2b) {
+            const float dy_inv_scale = (y_scale != 0.0f) ? (1.0f / y_scale) : 1.0f;
             if (msgf_fmt == 1)
                 gprod_bwd_h1_m16_dd662f9d3a2b5b2b<1><<<dim3(N, (C + blk - 1) / blk), blk, 0, st>>>(
-                    N, C, m[0], m[1], m[2], m[3], D, w, w_stride, sp, y_or_g[0], y_or_g[1], dm[0], dm[1], dm[2], dm[3], dD, ro_w, inv_sM);
+                    N, C, m[0], m[1], m[2], m[3], D, w, w_stride, sp, y_or_g[0], y_or_g[1], dm[0], dm[1], dm[2], dm[3], dD, ro_w, inv_sM,
+                    y_h16_mask, dy_inv_scale);
             else
                 gprod_bwd_h1_m16_dd662f9d3a2b5b2b<2><<<dim3(N, (C + blk - 1) / blk), blk, 0, st>>>(
-                    N, C, m[0], m[1], m[2], m[3], D, w, w_stride, sp, y_or_g[0], y_or_g[1], dm[0], dm[1], dm[2], dm[3], dD, ro_w, 1.0f);
+                    N, C, m[0], m[1], m[2], m[3], D, w, w_stride, sp, y_or_g[0], y_or_g[1], dm[0], dm[1], dm[2], dm[3], dD, ro_w, 1.0f,
+                    y_h16_mask, dy_inv_scale);
             return;
         }
     }
 #else
     (void)msgf_h16;
+    (void)y_h16_mask;
+    (void)y_scale;
 #endif
     check_cuda(jit::launch_any(backward ? k->bwd : k->fwd, dim3(N, (C + blk - 1) / blk), dim3(blk), args.data(), 0, st));
 }

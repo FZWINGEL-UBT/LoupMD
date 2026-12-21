@@ -2484,8 +2484,15 @@ hgemm2f_hp_fcat_64x128_128c_kernel(int M, int N, int K1, const float* __restrict
                                                                     nullptr, 0.0f, ga, acc);
 }
 
+static cublasHandle_t s_lp_cublas = nullptr;
+
 bool h2_lp_128x128_enabled() {
     const char* e = std::getenv("LOUP_LP_128X128");
+    return !(e && e[0] == '0');
+}
+
+bool h2_lp_cublas_n96_enabled() {
+    const char* e = std::getenv("LOUP_LP_CUBLAS_N96");
     return !(e && e[0] == '0');
 }
 
@@ -2513,6 +2520,9 @@ void hgemm2_tiles_f32a_h16(int M, int N, int K, const float* A, float sA, const 
 }
 
 void hgemm2_tiles_init() {
+    if (!s_lp_cublas) {
+        if (cublasCreate(&s_lp_cublas) != CUBLAS_STATUS_SUCCESS) s_lp_cublas = nullptr;
+    }
     auto set = [](auto fn) { cudaFuncSetAttribute(fn, cudaFuncAttributePreferredSharedMemoryCarveout, 100); };
     // High-precision tiles
     set(hgemm2f_64x64_kernel<0, false>);
@@ -2649,6 +2659,14 @@ bool launch_lp_f32a_impl(int M, int N, int K, const float* A, float sA, const __
         if (ga.a_h16) {
             const bool plain_rows = (deg_arg < 0) && (ga.rdeg == 0) && !ga.c2 && !ga.dD && (ga.c1_h16_scale == 0.0f);
             const int eff_deg = plain_rows ? 0 : deg_arg;
+            if (eff_deg == 0 && h2_lp_cublas_n96_enabled() && s_lp_cublas && (N % 128 != 0) && (K % 32 == 0) && M >= 1024) {
+                cublasSetStream(s_lp_cublas, stream);
+                const float alpha_v = os, beta_v = beta;
+                if (cublasGemmEx(s_lp_cublas, CUBLAS_OP_T, CUBLAS_OP_N, N, M, K, &alpha_v, b, CUDA_R_16F, K, A,
+                                 CUDA_R_16F, K, &beta_v, C, CUDA_R_32F, N, CUBLAS_COMPUTE_32F,
+                                 CUBLAS_GEMM_DEFAULT_TENSOR_OP) == CUBLAS_STATUS_SUCCESS)
+                    return true;
+            }
             const bool use64_h = (eff_deg <= 0) && ((N % 128 != 0) || (M < 4096 && N <= 256) ||
                                                     (eff_deg < 0 && ga.c2 && (ga.n1 % 128 != 0)));
             if (use64_h) {
