@@ -1526,6 +1526,115 @@ hgemm2_lp_64x128_kernel(int M, int N, int K, const __half* __restrict__ A, const
     gate_bwd_tile_dD_128<DEG, SROW>(sC, sS, a0, na, tid, g);
 }
 
+// Low-Precision W2T + gate_bwd_tile (128x128, 256t, 2 blk/SM, 36 KB SMEM, opt-in LOUP_LP_128X128=1)
+// Reuses the proven 128x128 K-loop (32 KB, 2 stages) and runs gate_bwd_tile_128 in 2 passes of MT_half rows.
+template <int DEG, bool RF = false, bool DLIN_H16 = false>
+__global__ void __launch_bounds__(256, 2)
+hgemm2_lp_128x128_kernel(int M, int N, int K, const __half* __restrict__ A, const __half* __restrict__ B, float oscale,
+                         GateArgs g) {
+    ::loup::pdl_trigger();
+    constexpr int BM = 128, BN = 128, BK = 32, SROW = 136;
+    constexpr int kTileA = BM * BK, kTileB = BN * BK;
+    constexpr int kStage = kTileA + kTileB;  // 16 KB/stage, 2 stages = 32 KB
+    constexpr int MT_half = 64 / DEG * DEG;
+    constexpr int MT = 2 * MT_half;
+    constexpr int APT_half = 64 / DEG;
+    constexpr int MI = 4, NJ = 4;
+    extern __shared__ __align__(128) unsigned char hsm[];
+    const unsigned sbase = (unsigned)__cvta_generic_to_shared(hsm);
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, wm = warp >> 2, wn = warp & 3;
+    const int m0 = blockIdx.y * MT, n0 = blockIdx.x * BN;
+
+    const int cr = tid >> 2, cj = tid & 3;
+    const bool aok0 = (cr < MT_half) && (m0 + cr < M);
+    const bool aok1 = (cr < MT_half) && (m0 + MT_half + cr < M);
+    const __half* ag0 = A + (int64_t)(aok0 ? m0 + cr : m0) * K + cj * 8;
+    const __half* ag1 = A + (int64_t)(aok1 ? m0 + MT_half + cr : m0) * K + cj * 8;
+    const __half* bg0 = B + (int64_t)(n0 + cr) * K + cj * 8;
+    const __half* bg1 = B + (int64_t)(n0 + cr + 64) * K + cj * 8;
+    const unsigned swz0 = (unsigned)swz(cr, cj), swz1 = (unsigned)swz(cr + 64, cj);
+    auto stage_a = [&](int st) { return sbase + (unsigned)((st * kStage) * 2); };
+    auto stage_b = [&](int st) { return sbase + (unsigned)((st * kStage + kTileA) * 2); };
+
+    auto issue = [&](int kt) {
+        const int st = kt & 1, k0 = kt * BK;
+        cp16(stage_a(st) + swz0, ag0 + k0, aok0);
+        cp16(stage_a(st) + swz1, ag1 + k0, aok1);
+        cp16(stage_b(st) + swz0, bg0 + k0, true);
+        cp16(stage_b(st) + swz1, bg1 + k0, true);
+        asm volatile("cp.async.commit_group;");
+    };
+
+    float acc[MI][NJ][4];
+#pragma unroll
+    for (int i = 0; i < MI; ++i)
+#pragma unroll
+        for (int j = 0; j < NJ; ++j)
+#pragma unroll
+            for (int e = 0; e < 4; ++e) acc[i][j][e] = 0.0f;
+
+    const int a_row = wm * 64 + (lane & 15), a_kc = (lane >> 4) & 1;
+    const int b_row = wn * 32 + ((lane >> 4) << 3) + (lane & 7), b_kc = (lane >> 3) & 1;
+    const int nk = K / BK;
+    ::loup::pdl_wait();
+    issue(0);
+    for (int kt = 0; kt < nk; ++kt) {
+        asm volatile("cp.async.wait_group 0;");
+        __syncthreads();
+        if (kt + 1 < nk) issue(kt + 1);
+        const int st = kt & 1;
+#pragma unroll
+        for (int kk = 0; kk < 2; ++kk) {
+            unsigned bh[2][4];
+#pragma unroll
+            for (int jp = 0; jp < 2; ++jp)
+                ldsm4(stage_b(st) + swz(b_row + 16 * jp, 2 * kk + b_kc), bh[jp]);
+#pragma unroll
+            for (int i = 0; i < MI; ++i) {
+                unsigned ah[4];
+                ldsm4(stage_a(st) + swz(a_row + 16 * i, 2 * kk + a_kc), ah);
+#pragma unroll
+                for (int j = 0; j < NJ; ++j) {
+                    const int jp = j >> 1, jb = 2 * (j & 1);
+                    mma16816(acc[i][j], ah, bh[jp][jb], bh[jp][jb + 1]);
+                }
+            }
+        }
+    }
+
+    const int er = (lane >> 2), ec = wn * 32 + 2 * (lane & 3);
+    float* sC = reinterpret_cast<float*>(hsm);
+    float* sS = sC + 64 * SROW;
+    int* sQ = reinterpret_cast<int*>(sS + 64);
+#pragma unroll
+    for (int pass = 0; pass < 2; ++pass) {
+        __syncthreads();
+        if (wm == pass) {
+#pragma unroll
+            for (int i = 0; i < MI; ++i)
+#pragma unroll
+                for (int h = 0; h < 2; ++h)
+#pragma unroll
+                    for (int j = 0; j < NJ; ++j)
+                        *reinterpret_cast<float2*>(sC + (er + 16 * i + 8 * h) * SROW + ec + 8 * j) =
+                            make_float2(acc[i][j][2 * h] * oscale, acc[i][j][2 * h + 1] * oscale);
+        }
+        const int m_pass = m0 + pass * MT_half;
+        const int a0 = m_pass / DEG, na = min(APT_half, g.natoms - a0);
+        if (tid < na) {
+            const int a = a0 + tid;
+            sS[tid] = 1.0f / (g.D[a] * g.beta + g.alpha);
+            sQ[tid] = g.res0_sp ? g.res0_sp[a] : a;
+        }
+        __syncthreads();
+        if (na > 0) {
+            gate_bwd_tile_128<DEG, SROW, 2, RF, DLIN_H16>(sC, sS, sQ, a0, na, n0, tid, g);
+            __syncthreads();
+            gate_bwd_tile_dD_128<DEG, SROW>(sC, sS, a0, na, tid, g);
+        }
+    }
+}
+
 // =============================================================================
 // Runtime env parsing & arch-aware dispatch helpers (dynamically read for same-process ABBA!)
 // =============================================================================
@@ -2375,9 +2484,14 @@ hgemm2f_hp_fcat_64x128_128c_kernel(int M, int N, int K1, const float* __restrict
                                                                     nullptr, 0.0f, ga, acc);
 }
 
+bool h2_lp_128x128_enabled() {
+    const char* e = std::getenv("LOUP_LP_128X128");
+    return !(e && e[0] == '0');
+}
+
 void hgemm2_tiles_f32a_h16(int M, int N, int K, const float* A, float sA, const __half* B, float os, void* C_h16,
                            int fmt, cudaStream_t stream, bool a_h16 = false) {
-    if (M >= 20000 && N >= 512) {
+    if ((M >= 20000 && N >= 512) || (h2_lp_128x128_enabled() && M >= 4096 && N >= 128 && (N % 128 == 0))) {
         const dim3 g128(N / 128, (M + 127) / 128);
         if (a_h16) {
             if (fmt == 1) hgemm2f_lp_128x128_h16_kernel<1, true><<<g128, 256, 32768, stream>>>(M, N, K, A, sA, B, os, C_h16);
@@ -2448,6 +2562,16 @@ void hgemm2_tiles_init() {
     set(hgemm2_lp_64x128_kernel<1, 7, false, true>);
     set(hgemm2_lp_64x128_kernel<1, 3, true, true>);
     set(hgemm2_lp_64x128_kernel<1, 5, true, true>);
+    set(hgemm2_lp_128x128_kernel<3, false, true>);
+    set(hgemm2_lp_128x128_kernel<5, false, true>);
+    set(hgemm2_lp_128x128_kernel<7, false, true>);
+    set(hgemm2_lp_128x128_kernel<3, true, true>);
+    set(hgemm2_lp_128x128_kernel<5, true, true>);
+    set(hgemm2_lp_128x128_kernel<3, false, false>);
+    set(hgemm2_lp_128x128_kernel<5, false, false>);
+    set(hgemm2_lp_128x128_kernel<7, false, false>);
+    set(hgemm2_lp_128x128_kernel<3, true, false>);
+    set(hgemm2_lp_128x128_kernel<5, true, false>);
     set(hgemm2f_hp_fcat_64x128_128c_kernel<3>);
     set(hgemm2f_hp_fcat_64x128_128c_kernel<5>);
     // R5 #5 FP32-acc cross-term kernels (pro GPUs sm_80/90/100 or LOUP_H2_FP32X=1)
@@ -2536,7 +2660,9 @@ bool launch_lp_f32a_impl(int M, int N, int K, const float* A, float sA, const __
                 return true;
             }
             const bool tail128_h = (N % 128 != 0) || (K % 32 != 0) || (beta != 0.0f);
-            if (eff_deg == 0 && !tail128_h && ((M >= 20000 && N >= 512) || (M >= 4096 && N >= 1024))) {
+            if (eff_deg == 0 && !tail128_h &&
+                (((M >= 20000 && N >= 512) || (M >= 4096 && N >= 1024)) ||
+                 (h2_lp_128x128_enabled() && M >= 4096 && N >= 128))) {
                 const dim3 g128(N / 128, (M + 127) / 128);
                 hgemm2f_lp_128x128_kernel<true><<<g128, 256, 32768, stream>>>(M, N, K, A, sA, b, os, C);
                 return true;
@@ -2573,7 +2699,9 @@ bool launch_lp_f32a_impl(int M, int N, int K, const float* A, float sA, const __
     if (deg_arg < 0 && ga.c2 && (ga.n1 % 128 != 0)) return false;
     const bool tail128 = (N % 128 != 0) || (K % 32 != 0) || (beta != 0.0f);
     if constexpr (LP == 1) {
-        if (deg_arg == 0 && !tail128 && ((M >= 20000 && N >= 512) || (M >= 4096 && N >= 1024))) {
+        if (deg_arg == 0 && !tail128 &&
+            (((M >= 20000 && N >= 512) || (M >= 4096 && N >= 1024)) ||
+             (h2_lp_128x128_enabled() && M >= 4096 && N >= 128))) {
             const dim3 g128(N / 128, (M + 127) / 128);
             hgemm2f_lp_128x128_kernel<false><<<g128, 256, 32768, stream>>>(M, N, K, A, sA, b, os, C);
             return true;
@@ -2788,6 +2916,17 @@ void launch_lp_w2t_deg(int M, int N, int K, const __half* a, const __half* b, fl
     // Epilogue needs 64 * 136 * 4 + 512 = 35,328 B -> 36,864 B (36 KB); K-loop needs <= 32 KB.
     if constexpr (LP == 1) {
         const bool dl16 = (g.dl0_h16_scale != 0.0f) && (DEG == 1 || g.dl_h16_scale != 0.0f);
+        if constexpr (DEG >= 3) {
+            if (M >= 8192 && N >= 128 && (N % 128 == 0) && h2_lp_128x128_enabled()) {
+                constexpr int MT128 = 2 * (64 / DEG * DEG);
+                const dim3 g128(N / 128, (M + MT128 - 1) / MT128);
+                if (dl16)
+                    ::loup::pdl_launch(&hgemm2_lp_128x128_kernel<DEG, RF, true>, g128, 256, 36864, stream, M, N, K, a, b, oscale, g);
+                else
+                    ::loup::pdl_launch(&hgemm2_lp_128x128_kernel<DEG, RF, false>, g128, 256, 36864, stream, M, N, K, a, b, oscale, g);
+                return;
+            }
+        }
         if (dl16) {
             ::loup::pdl_launch(&hgemm2_lp_64x128_kernel<1, DEG, RF, true>, grid, 256, 36864, stream, M, N, K, a, b, oscale, g);
             return;
