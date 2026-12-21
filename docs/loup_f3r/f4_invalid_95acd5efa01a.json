@@ -1,0 +1,17 @@
+{
+  "decision": "INVALID",
+  "scope": "Diagnostic archive only. All V49 checkpoints with this spline convention are invalid, including every initial, live, EMA, mixed-head and continuation artifact. No training, scoring, deployment or numerical clearance. The only permitted native load attempt is a negative compatibility test.",
+  "checkpoint": "LOUPFV49, tag 0x46340000 + variant",
+  "tree": "95acd5efa01adc8d180d0a4a5ac9841af05b0f0a",
+  "source": "77b4006701dec74982bda265fbfab55833f3790d1ac4f95c4bb60daa4b54eaeb",
+  "sums": "fa73867920c6afed40f3ebef215dfda174ab3f6e100fddaa6473d33bab2369fd",
+  "prepared": "fbd3e2ac66f4c1ae09f1884231837acf3cac69b669ff4fd7c2439a61d6d1710b",
+  "first": "60169442bfc4e93ef31967bb4bc681de1d21317d41b78a003263399bcffcafa2",
+  "rest": "43ea97b940a8ebd96e2c2b4c14818294ae3c6e1a312b07e9be4ffb325f9313e2",
+  "superseded_mechanical_receipt": "f4_mechanical.invalid-95acd5efa01a.json",
+  "superseded_mechanical_sha256": "9a1f2aba2d0716cdcc3cbe29381672bd117d51bf3705ec757e7054a4fdcab156",
+  "independent_fp64_receipt": "037addbb894c4a0d41c3980bfb0547f0e93c17bd8a1e286eb13ddbf6765679bf",
+  "failed_cases": ["A", "B", "C", "D", "E", "F", "G", "H", "mixed G"],
+  "reason": "Independent FP64 checks failed at local features in all nine cases. Two interior quintic spline pieces on each half ran in the wrong direction, producing discontinuous global control weights. Graph/eager agreement did not establish correctness.",
+  "rejection_fixture_sha256": "0012aa3366b7e80dc7e0d7200009a3ce50a9a018f51396733490f872c56a9225"
+}

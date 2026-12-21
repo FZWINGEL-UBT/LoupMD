@@ -100,14 +100,17 @@ struct Spline {
         const N u=t-R(first);
         #pragma unroll
         for(int side=0;side<2;++side) {
-            const N x=side ? R(1)-u : u,v=side ? u : R(1)-u;
-            const N v2=v*v,v4=v2*v2;
-            const R a=R(1./120.),d=(side ? -rate : rate)*R(1./24.);
+            // All three pieces are evaluated at x, x+1, x+2 measured
+            // from the same support boundary. At u=0 the stencil is
+            // [1,26,66,26,1,0]/120, identical to the previous span at u=1.
+            const N x=side ? u : R(1)-u;
+            const N x2=x*x,x4=x2*x2;
+            const R a=R(1./120.),d=(side ? rate : -rate)*R(1./24.);
             const int k=side ? 5 : 0,step=side ? -1 : 1;
-            w[k]=a*v4*v;
+            w[k]=a*x4*x;
             w[k+step]=a*(R(1)+x*(R(5)+x*(R(10)+x*(R(10)+x*(R(5)-R(5)*x)))));
             w[k+2*step]=a*(R(26)+x*(R(50)+x*(R(20)+x*(R(-20)+x*(R(-20)+R(10)*x)))));
-            dw[k]=-d*v4;
+            dw[k]=d*x4;
             dw[k+step]=d*(R(1)+x*(R(4)+x*(R(6)+x*(R(4)-R(5)*x))));
             dw[k+2*step]=d*(R(10)+x*(R(8)+x*(R(-12)+x*(R(-16)+R(10)*x))));
         }

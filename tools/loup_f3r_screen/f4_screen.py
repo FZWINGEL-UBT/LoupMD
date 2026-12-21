@@ -55,6 +55,7 @@ def prepared(sha):
 
 def stage_inputs(p, group):
     if group == 'rest':
+        inputs.withdrawn()
         inputs.legacy()
         for name, digest in p['mixed'].items():
             c.pinned(ROOT/'mixed'/name, digest)
@@ -115,12 +116,18 @@ def record(p, sha, device, identity, study, ref, run=False):
 def gate_file(sha, digest):
     """Independent conclusions are owner-signed inputs, not inferred from a trainer exit."""
     gates = c.read(ROOT/'gates.json', digest)
+    invalid = c.read(inputs.INVALID/'INVALID.json', inputs.INVALIDATION)
+    require(not {sha, gates['first'], gates['rest']}.intersection(
+        invalid[k] for k in ('prepared', 'first', 'rest')), 'Withdrawn V49 training evidence')
     require(gates['prepared'] == sha and gates['first'] == c.sha(ROOT/'runtime/first/exit.json') and
             gates['rest'] == c.sha(ROOT/'runtime/rest/exit.json') and gates['decision'] == 'PASS', 'Uncleared QA')
     require({'numerics', 'graph_eager', 'sanitizer', 'technical'} <= set(gates['evidence']), 'Incomplete QA')
     for row in gates['evidence'].values():
         path = Path(row['path']).resolve(strict=True)
         require(row['decision'] == 'PASS' and path.is_relative_to(c.HOME), 'QA hold')
+        require(not path.is_relative_to(inputs.INVALID) and row['sha256'] not in
+                (invalid['independent_fp64_receipt'], invalid['superseded_mechanical_sha256']),
+                'Withdrawn V49 evidence cannot clear a new build')
         c.pinned(path, row['sha256'])
     return gates
 

@@ -14,13 +14,17 @@ import facto_loader as qa
 # Reuse the exact V48 shared-library pins, not its executable whitelist.
 QA_LOADER = '22a842eb910a30fc2b06a0144e1054164e1e26932c8d16b07c57d2e42cc86241'
 KERNEL = Path('/mnt/homes/zwingel/loup-f4-kernel')
+# Do not route the superseded build or its failed-checker predecessor to a device.
+INVALID_TREES = {'v49-95acd5efa01a', 'v49-3542e411fa9e'}
+INVALID_SOURCES = {'77b4006701dec74982bda265fbfab55833f3790d1ac4f95c4bb60daa4b54eaeb',
+                   '22ab3b39b55dce2e266525f808ce28ce3e21159f2c0d47f31ea7ddbe0f7077a3'}
 
 
 def bundle(sums, pkg):
     """The digest is supplied independently by the build owner, never learned at dispatch."""
     qa._check(Path(qa.__file__), QA_LOADER)
     pkg = Path(pkg).resolve(strict=True)
-    if pkg.parent != KERNEL or not re.fullmatch('v49-[0-9a-f]{12}', pkg.name):
+    if pkg.name in INVALID_TREES or pkg.parent != KERNEL or not re.fullmatch('v49-[0-9a-f]{12}', pkg.name):
         raise ValueError(f'not a V49 tree release: {pkg}')
     manifest = pkg/'sha256sums'
     qa._check(manifest, sums)
@@ -32,6 +36,8 @@ def bundle(sums, pkg):
                 or str(path) != name or name in files):
             raise ValueError(f'invalid or duplicate checksum key: {name}')
         files[name] = digest
+    if files['source.tar'] in INVALID_SOURCES:
+        raise ValueError('Withdrawn V49 spline convention')
     return pkg, files
 
 

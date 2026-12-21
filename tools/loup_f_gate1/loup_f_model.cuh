@@ -211,6 +211,9 @@ struct LoupFConfig {
     alignas(double) int facto_s = 0; // V48: Liu et al. FACTO-S reconstruction
     alignas(double) int f4 = 0; // V49: standalone Cavity A..H
     uint32_t f4tag = 0; // distinguish configurations with identical matrix shapes
+    // Revision zero used discontinuous spline pieces. Its coefficients
+    // cannot be interpreted as a trained cardinal quintic potential.
+    static constexpr uint32_t f4_revision=0x46340100u;
     loup_f::f4::Plan f4_plan() const { return {S,n_heads,f4}; }
     static LoupFConfig f4_config(const Vocab&,int);
     void finalize_f4();
@@ -1907,7 +1910,7 @@ inline LoupFConfig LoupFConfig::f4_config(const Vocab& v,int variant) {
     // Keep the signed anchor metadata intact. Cavity uses all four degrees
     // for every species, irrespective of legacy per-element truncations.
     for (int i=0;i<v.S;++i) { c.sp_z[i]=v.sp_z[i]; c.sp_lmax[i]=v.sp_lmax[i]; }
-    c.f4=variant; c.f4tag=0x46340000u+variant; c.s1_kind=8;
+    c.f4=variant; c.f4tag=f4_revision+variant; c.s1_kind=8;
     c.p_dim=0; c.sw_mode=SW_NONE; c.zbl_on=4; c.basis_r2=0;
     c.rc1=c.rc2=6; c.rc_tail=0; c.H1=128; c.H_exp=0; c.k2=2;
     c.finalize_layout();
@@ -1921,7 +1924,7 @@ inline void LoupFConfig::finalize_f4() {
     off={}; off.total=loup_f::f4::Layout::make(f4_plan()).total;
 }
 inline bool LoupFConfig::valid_f4() const {
-    return f4>=1 && f4<=8 && f4tag==0x46340000u+f4 && !facto_s && !mirap() &&
+    return f4>=1 && f4<=8 && f4tag==f4_revision+f4 && !facto_s && !mirap() &&
         s1_kind==8 && !s1_regime && !p_dim && !sw_mode && !coll_on && !tail_k && !basis_r2 &&
         zbl_on==4 && rc1==6 && rc2==6 && !rc_tail && !warp1 && !warp2 && scale==1 &&
         H1==128 && !H_exp && k2==2 && !freeze_s1 && !private_width && !overlap_bank &&

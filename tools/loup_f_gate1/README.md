@@ -64,6 +64,9 @@ Legacy degree limits are metadata only; V49 uses degrees through four
 for every species. For a V49 **continuation or evaluation**, omit `--f4`.
 Continuation restores live and EMA weights, not optimizer moments or
 the data schedule. Evaluation uses EMA. See [MD usage](../loup_f_md/README.md#cavity-loupfv49).
+The supported V49 format is spline revision 1. Revision 0 used discontinuous
+radial functions; its checkpoints are rejected and must be retrained, not
+retagged.
 
 ## Modes (`loup_f_train[_f64]`; `--help` prints the same summary)
 

@@ -14,6 +14,7 @@ from ceiling import require
 N = 16384
 BATCH = 128
 ARMS = 'ABCDEFGH'
+TAG_BASE = 0x46340100
 
 
 def groups(arm, s, h):
@@ -48,8 +49,8 @@ def model(path, arm, species, heads):
         z = list(struct.unpack_from(f'<{s}i', cfg, 8))
         require(len(set(z)) == s and 1 <= min(z) <= max(z) <= 89 and
                 (species is None or z == species), 'Changed species')
-        require(struct.unpack_from('<iI', cfg, 2640) == (v, 0x46340000+v) and
-                struct.unpack_from('<i', cfg, 720) == (8,) and struct.unpack_from('<i', cfg, 728) == (0,) and
+        require(struct.unpack_from('<iI', cfg, 2640) == (v, TAG_BASE+v), 'Wrong V49 variant or spline revision')
+        require(struct.unpack_from('<i', cfg, 720) == (8,) and struct.unpack_from('<i', cfg, 728) == (0,) and
                 struct.unpack_from('<i', cfg, 740) == (0,) and struct.unpack_from('<i', cfg, 748) == (4,) and
                 struct.unpack_from('<dd', cfg, 752) == (6., 6.) and struct.unpack_from('<ii', cfg, 800) == (2, 128) and
                 all(struct.unpack_from('<i', cfg, k) == (0,) for k in range(2584, 2633, 8)), 'Wrong variant, core or geometry')

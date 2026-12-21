@@ -32,6 +32,8 @@ HOSTS = {'42': 'trillian', '43': 'leto', '44': 'leeloo'}
 ORDER = {'42': 'ABCDEFGH', '43': 'HGFEDCBA', '44': 'EFGHABCD'}
 MIX = 'F4G-mixed-42'
 RESUME = 'F4G-resume-42'
+INVALID = c.HOME/'loup-f4-screen-invalid-95acd5efa01a'
+INVALIDATION = 'ca96c0d1b0c3683b1a58ee83a2a5d528378d90aac18ad527d6992901e13ae642'
 
 
 def name(arm, seed):
@@ -231,9 +233,24 @@ def mixed(create):
     return atoms, files
 
 
+def withdrawn():
+    """Only for verifying rejection. Never use as an initializer or numerical control."""
+    record = c.read(INVALID/'INVALID.json', INVALIDATION)
+    require(record['decision'] == 'INVALID', 'Missing V49 quarantine')
+    path = c.pinned(INVALID/'smoke'/MIX/'final.loupf', record['rejection_fixture_sha256'])
+    try:
+        audit.model(path, 'G', None, HEADS)
+    except ValueError as exc:
+        if str(exc) != 'Wrong V49 variant or spline revision':
+            raise
+        return path
+    raise ValueError('The CPU verifier accepted a withdrawn V49 model')
+
+
 def plans(create=False):
     c.pinned(Path(c.__file__), SHARED)
     c.pinned(c.GUARD, c.GUARD_SHA)
+    withdrawn()
     refs, headers, order, m = anchors()
     sites = [int(row['sites']) for row in c.panel(m, 'fit-16384')]
     prefix = audit.permutation(audit.N)
@@ -245,6 +262,7 @@ def plans(create=False):
         return dict(pool=len(counts), updates=steps, draw=c.fnv(indices), atoms=sum(counts[i] for i in indices))
     small = audit.permutation(len(atoms))
     return dict(anchors=refs, headers=headers, orders=ORDERS, species=m['species'], data=COHORT,
+                invalidation=INVALIDATION, tag_base=audit.TAG_BASE,
                 mixed=files, mixed_source=MIXED, single=smoke(prefix, sites, 40), fresh=smoke(small, atoms, 4),
                 resume=smoke(small, atoms, 1), guard=c.GUARD_SHA, shared=SHARED, order=ORDER, hosts=HOSTS)
 
@@ -287,14 +305,17 @@ def probes(p, device, run=False):
     cases = {'truncated': (None, 'truncated weights'),
              'tag': (16+2644, 'invalid Cavity architecture'),
              'variant': (16+2640, 'invalid Cavity architecture'),
-             'switch': (None, 'Cavity requires unfrozen V42')}
+             'switch': (None, 'Cavity requires unfrozen V42'),
+             'withdrawn': (None, 'invalid Cavity architecture')}
     if run:
         folder.mkdir()
         c.execute(folder, [train[0], '--selftest'], 'selftest.log')
     commands = {}
     for key, (offset, reason) in cases.items():
         cmd = train.copy()
-        if key != 'switch':
+        if key == 'withdrawn':
+            cmd[cmd.index('--load-ckpt')+1] = str(withdrawn())
+        elif key != 'switch':
             f = folder/(key+'.loupf')
             if offset is not None:
                 # Swap just the variant or just its redundant tag. Both represent G in the original.
