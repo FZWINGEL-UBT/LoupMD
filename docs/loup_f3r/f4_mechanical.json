@@ -1,0 +1,156 @@
+{
+  "build": {
+    "provenance": "38898cdd412c4531c982f0bac8eda03a863e95bfef7ef5517d311d2cf8774e3a",
+    "source": "77b4006701dec74982bda265fbfab55833f3790d1ac4f95c4bb60daa4b54eaeb",
+    "sums": "fa73867920c6afed40f3ebef215dfda174ab3f6e100fddaa6473d33bab2369fd",
+    "tree": "95acd5efa01adc8d180d0a4a5ac9841af05b0f0a"
+  },
+  "data": "88a4bb1b03d12efa28d1326b0972849a87eb377adc9890ad3b1d6fcc405f9b84",
+  "decision": "PASS",
+  "exposure": {
+    "fresh": {
+      "atoms": 5731,
+      "draw": "2d3413d7365c4e51",
+      "pool": 512,
+      "updates": 4
+    },
+    "resume": {
+      "atoms": 1461,
+      "draw": "ebdbeecf8e0120e2",
+      "pool": 512,
+      "updates": 1
+    },
+    "single": {
+      "atoms": 70554,
+      "draw": "f9998031ca7436ad",
+      "pool": 16384,
+      "updates": 40
+    }
+  },
+  "first": "60169442bfc4e93ef31967bb4bc681de1d21317d41b78a003263399bcffcafa2",
+  "fits": {
+    "F4A-C-16384-42": {
+      "active_live_ema": 14,
+      "fit": "ea416d0e7023f65c1628c26f87a42d5ddca4517240a73999b3242e5d9ff5615d",
+      "parameters": 49485,
+      "peak_kib": 760332,
+      "s1_edges": 2390110,
+      "train_s": 0.105747,
+      "wall_s": 1.42
+    },
+    "F4B-C-16384-42": {
+      "active_live_ema": 18,
+      "fit": "5dcbba7e629100a490e2f66bf4f8ca39e8a1912736d6a296b34c86e460da81d6",
+      "parameters": 78349,
+      "peak_kib": 748172,
+      "s1_edges": 2390110,
+      "train_s": 0.170272,
+      "wall_s": 1.61
+    },
+    "F4C-C-16384-42": {
+      "active_live_ema": 18,
+      "fit": "7c6db1cdcfbc81724ed5ea062cf54f22c060f5b24eeb0788e489c29a6b3d0f6e",
+      "parameters": 76717,
+      "peak_kib": 761276,
+      "s1_edges": 2390110,
+      "train_s": 0.165604,
+      "wall_s": 1.55
+    },
+    "F4D-C-16384-42": {
+      "active_live_ema": 18,
+      "fit": "a03421d3defb3b5740559b3acfd810eac81b80279b1689fa16e26c590793ecf2",
+      "parameters": 76717,
+      "peak_kib": 761360,
+      "s1_edges": 2390110,
+      "train_s": 0.165331,
+      "wall_s": 1.55
+    },
+    "F4E-C-16384-42": {
+      "active_live_ema": 18,
+      "fit": "82736034e62d40f4c61f149cb387ff9a7e38a4934cf194f18790ab17cc1369a8",
+      "parameters": 80413,
+      "peak_kib": 761328,
+      "s1_edges": 2390110,
+      "train_s": 0.179472,
+      "wall_s": 1.66
+    },
+    "F4F-C-16384-42": {
+      "active_live_ema": 18,
+      "fit": "d020e8cf48b5188d4639982467bd68b2ff9ed57da8a99168a171c4ae41dbc0e5",
+      "parameters": 78781,
+      "peak_kib": 761324,
+      "s1_edges": 2390110,
+      "train_s": 0.174902,
+      "wall_s": 1.61
+    },
+    "F4G-C-16384-42": {
+      "active_live_ema": 18,
+      "fit": "3795a27bd9265c0c022d463e6c033f184adc5c11c3eec680208e6bced992f38b",
+      "parameters": 80421,
+      "peak_kib": 748720,
+      "s1_edges": 2390110,
+      "train_s": 0.179465,
+      "wall_s": 1.83
+    },
+    "F4G-mixed-42": {
+      "active_live_ema": 22,
+      "fit": "5d0d7c7ad14daf03b1ed1b23e905dac9219cd2faeba38203bd6563facee24e94",
+      "parameters": 80982,
+      "peak_kib": 481632,
+      "s1_edges": 244274,
+      "train_s": 0.027912,
+      "wall_s": 0.46
+    },
+    "F4G-resume-42": {
+      "active_live_ema": 22,
+      "fit": "65f5c90d338ce67a645c9283b8b356ae404481d3c5d24bdc52ea017a9b762feb",
+      "parameters": 80982,
+      "peak_kib": 480816,
+      "s1_edges": 64608,
+      "train_s": 0.016041,
+      "wall_s": 0.48
+    },
+    "F4H-C-16384-42": {
+      "active_live_ema": 18,
+      "fit": "c224bdeee96813fadb06dfbdfacc5b9ad2cc2b4f2694535be57706147724988d",
+      "parameters": 78781,
+      "peak_kib": 761984,
+      "s1_edges": 2390110,
+      "train_s": 0.195171,
+      "wall_s": 1.7
+    }
+  },
+  "holds": {
+    "preflight": {
+      "log": "1bacc7549d16da943ab50ca2ff1d07a814f772ad01085da2e3a6d24edcf7c553",
+      "prepared": "38e973d5afd7eb678137d9d8d8abc9bbe947486feb0665dbc7e4e7f567dddcf9",
+      "reason": "script binding",
+      "updates": 0
+    },
+    "trillian": {
+      "exit": 75,
+      "manifest": "6c6238bc67d856f712b538e6e95e467fe34580b05fcc652c867bf267ee89136b",
+      "reason": "busy",
+      "updates": 0
+    }
+  },
+  "prepared": "fbd3e2ac66f4c1ae09f1884231837acf3cac69b669ff4fd7c2439a61d6d1710b",
+  "reader": "51b13e52d309bcecf3875dc1fb3ef2e10212b0b7e0a6f9e10c7f5c348decab89",
+  "rejected": [
+    "switch",
+    "tag",
+    "truncated",
+    "variant"
+  ],
+  "rest": "43ea97b940a8ebd96e2c2b4c14818294ae3c6e1a312b07e9be4ffb325f9313e2",
+  "sample": "75688fe43f214b7770f5da9a1b891b27b9134a0b4f0316b2f2a65575e7e10cd3",
+  "scope": "TRAIN-only mechanical QA, no score or numerical clearance",
+  "selftests_passed": 84,
+  "station": "coraline",
+  "v48_force_delta_eV_per_A": {
+    "components": 1299,
+    "mode": "paired",
+    "peak": 0.0,
+    "rms": 0.0
+  }
+}
