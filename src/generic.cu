@@ -2135,7 +2135,7 @@ void GenericModel::setup_lin_half() {
     if (conv_lp_mode_ >= 2) {
         const char* lp = std::getenv("LOUP_LOW_PRECISION");
         const char* qe = std::getenv("LOUP_LP_Q_H16");
-        if (qe && qe[0] == '1' && lp && (std::strcmp(lp, "1") == 0 || std::strcmp(lp, "fp16") == 0))
+        if (!(qe && qe[0] == '0') && lp && (std::strcmp(lp, "1") == 0 || std::strcmp(lp, "fp16") == 0))
             want_q_h16_load = true;
     }
 #endif
