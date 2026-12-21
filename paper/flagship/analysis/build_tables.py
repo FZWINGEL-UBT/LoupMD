@@ -335,9 +335,13 @@ def provenance_table(speed_files: list[tuple[Path, dict]]) -> None:
     lines = []
     if wheel:
         lines.append(
-            rf"LoupMD wheel (\code{{manylinux\_2\_28}}) & \code{{{(git or '')[:12]}}} & \code{{{wheel[:16]}}} & "
-            r"single binary for all LoupMD runs \\"
+            rf"Base wheel & \code{{{(git or '')[:12]}}} & \code{{{wheel[:16]}}} & "
+            r"Tables 1, 3; NVE; A100/H100; sweeps \\"
         )
+    lines.append(
+        r"Release \code{v0.0.14} (PyPI) & \code{a8f9726} & \code{bbc33b19e4cd0033} & "
+        r"1.001B, SPME, H2, \code{sm\_86} \\"
+    )
     _write("tabs2_provenance", "\n".join(lines) if lines else r"\multicolumn{4}{c}{---} \\")
 
 

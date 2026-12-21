@@ -2,7 +2,8 @@
 \label{sec:app_data}
 
 This appendix documents the hardware, binary digests, and extended per-condition statistics behind Sections~\ref{sec:throughput}--\ref{sec:validation}.
-The aggregated CSV summaries and table/figure build scripts are packaged with the arXiv source archive; the full source repository, per-trial JSON records, and release wheels (including the \code{v0.0.13} \code{TiledMD} host-wavefront extension used for the 26.8M--1.001B workstation moving-MD probes) are hosted at \url{https://github.com/FZWINGEL-UBT/LoupMD}.
+The aggregated CSV summaries and table/figure build scripts are packaged with the arXiv source archive; the full source repository, per-trial JSON records, and release wheels are hosted at \url{https://github.com/FZWINGEL-UBT/LoupMD}, with release \code{v0.0.14} (commit \code{a8f9726}, wheel SHA-256 prefix \code{bbc33b19e4cd0033}) published at \url{https://pypi.org/project/loupmd/0.0.14/}.
+Release \code{v0.0.14} supplies the \code{TiledMD} host-wavefront hugepage and planning optimizations, zero-copy batched SPME FFTs, \code{sm\_89} H2 automatic tile-selection fix, and \code{sm\_86} FP32-mesh confirmation, while all baseline benchmark suites remain pinned to wheel \code{b762778d}.
 
 \begin{table}[htbp]
 \caption{\textbf{Benchmark hardware.}
@@ -21,8 +22,9 @@ GPU & Compute capability & VRAM (GiB) & Host threads / RAM (GiB) & Driver & CUDA
 \end{table}
 
 \begin{table}[htbp]
-\caption{\textbf{Pinned LoupMD binary.}
-All LoupMD timings, capacity sweeps, accuracy gates, and trajectories used this single wheel (except the \code{v0.0.13} \code{TiledMD} host-wavefront extension used for the 26.8M--1.001B workstation moving-MD probes); the full 64-character digest is recorded in every raw JSON record.}
+\caption{\textbf{Pinned LoupMD binaries.}
+Table~1, Table~3, NVE, A100/H100, and baseline capacity sweeps used the base wheel (\code{c42029fbb887}, SHA-256 prefix \code{b762778d93ead6f3}; full 64-character digest recorded in every raw JSON record).
+Release \code{v0.0.14} (commit \code{a8f9726}, PyPI wheel SHA-256 prefix \code{bbc33b19e4cd0033}, full digest \code{bbc33b19e4cd0033f973a69fb7f17c47bb9c4d45dc674700e87a95b45617a58d}) corresponds to the 1.001B pure-hugepage host-RAM run, zero-copy batched SPME FFT ABBA checks, \code{sm\_89} H2 automatic tile-selection fix, and \code{sm\_86} FP32-mesh confirmation.}
 \label{tab:s_provenance}
 \centering\footnotesize
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llll@{}}
